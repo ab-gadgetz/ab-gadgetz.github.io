@@ -9237,7 +9237,7 @@ function renderQuotaCiSummary() {
     <div class="sub-panel" style="padding:12px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
         <div>
-          <strong style="font-size:13.5px;color:#dfd09b;">🔎 CI Follow-Up Verification (${doneRowsAll.length} Marked Done)</strong>
+          <strong style="font-size:13.5px;color:#dfd09b;">CI Follow-Up Verification (${doneRowsAll.length} Marked Done)</strong>
           <div class="small muted">${needsAuditCount} pending audit • ${verifiedCount} verified • ${promisesDueCount} promises due/overdue</div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -9380,7 +9380,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
         <div style="font-size:13px;font-weight:700;color:#e2e8f0;">${ctx.bomQuota > 0 ? fmtCurrency(ctx.bomQuota) : 'Not set'}</div>
         <div>
           <div class="q-drill-cell" ${includeMtd && ctx.branchId ? `data-qdrill="cash" data-branch="${ctx.branchId}" style="cursor:pointer;" title="Click to view cash collection computation"` : ''}>
-            <div style="font-size:13px;font-weight:700;color:${hitQuota ? '#8ecfb0' : '#dfd09b'};">${includeMtd ? `${fmtCurrency(collBase)} 🔎` : '—'}</div>
+            <div style="font-size:13px;font-weight:700;color:${hitQuota ? '#8ecfb0' : '#dfd09b'};">${includeMtd ? `${fmtCurrency(collBase)}` : '—'}</div>
             ${includeMtd && ctx.rebateCredit > 0 ? `<div style="font-size:9.5px;color:#94a3b8;">Cash ${fmtWhole(ctx.actColl)} + ${fmtWhole(ctx.rebateCredit)} reb.</div>` : ''}
           </div>
         </div>
@@ -9418,7 +9418,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:7px;margin-bottom:10px;">
         <div ${ctx.branchId ? `data-qdrill="rebates" data-branch="${ctx.branchId}"` : ''} style="background:#151b23;border:1px solid #262f3b;border-left:3px solid #4d9e7a;border-radius:8px;padding:8px 10px;${ctx.branchId ? 'cursor:pointer;' : ''}" title="Click to inspect 2.5% rebates computation">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
-            <span style="font-size:10px;font-weight:700;color:#8ecfb0;">2.5% REBATES 🔎</span>
+            <span style="font-size:10px;font-weight:700;color:#8ecfb0;">2.5% REBATES</span>
             <span style="font-size:9px;font-weight:700;background:rgba(77,158,122,0.18);color:#9ee0c2;padding:1px 5px;border-radius:999px;">+ QUOTA</span>
           </div>
           <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-top:2px;">${fmtCurrency(ctx.rebateCredit || 0)}</div>
@@ -9427,7 +9427,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
 
         <div ${ctx.branchId ? `data-qdrill="penalties" data-branch="${ctx.branchId}"` : ''} style="background:#151b23;border:1px solid #262f3b;border-left:3px solid #b05b5b;border-radius:8px;padding:8px 10px;${ctx.branchId ? 'cursor:pointer;' : ''}" title="Click to inspect penalties collected">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
-            <span style="font-size:10px;font-weight:700;color:#e29a9a;">PENALTIES 🔎</span>
+            <span style="font-size:10px;font-weight:700;color:#e29a9a;">PENALTIES</span>
             <span style="font-size:9px;font-weight:700;background:rgba(176,91,91,0.18);color:#e2b4b4;padding:1px 5px;border-radius:999px;">EXCLUDED</span>
           </div>
           <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-top:2px;">${fmtCurrency(ctx.actPenalties || 0)}</div>
@@ -9436,7 +9436,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
 
         <div ${ctx.branchId ? `data-qdrill="repos" data-branch="${ctx.branchId}"` : ''} style="background:#151b23;border:1px solid #262f3b;border-left:3px solid #b89446;border-radius:8px;padding:8px 10px;${ctx.branchId ? 'cursor:pointer;' : ''}" title="Click to inspect repos deducted from Initial Quota">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
-            <span style="font-size:10px;font-weight:700;color:#dfd09b;">REPOS (${ctx.repoCount || 0} UNITS) 🔎</span>
+            <span style="font-size:10px;font-weight:700;color:#dfd09b;">REPOS (${ctx.repoCount || 0} UNITS)</span>
             <span style="font-size:9px;font-weight:700;background:rgba(184,148,70,0.18);color:#ecd899;padding:1px 5px;border-radius:999px;">− TARGET</span>
           </div>
           <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-top:2px;">−${fmtCurrency(ctx.repoDed || 0)}</div>
@@ -10772,7 +10772,7 @@ function renderCashFlow() {
         <div class="sales-big-main cf-kpi-drill" data-branch="${branchFilter}" data-period="${periodFilter}" data-label="${labelPrefix}" title="Click for supporting cash flow breakdown">
           <div class="sales-big-title">${title} <span style="color:var(--gold-bright);">(${separateOnline ? 'Cash Money Only' : 'incl. Online Payments'})</span></div>
           <strong class="sales-big-val" style="color:${allB.net >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(allB.net)}</strong>
-          <div class="summary-note">In: <strong style="color:var(--green);">${fmtCurrency(allB.cashIn)}</strong>${separateOnline ? ` • Online: <strong style="color:#60a5fa;">−${fmtCurrency(allB.online)}</strong>` : ''} • Out: <strong style="color:var(--danger);">−${fmtCurrency(allB.cashOut)}</strong> • 🔎</div>
+          <div class="summary-note">In: <strong style="color:var(--green);">${fmtCurrency(allB.cashIn)}</strong>${separateOnline ? ` • Online: <strong style="color:#60a5fa;">−${fmtCurrency(allB.online)}</strong>` : ''} • Out: <strong style="color:var(--danger);">−${fmtCurrency(allB.cashOut)}</strong></div>
         </div>
         <div class="sales-branch-subgrid">
           ${branchIds
@@ -11126,7 +11126,7 @@ function renderSalesSummary() {
         <div class="sales-big-main sales-kpi-drill" data-branch="ALL" data-date="${dateFilter}" data-label="${labelPrefix} (All Branches)" title="Click to view detailed computation">
           <div class="sales-big-title">${title}</div>
           <strong class="sales-big-val" style="color:${accentColor};">${fmtCurrency(totals.all.a)}</strong>
-          <div class="summary-note">Gross: ${fmtCurrency(totals.all.g)}${totals.all.d > 0 ? ` • Disc: ${fmtCurrency(totals.all.d)}` : ''} • ${fmtNum(totals.all.u)} ${unitLabel} • Net Cash Inc: <strong style="color:${totals.allInc >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(totals.allInc)}</strong> • 🔎</div>
+          <div class="summary-note">Gross: ${fmtCurrency(totals.all.g)}${totals.all.d > 0 ? ` • Disc: ${fmtCurrency(totals.all.d)}` : ''} • ${fmtNum(totals.all.u)} ${unitLabel} • Net Cash Inc: <strong style="color:${totals.allInc >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(totals.allInc)}</strong></div>
         </div>
         <div class="sales-branch-subgrid">
           ${branchIds
