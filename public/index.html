@@ -67,7 +67,10 @@
       <div class="owner-bar-top">
         <strong id="portalGreeting">Welcome, Maynard</strong>
         <div class="owner-icon-actions">
-          <button type="button" class="secondary owner-icon-btn" id="syncNowBtn" title="Sync Now" aria-label="Sync Now">🔄</button>
+          <div class="sync-pill">
+            <span class="dot" id="syncDot"></span>
+            <span id="syncStatusText">Connecting...</span>
+          </div>
           <button type="button" class="secondary owner-icon-btn publish-github-btn" style="border-color:var(--gold);color:var(--gold-bright);" title="Update Online Website" aria-label="Update Online Website">☁️</button>
           <button type="button" class="secondary owner-icon-btn" id="toggleSyncBtn" title="Pause Auto-Sync" aria-label="Pause Auto-Sync">⏸️</button>
           <button type="button" class="secondary owner-icon-btn" id="logoutBtn" title="Log Out" aria-label="Log Out">🚪</button>
@@ -78,10 +81,6 @@
           <select id="globalBranch" aria-label="Branch" title="Branch">
             <option value="">All Branches</option>
           </select>
-        </div>
-        <div class="sync-pill">
-          <span class="dot" id="syncDot"></span>
-          <span id="syncStatusText">Connecting...</span>
         </div>
       </div>
     </div>
@@ -107,6 +106,15 @@
           <div id="salesHeaderActions" class="cf-top-actions hidden">
             <button type="button" id="salesApplyBtn" class="cf-apply-icon-btn" title="Apply Date Range" aria-label="Apply Date Range">✓</button>
             <button type="button" id="salesRefreshBtn" class="secondary cf-apply-icon-btn" title="Refresh Sales" aria-label="Refresh Sales">🔄</button>
+          </div>
+          <div id="quotaHeaderActions" class="cf-top-actions hidden">
+            <button type="button" id="quotaPrevMonthBtn" class="secondary" style="padding:4px 7px;font-size:12px;min-height:0;" title="Previous Month">‹</button>
+            <input type="month" id="quotaMonthInput" aria-label="Target Month" style="width:auto;padding:4px 6px;font-size:11.5px;min-height:0;" />
+            <button type="button" id="quotaNextMonthBtn" class="secondary" style="padding:4px 7px;font-size:12px;min-height:0;" title="Next Month">›</button>
+            <button type="button" id="quotaRefreshBtn" class="secondary cf-apply-icon-btn" title="Refresh Live Web AB Quota" aria-label="Refresh Live Web AB Quota">🔄</button>
+            <button type="button" id="quotaInfoToggleBtn" class="secondary cf-apply-icon-btn" title="Show/Hide Quota Formula" aria-label="Show/Hide Quota Formula" aria-expanded="false">ℹ️</button>
+            <button type="button" id="quotaTopCopyBtn" class="secondary cf-apply-icon-btn" title="Copy Target Summary" aria-label="Copy Target Summary">📋</button>
+            <button type="button" id="quotaTopPreviewBtn" class="secondary cf-apply-icon-btn" title="Open Clean Preview" aria-label="Open Clean Preview">📸</button>
           </div>
           <div class="nav-type-checks inv-type-icons hidden" id="productTypeFilter">
             <label class="stock-view-option inv-type-icon selected" title="Cellphones" aria-label="Cellphones">
@@ -1170,19 +1178,6 @@
     <!-- TAB: TARGET RELEASE & COLLECTION QUOTA (ADMIN & CI) -->
     <section id="tab-quotas" class="tab-panel card">
       <div class="sub-panel">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <h3 style="margin:0;">Target Release &amp; Collection Quota</h3>
-            <button type="button" id="quotaInfoToggleBtn" class="secondary cf-apply-icon-btn" title="Show/Hide Quota Formula" aria-label="Show/Hide Quota Formula" aria-expanded="false">ℹ️</button>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <button type="button" id="quotaPrevMonthBtn" class="secondary" style="padding:4px 8px;font-size:12px;" title="Previous Month">‹</button>
-            <input type="month" id="quotaMonthInput" aria-label="Target Month" style="width:auto;padding:4px 8px;font-size:12px;" />
-            <button type="button" id="quotaNextMonthBtn" class="secondary" style="padding:4px 8px;font-size:12px;" title="Next Month">›</button>
-            <button type="button" id="quotaRefreshBtn" class="secondary cf-apply-icon-btn" title="Refresh Live Web AB Quota" aria-label="Refresh Live Web AB Quota">🔄</button>
-          </div>
-        </div>
-
         <div id="quotaFormulaBanner" class="sub-panel hidden" style="padding:10px 12px;margin-bottom:12px;font-size:12px;border-left:3px solid var(--gold);line-height:1.55;">
           <strong>Final Target Quota Formula:</strong>
           <code>Initial Quota (1st-Day Active Dues + 1–90d Matured Dues) − 1-Mo. Repo Deduction</code><br />

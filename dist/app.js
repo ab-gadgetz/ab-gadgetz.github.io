@@ -101,6 +101,7 @@ function switchTab(tab) {
   document.querySelector('.inv-tools-wrap')?.classList.toggle('hidden', !isInv || state.userRole !== 'ADMIN');
   document.getElementById('cashFlowHeaderActions')?.classList.toggle('hidden', tab !== 'cashflow' || state.userRole !== 'ADMIN');
   document.getElementById('salesHeaderActions')?.classList.toggle('hidden', tab !== 'sales' || state.userRole !== 'ADMIN');
+  document.getElementById('quotaHeaderActions')?.classList.toggle('hidden', tab !== 'quotas');
 
   document.querySelectorAll('.mnav-btn[data-tab]').forEach((mb) => {
     mb.classList.toggle('active', mb.dataset.tab === tab);
@@ -472,6 +473,7 @@ async function staticGhApi(url, opts = {}) {
       repoVerified: { ...(base.repoVerified || {}), ...(local.repoVerified || {}) },
       paymentAudits: { ...(base.paymentAudits || {}), ...(local.paymentAudits || {}) },
       followupAudits: { ...(base.followupAudits || {}), ...(local.followupAudits || {}) },
+      targetFulfilled: { ...(base.targetFulfilled || {}), ...(local.targetFulfilled || {}) },
     };
   }
   if (pathname === '/api/followups/mark' && method === 'POST') {
@@ -480,6 +482,18 @@ async function staticGhApi(url, opts = {}) {
     const cur = getLocalBranchFollowups();
     if (body.clear) delete cur.followups[acctKey];
     else cur.followups[acctKey] = { date: body.date || todayStr, promiseDate: String(body.promiseDate || '').slice(0, 10), note: String(body.note || '').slice(0, 160), byRole: state.userRole || 'ADMIN', updatedAt: new Date().toISOString() };
+    saveLocalBranchFollowups(cur);
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
+    return { ok: true, ...cur };
+  }
+  if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
+    const body = JSON.parse(opts.body || '{}');
+    const acctKey = String(body.acctKey || body.key || '').trim();
+    const cur = getLocalBranchFollowups();
+    if (!cur.targetFulfilled) cur.targetFulfilled = {};
+    if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
+    else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
     saveLocalBranchFollowups(cur);
     const token = localStorage.getItem('bs_gh_pub_token');
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
@@ -496,12 +510,36 @@ async function staticGhApi(url, opts = {}) {
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
     return { ok: true, ...cur };
   }
+  if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
+    const body = JSON.parse(opts.body || '{}');
+    const acctKey = String(body.acctKey || body.key || '').trim();
+    const cur = getLocalBranchFollowups();
+    if (!cur.targetFulfilled) cur.targetFulfilled = {};
+    if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
+    else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    saveLocalBranchFollowups(cur);
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
+    return { ok: true, ...cur };
+  }
   if (pathname === '/api/audits/payment' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const payKey = String(body.payKey || body.key || '').trim();
     const cur = getLocalBranchFollowups();
     if (body.clear || body.verified === false) delete cur.paymentAudits[payKey];
     else cur.paymentAudits[payKey] = { verified: true, verifiedAt: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    saveLocalBranchFollowups(cur);
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
+    return { ok: true, ...cur };
+  }
+  if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
+    const body = JSON.parse(opts.body || '{}');
+    const acctKey = String(body.acctKey || body.key || '').trim();
+    const cur = getLocalBranchFollowups();
+    if (!cur.targetFulfilled) cur.targetFulfilled = {};
+    if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
+    else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
     saveLocalBranchFollowups(cur);
     const token = localStorage.getItem('bs_gh_pub_token');
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
@@ -514,6 +552,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.followupAudits) cur.followupAudits = {};
     if (body.clear || body.verified === false) delete cur.followupAudits[acctKey];
     else cur.followupAudits[acctKey] = { verified: true, verifiedAt: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    saveLocalBranchFollowups(cur);
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
+    return { ok: true, ...cur };
+  }
+  if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
+    const body = JSON.parse(opts.body || '{}');
+    const acctKey = String(body.acctKey || body.key || '').trim();
+    const cur = getLocalBranchFollowups();
+    if (!cur.targetFulfilled) cur.targetFulfilled = {};
+    if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
+    else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
     saveLocalBranchFollowups(cur);
     const token = localStorage.getItem('bs_gh_pub_token');
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
@@ -8470,9 +8520,10 @@ function getLocalBranchFollowups() {
       repoVerified: d.repoVerified && typeof d.repoVerified === 'object' ? d.repoVerified : {},
       paymentAudits: d.paymentAudits && typeof d.paymentAudits === 'object' ? d.paymentAudits : {},
       followupAudits: d.followupAudits && typeof d.followupAudits === 'object' ? d.followupAudits : {},
+      targetFulfilled: d.targetFulfilled && typeof d.targetFulfilled === 'object' ? d.targetFulfilled : {},
     };
   } catch {
-    return { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {} };
+    return { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {}, targetFulfilled: {} };
   }
 }
 
@@ -8493,6 +8544,7 @@ async function pushBranchFollowupsToGh(fObj, token) {
     repoVerified: { ...(fObj.repoVerified || {}) },
     paymentAudits: { ...(fObj.paymentAudits || {}) },
     followupAudits: { ...(fObj.followupAudits || {}) },
+    targetFulfilled: { ...(fObj.targetFulfilled || {}) },
   };
   const getRes = await fetch(apiUrl, { headers });
   if (getRes.ok) {
@@ -8505,6 +8557,7 @@ async function pushBranchFollowupsToGh(fObj, token) {
       if (existing?.repoVerified) merged.repoVerified = { ...existing.repoVerified, ...merged.repoVerified };
       if (existing?.paymentAudits) merged.paymentAudits = { ...existing.paymentAudits, ...merged.paymentAudits };
       if (existing?.followupAudits) merged.followupAudits = { ...existing.followupAudits, ...merged.followupAudits };
+      if (existing?.targetFulfilled) merged.targetFulfilled = { ...existing.targetFulfilled, ...merged.targetFulfilled };
     } catch {}
   }
   const putRes = await fetch(apiUrl, {
@@ -8809,18 +8862,10 @@ function renderQuotas() {
 
     return `
       <div class="sub-panel quota-branch-card" data-branch="${b.id}" style="padding:10px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
-          <strong style="font-size:13px;color:var(--gold-bright);">${b.name} Branch</strong>
-          <div style="display:flex;align-items:center;gap:6px;">
-            <button type="button" class="secondary q-copy-btn" data-branch="${b.id}" style="padding:3px 8px;font-size:11px;min-height:0;" title="Copy target summary text">📋 Copy</button>
-            <button type="button" class="secondary q-preview-btn" data-branch="${b.id}" style="padding:3px 8px;font-size:11px;min-height:0;" title="Open clean screenshot modal">📸</button>
-            ${isAdmin ? `<button type="button" class="secondary q-edit-toggle-btn" style="padding:3px 8px;font-size:11px;min-height:0;">✏️ Edit</button>` : ''}
-          </div>
-        </div>
-
         <div class="q-poster-wrap" style="background:#11161d;color:#f8fafc;border-radius:12px;padding:16px;border:1px solid #2b3441;">
           ${posterHtml}
         </div>
+        ${isAdmin ? `<div style="display:flex;justify-content:flex-end;margin-top:6px;"><button type="button" class="secondary q-edit-toggle-btn" style="padding:3px 8px;font-size:11px;min-height:0;">✏️ Edit</button></div>` : ''}
 
         ${(() => {
           const brPastDues = (data.pastDues || []).filter((pd) => pd.branch_id === b.id && Number(pd.balance) > 0);
@@ -9010,6 +9055,34 @@ function renderQuotas() {
       exportFollowUpPdf(btn.dataset.branch);
     });
   });
+
+  cardsEl.querySelectorAll('.q-rpr-toggle').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const wrap = btn.closest('.q-rpr-wrap');
+      const body = wrap?.querySelector('.q-rpr-body');
+      if (!body) return;
+      const open = body.classList.toggle('hidden') === false;
+      const caret = btn.querySelector('.q-rpr-caret');
+      if (caret) caret.textContent = open ? '▾' : '▸';
+    });
+  });
+
+  state._lastQuotaTopCtx = (() => {
+    const r = branchRows[0];
+    if (!r) return null;
+    const repoVerifiedMap = state.followupsData?.repoVerified || {};
+    const verifiedRepoCount = (data.repos || []).filter((rp) => {
+      if (rp.branch_id !== r.b.id || String(rp.repo_date || '').slice(0, 7) !== ym) return false;
+      const rk = `${r.b.id}::${rp.account_no || rp.customer_name}::${rp.repo_date || ''}`;
+      return Boolean(repoVerifiedMap[rk]?.verified);
+    }).length;
+    return {
+      branchId: r.b.id, branchName: r.b.name, ym, minRel: r.minRel, maxRel: r.maxRel, ciCount: r.ciCount,
+      bomQuota: r.effectiveBomQuota, rawBomQuota: r.rawBomQuota, repoDed: r.repoDed, rebateCredit: r.rebateCredit,
+      collForQuota: r.collForQuota, actRel: r.a.relCount, actColl: r.a.collAmount, actPenalties: r.a.penaltiesAmount,
+      repoCount: r.a.repoCount, verifiedRepoCount, repoAmount: r.a.repoAmount, liveQuota: r.ws.liveQuota || 0, isEstBom: r.isEstBom,
+    };
+  })();
 
   cardsEl.querySelectorAll('[data-qdrill]').forEach((el) => {
     el.addEventListener('click', () => {
@@ -9377,7 +9450,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
           <div style="font-size:12px;font-weight:700;color:#e2e8f0;">Collection Quota</div>
           ${ctx.repoDed ? `<div style="font-size:10px;color:#94a3b8;">1st-Day ${fmtWhole(ctx.rawBomQuota)} − ${fmtWhole(ctx.repoDed)} repo</div>` : `<div style="font-size:10px;color:#94a3b8;">Principal + Interest</div>`}
         </div>
-        <div style="font-size:13px;font-weight:700;color:#e2e8f0;">${ctx.bomQuota > 0 ? fmtCurrency(ctx.bomQuota) : 'Not set'}</div>
+        <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="target" data-branch="${ctx.branchId}" style="font-size:13px;font-weight:700;color:#e2e8f0;cursor:pointer;" title="Click to view monthly due accounts & paid/unpaid status"` : 'style="font-size:13px;font-weight:700;color:#e2e8f0;"'}>${ctx.bomQuota > 0 ? fmtCurrency(ctx.bomQuota) : 'Not set'}</div>
         <div>
           <div class="q-drill-cell" ${includeMtd && ctx.branchId ? `data-qdrill="cash" data-branch="${ctx.branchId}" style="cursor:pointer;" title="Click to view cash collection computation"` : ''}>
             <div style="font-size:13px;font-weight:700;color:${hitQuota ? '#8ecfb0' : '#dfd09b'};">${includeMtd ? `${fmtCurrency(collBase)}` : '—'}</div>
@@ -9415,32 +9488,38 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
     </div>
 
     ${includeMtd ? `
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:7px;margin-bottom:10px;">
-        <div ${ctx.branchId ? `data-qdrill="rebates" data-branch="${ctx.branchId}"` : ''} style="background:#151b23;border:1px solid #262f3b;border-left:3px solid #4d9e7a;border-radius:8px;padding:8px 10px;${ctx.branchId ? 'cursor:pointer;' : ''}" title="Click to inspect 2.5% rebates computation">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
-            <span style="font-size:10px;font-weight:700;color:#8ecfb0;">2.5% REBATES</span>
-            <span style="font-size:9px;font-weight:700;background:rgba(77,158,122,0.18);color:#9ee0c2;padding:1px 5px;border-radius:999px;">+ QUOTA</span>
+      <div class="q-rpr-wrap" style="margin-bottom:10px;">
+        <button type="button" class="secondary q-rpr-toggle" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;background:#151b23;border:1px solid #262f3b;font-size:10.5px;color:#cbd5e1;min-height:0;text-align:left;cursor:pointer;">
+          <span><span class="q-rpr-caret">▸</span> Rebates <strong style="color:#8ecfb0;">${fmtWhole(ctx.rebateCredit || 0)}</strong> • Penalties <strong style="color:#e29a9a;">${fmtWhole(ctx.actPenalties || 0)}</strong> • Repos <strong style="color:#dfd09b;">${ctx.repoCount || 0} (−${fmtWhole(ctx.repoDed || 0)})</strong></span>
+          <span style="font-size:9.5px;color:#94a3b8;">Details</span>
+        </button>
+        <div class="q-rpr-body hidden" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:7px;margin-top:7px;">
+          <div ${ctx.branchId ? `data-qdrill="rebates" data-branch="${ctx.branchId}"` : ''} style="background:#151b23;border:1px solid #262f3b;border-left:3px solid #4d9e7a;border-radius:8px;padding:8px 10px;${ctx.branchId ? 'cursor:pointer;' : ''}" title="Click to inspect 2.5% rebates computation">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+              <span style="font-size:10px;font-weight:700;color:#8ecfb0;">2.5% REBATES</span>
+              <span style="font-size:9px;font-weight:700;background:rgba(77,158,122,0.18);color:#9ee0c2;padding:1px 5px;border-radius:999px;">+ QUOTA</span>
+            </div>
+            <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-top:2px;">${fmtCurrency(ctx.rebateCredit || 0)}</div>
+            <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">Added to cash collections to hit quota; commission (0.35%/0.50%) is paid on actual cash collected.</div>
           </div>
-          <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-top:2px;">${fmtCurrency(ctx.rebateCredit || 0)}</div>
-          <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">Added to cash collections to hit quota; commission (0.35%/0.50%) is paid on actual cash collected.</div>
-        </div>
 
-        <div ${ctx.branchId ? `data-qdrill="penalties" data-branch="${ctx.branchId}"` : ''} style="background:#151b23;border:1px solid #262f3b;border-left:3px solid #b05b5b;border-radius:8px;padding:8px 10px;${ctx.branchId ? 'cursor:pointer;' : ''}" title="Click to inspect penalties collected">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
-            <span style="font-size:10px;font-weight:700;color:#e29a9a;">PENALTIES</span>
-            <span style="font-size:9px;font-weight:700;background:rgba(176,91,91,0.18);color:#e2b4b4;padding:1px 5px;border-radius:999px;">EXCLUDED</span>
+          <div ${ctx.branchId ? `data-qdrill="penalties" data-branch="${ctx.branchId}"` : ''} style="background:#151b23;border:1px solid #262f3b;border-left:3px solid #b05b5b;border-radius:8px;padding:8px 10px;${ctx.branchId ? 'cursor:pointer;' : ''}" title="Click to inspect penalties collected">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+              <span style="font-size:10px;font-weight:700;color:#e29a9a;">PENALTIES</span>
+              <span style="font-size:9px;font-weight:700;background:rgba(176,91,91,0.18);color:#e2b4b4;padding:1px 5px;border-radius:999px;">EXCLUDED</span>
+            </div>
+            <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-top:2px;">${fmtCurrency(ctx.actPenalties || 0)}</div>
+            <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">Tracked separately; not counted toward Collection Quota.</div>
           </div>
-          <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-top:2px;">${fmtCurrency(ctx.actPenalties || 0)}</div>
-          <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">Tracked separately; not counted toward Collection Quota.</div>
-        </div>
 
-        <div ${ctx.branchId ? `data-qdrill="repos" data-branch="${ctx.branchId}"` : ''} style="background:#151b23;border:1px solid #262f3b;border-left:3px solid #b89446;border-radius:8px;padding:8px 10px;${ctx.branchId ? 'cursor:pointer;' : ''}" title="Click to inspect repos deducted from Initial Quota">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
-            <span style="font-size:10px;font-weight:700;color:#dfd09b;">REPOS (${ctx.repoCount || 0} UNITS)</span>
-            <span style="font-size:9px;font-weight:700;background:rgba(184,148,70,0.18);color:#ecd899;padding:1px 5px;border-radius:999px;">− TARGET</span>
+          <div ${ctx.branchId ? `data-qdrill="repos" data-branch="${ctx.branchId}"` : ''} style="background:#151b23;border:1px solid #262f3b;border-left:3px solid #b89446;border-radius:8px;padding:8px 10px;${ctx.branchId ? 'cursor:pointer;' : ''}" title="Click to inspect repos deducted from Initial Quota">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+              <span style="font-size:10px;font-weight:700;color:#dfd09b;">REPOS (${ctx.repoCount || 0} UNITS)</span>
+              <span style="font-size:9px;font-weight:700;background:rgba(184,148,70,0.18);color:#ecd899;padding:1px 5px;border-radius:999px;">− TARGET</span>
+            </div>
+            <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-top:2px;">−${fmtCurrency(ctx.repoDed || 0)}</div>
+            <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">1-month due of repo'd units (${fmtWhole(ctx.repoAmount || 0)} unit val.) deducted from Initial Quota.${ctx.repoCount > 0 ? ` <strong style="color:${(ctx.verifiedRepoCount || 0) >= ctx.repoCount ? '#8ecfb0' : '#dfd09b'};">Verified: ${ctx.verifiedRepoCount || 0}/${ctx.repoCount}</strong>` : ''}</div>
           </div>
-          <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-top:2px;">−${fmtCurrency(ctx.repoDed || 0)}</div>
-          <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">1-month due of repo'd units (${fmtWhole(ctx.repoAmount || 0)} unit val.) deducted from Initial Quota.${ctx.repoCount > 0 ? ` <strong style="color:${(ctx.verifiedRepoCount || 0) >= ctx.repoCount ? '#8ecfb0' : '#dfd09b'};">Verified: ${ctx.verifiedRepoCount || 0}/${ctx.repoCount}</strong>` : ''}</div>
         </div>
       </div>
     ` : ''}
@@ -10078,7 +10157,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
           rebRows.map((r) => `<tr><td class="drill-date">${String(r.payment_date || '').slice(5)}</td><td class="drill-cust"><strong>${r.customer_name || ''}</strong></td><td class="drill-acct">${r.account_no || ''}</td><td class="drill-money">${fmtCurrency(r.amount)}</td><td class="drill-money" style="color:#8ecfb0;"><strong>+${fmtCurrency(r.reb)}</strong></td><td class="drill-money">${fmtCurrency(r.fullAmort)}</td></tr>`).join('')
         }</tbody></table>`
       : '<div class="muted small" style="padding:12px;">No 2.5% rebated payments detected for this month.</div>';
-  } else {
+  } else if (kind !== 'target') {
     const totPrin = pays.reduce((s, p) => s + (Number(p.principal) || 0), 0);
     const totInt = pays.reduce((s, p) => s + (Number(p.interest) || 0), 0);
     if (titleEl) titleEl.textContent = `${brName} — Actual Cash Collections (${ym})`;
@@ -10119,6 +10198,119 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         });
       });
     }
+  } else if (kind === 'target') {
+    const fulfilledMap = state.followupsData?.targetFulfilled || {};
+    const paidByAcct = new Map();
+    for (const p of pays) {
+      const acct = String(p.account_no || p.customer_name || '').trim();
+      if (!acct) continue;
+      const cur = paidByAcct.get(acct) || { account_no: acct, customer_name: p.customer_name || '', paid: 0, rebates: 0, lastDate: '' };
+      cur.paid += Number(p.amount) || 0;
+      cur.rebates += Number(p.rebates) || 0;
+      if (!cur.lastDate || String(p.payment_date || '') > cur.lastDate) cur.lastDate = String(p.payment_date || '');
+      paidByAcct.set(acct, cur);
+    }
+    const items = [];
+    const seen = new Set();
+    for (const pd of (state.quotasData.pastDues || []).filter((x) => x.branch_id === branchId && Number(x.balance) > 0)) {
+      const r = enrichPastDueRow(pd);
+      const acct = String(r.account_no || r.customer_name || '').trim();
+      seen.add(acct);
+      const pm = paidByAcct.get(acct);
+      const tk = `${branchId}::${ym}::${acct}`;
+      const manualFulfilled = Boolean(fulfilledMap[tk]?.fulfilled);
+      const isPaid = Boolean(pm && pm.paid > 0) || manualFulfilled;
+      items.push({
+        tk,
+        acct,
+        customer: r.customer_name || '',
+        dueAmt: r.amountDue,
+        bal: r.bal,
+        paidAmt: pm?.paid || 0,
+        lastDate: pm?.lastDate || '',
+        autoPaid: Boolean(pm && pm.paid > 0),
+        manualFulfilled,
+        isPaid,
+        days: r.effDays,
+      });
+    }
+    for (const [acct, pm] of paidByAcct.entries()) {
+      if (seen.has(acct)) continue;
+      items.push({
+        tk: `${branchId}::${ym}::${acct}`,
+        acct,
+        customer: pm.customer_name || '',
+        dueAmt: pm.paid + pm.rebates,
+        bal: 0,
+        paidAmt: pm.paid,
+        lastDate: pm.lastDate,
+        autoPaid: true,
+        manualFulfilled: false,
+        isPaid: true,
+        days: 0,
+      });
+    }
+    const unpaidItems = items.filter((x) => !x.isPaid).sort((a, b) => a.days - b.days);
+    const paidItems = items.filter((x) => x.isPaid).sort((a, b) => String(b.lastDate).localeCompare(String(a.lastDate)));
+    const unpaidDueTot = unpaidItems.reduce((s, x) => s + x.dueAmt, 0);
+    const paidTot = paidItems.reduce((s, x) => s + x.paidAmt, 0);
+    if (titleEl) titleEl.textContent = `${brName} — Monthly Due & Paid Status (${ym})`;
+    if (subEl) subEl.textContent = `Target: ${fmtCurrency(row.effectiveBomQuota)} • Unpaid: ${unpaidItems.length} (${fmtCurrency(unpaidDueTot)}) • Paid/Fulfilled: ${paidItems.length} (${fmtCurrency(paidTot)})`;
+    if (formulaEl) {
+      formulaEl.innerHTML = `<strong>Focus List:</strong> Left side shows the <strong>Actual Due</strong> for ${ym}; right side marks each account as <strong>Paid (Web AB)</strong> or <strong>Fulfilled</strong> so CIs focus on unpaid accounts.`;
+    }
+    let targetFilter = state._targetDrillFilter || 'UNPAID';
+    const renderTargetBody = () => {
+      const list = targetFilter === 'PAID' ? paidItems : targetFilter === 'ALL' ? [...unpaidItems, ...paidItems] : unpaidItems;
+      bodyEl.innerHTML = `
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${unpaidItems.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid / Fulfilled (${paidItems.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${items.length})</button>
+        </div>
+        ${list.length ? `
+          <div style="display:grid;gap:6px;">
+            ${list.slice(0, 200).map((it) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;background:#151b23;border:1px solid ${it.isPaid ? 'rgba(77,158,122,0.45)' : '#28313e'};">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-size:12px;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${it.customer}</div>
+                  <div class="small muted">${it.acct} • Due: <strong style="color:#dfd09b;">${fmtCurrency(it.dueAmt)}</strong>${it.days > 0 ? ` • ${fmtDelay(it.days)}` : ''}</div>
+                </div>
+                <div style="text-align:right;flex-shrink:0;">
+                  ${it.autoPaid
+                    ? `<span style="font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(77,158,122,0.18);color:#8ecfb0;">✓ Paid ${fmtWhole(it.paidAmt)}</span>`
+                    : `<button type="button" class="secondary q-tgt-fulfill-btn" data-tk="${it.tk}" data-ful="${it.manualFulfilled ? '1' : '0'}" style="padding:4px 9px;font-size:10.5px;min-height:0;${it.manualFulfilled ? 'border-color:rgba(77,158,122,0.6);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : 'border-color:rgba(214,190,122,0.45);color:#dfd09b;'}">${it.manualFulfilled ? '✓ Fulfilled' : 'Mark Paid/Fulfilled'}</button>`
+                  }
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        ` : '<div class="muted small" style="padding:12px;">No accounts in this view.</div>'}
+      `;
+      bodyEl.querySelectorAll('.q-tgt-filter-btn').forEach((b) => {
+        b.addEventListener('click', () => { targetFilter = b.dataset.tf; state._targetDrillFilter = targetFilter; renderTargetBody(); });
+      });
+      bodyEl.querySelectorAll('.q-tgt-fulfill-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const tk = btn.dataset.tk;
+          const next = btn.dataset.ful !== '1';
+          btn.disabled = true;
+          try {
+            const res = await api('/api/audits/target-fulfilled', { method: 'POST', body: JSON.stringify({ key: tk, fulfilled: next }) });
+            if (!state.followupsData) state.followupsData = { followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {}, targetFulfilled: {} };
+            if (!state.followupsData.targetFulfilled) state.followupsData.targetFulfilled = {};
+            if (res?.targetFulfilled) state.followupsData.targetFulfilled = res.targetFulfilled;
+            else if (next) state.followupsData.targetFulfilled[tk] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole };
+            else delete state.followupsData.targetFulfilled[tk];
+            openQuotaDrillModal(branchId, 'target', ym, row);
+          } catch (e) {
+            alert(e?.message || 'Failed to update status');
+            btn.disabled = false;
+          }
+        });
+      });
+    };
+    renderTargetBody();
   }
 
   modal.classList.remove('hidden');
@@ -10166,6 +10358,13 @@ document.getElementById('quotaInfoToggleBtn')?.addEventListener('click', () => {
   btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   btn.style.borderColor = open ? 'var(--gold-bright)' : '';
   btn.style.background = open ? 'rgba(231, 197, 95, 0.22)' : '';
+});
+document.getElementById('quotaTopCopyBtn')?.addEventListener('click', async () => {
+  const btn = document.getElementById('quotaTopCopyBtn');
+  if (state._lastQuotaTopCtx) await copyQuotaText(state._lastQuotaTopCtx, btn);
+});
+document.getElementById('quotaTopPreviewBtn')?.addEventListener('click', () => {
+  if (state._lastQuotaTopCtx) openQuotaPreviewModal(state._lastQuotaTopCtx);
 });
 const shiftQuotaMonth = (delta) => {
   const mEl = document.getElementById('quotaMonthInput');
@@ -13378,6 +13577,7 @@ function applyRolePermissions() {
   document.getElementById('toggleSyncBtn')?.classList.toggle('hidden', !isAdmin);
   document.getElementById('cashFlowHeaderActions')?.classList.toggle('hidden', !isAdmin || state.activeTab !== 'cashflow');
   document.getElementById('salesHeaderActions')?.classList.toggle('hidden', !isAdmin || state.activeTab !== 'sales');
+  document.getElementById('quotaHeaderActions')?.classList.toggle('hidden', state.activeTab !== 'quotas');
   const catEditWrap = document.getElementById('catEditMode')?.closest('label');
   if (catEditWrap) catEditWrap.classList.toggle('hidden', !isAdmin);
   if (!isAdmin && document.getElementById('catEditMode')) {

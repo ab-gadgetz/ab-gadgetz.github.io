@@ -1271,8 +1271,8 @@ body.role-staff .sync-controls {
   flex-shrink: 0;
 }
 body.role-staff .sync-pill {
-  grid-column: 1 / -1;
-  justify-self: end;
+  grid-column: auto;
+  justify-self: auto;
   padding: 3px 8px;
   font-size: 10.5px;
 }
