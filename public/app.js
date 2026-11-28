@@ -10009,14 +10009,15 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       formulaEl.innerHTML = `<strong>Final Target Quota Formula:</strong> Initial Quota (<code>${fmtCurrency(row.rawBomQuota)}</code>) − 1-Mo. Repo Deduction (<code>${fmtCurrency(row.repoDed)}</code> across ${repos.length} units, ${fmtCurrency(row.a.repoAmount)} total unit value) = <strong style="color:#8ecfb0;">${fmtCurrency(row.effectiveBomQuota)}</strong>`;
     }
     bodyEl.innerHTML = repos.length
-      ? `<table class="data-table" style="font-size:11.5px;"><thead><tr><th>Repo Date</th><th>Customer</th><th>Acct #</th><th>Unit</th><th>Repo Balance</th><th>Slip &amp; IMEI</th></tr></thead><tbody>${
+      ? `<table class="data-table drill-table"><thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Unit</th><th>Balance</th><th>Slip &amp; IMEI</th></tr></thead><tbody>${
           repos.map((r) => {
             const rk = `${branchId}::${r.account_no || r.customer_name}::${r.repo_date || ''}`;
             const isVer = Boolean(repoVerifiedMap[rk]?.verified);
+            const cleanItem = String(r.item || '').replace(/\s*ACCT\s*#:\s*\S+/gi, '').trim();
             const verCell = canVerify
-              ? `<button type="button" class="secondary q-verify-repo-btn" data-key="${rk}" data-ver="${isVer ? '1' : '0'}" style="padding:3px 8px;font-size:11px;min-height:0;${isVer ? 'border-color:rgba(77,158,122,0.55);color:#8ecfb0;' : ''}">${isVer ? '✓ Verified' : 'Verify Slip & IMEI'}</button>`
-              : `<span style="font-size:11px;color:${isVer ? '#8ecfb0' : '#94a3b8'};">${isVer ? '✓ Verified' : 'Pending'}</span>`;
-            return `<tr><td>${r.repo_date || ''}</td><td><strong>${r.customer_name || ''}</strong></td><td>${r.account_no || ''}</td><td>${r.item || ''}</td><td style="color:#dfd09b;"><strong>${fmtCurrency(r.amount)}</strong></td><td>${verCell}</td></tr>`;
+              ? `<button type="button" class="secondary q-verify-repo-btn" data-key="${rk}" data-ver="${isVer ? '1' : '0'}" style="padding:3px 8px;font-size:11px;min-height:0;${isVer ? 'border-color:rgba(77,158,122,0.55);color:#8ecfb0;' : ''}">${isVer ? '✓ Verified' : 'Verify'}</button>`
+              : `<span style="font-size:10px;color:${isVer ? '#8ecfb0' : '#94a3b8'};">${isVer ? '✓ Verified' : 'Pending'}</span>`;
+            return `<tr><td class="drill-date">${String(r.repo_date || '').slice(5)}</td><td class="drill-cust"><strong>${r.customer_name || ''}</strong></td><td class="drill-acct">${r.account_no || ''}</td><td class="drill-unit">${cleanItem}</td><td class="drill-money" style="color:#dfd09b;"><strong>${fmtCurrency(r.amount)}</strong></td><td class="drill-act">${verCell}</td></tr>`;
           }).join('')
         }</tbody></table>`
       : '<div class="muted small" style="padding:12px;">No repos recorded for this month.</div>';
@@ -10051,8 +10052,8 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       formulaEl.innerHTML = `<strong>Treatment:</strong> Late penalties (<code>${fmtCurrency(totPen)}</code>) are tracked separately and <strong style="color:#e29a9a;">excluded</strong> from Cash Collections &amp; Collection Quota.`;
     }
     bodyEl.innerHTML = penRows.length
-      ? `<table class="data-table" style="font-size:11.5px;"><thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Cash Paid (P+I)</th><th>Penalty</th></tr></thead><tbody>${
-          penRows.map((p) => `<tr><td>${p.payment_date || ''}</td><td><strong>${p.customer_name || ''}</strong></td><td>${p.account_no || ''}</td><td>${fmtCurrency(p.amount)}</td><td style="color:#e29a9a;"><strong>${fmtCurrency(p.penalties)}</strong></td></tr>`).join('')
+      ? `<table class="data-table drill-table"><thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Cash Paid</th><th>Penalty</th></tr></thead><tbody>${
+          penRows.map((p) => `<tr><td class="drill-date">${String(p.payment_date || '').slice(5)}</td><td class="drill-cust"><strong>${p.customer_name || ''}</strong></td><td class="drill-acct">${p.account_no || ''}</td><td class="drill-money">${fmtCurrency(p.amount)}</td><td class="drill-money" style="color:#e29a9a;"><strong>${fmtCurrency(p.penalties)}</strong></td></tr>`).join('')
         }</tbody></table>`
       : '<div class="muted small" style="padding:12px;">No late penalties recorded for this month.</div>';
   } else if (kind === 'rebates') {
@@ -10073,8 +10074,8 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       formulaEl.innerHTML = `<strong>Formula:</strong> Net Cash Paid (<code>97.5%</code>) × <code>(2.5% ÷ 97.5%)</code> = <strong>2.5% Rebate Credit</strong> (<code>${fmtCurrency(totReb)}</code>), added to Cash Collections to hit Final Target Quota.`;
     }
     bodyEl.innerHTML = rebRows.length
-      ? `<table class="data-table" style="font-size:11.5px;"><thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Cash Paid</th><th>2.5% Rebate</th><th>Full Amort</th></tr></thead><tbody>${
-          rebRows.map((r) => `<tr><td>${r.payment_date || ''}</td><td><strong>${r.customer_name || ''}</strong></td><td>${r.account_no || ''}</td><td>${fmtCurrency(r.amount)}</td><td style="color:#8ecfb0;"><strong>+${fmtCurrency(r.reb)}</strong></td><td>${fmtCurrency(r.fullAmort)}</td></tr>`).join('')
+      ? `<table class="data-table drill-table"><thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Cash Paid</th><th>Rebate</th><th>Full Amort</th></tr></thead><tbody>${
+          rebRows.map((r) => `<tr><td class="drill-date">${String(r.payment_date || '').slice(5)}</td><td class="drill-cust"><strong>${r.customer_name || ''}</strong></td><td class="drill-acct">${r.account_no || ''}</td><td class="drill-money">${fmtCurrency(r.amount)}</td><td class="drill-money" style="color:#8ecfb0;"><strong>+${fmtCurrency(r.reb)}</strong></td><td class="drill-money">${fmtCurrency(r.fullAmort)}</td></tr>`).join('')
         }</tbody></table>`
       : '<div class="muted small" style="padding:12px;">No 2.5% rebated payments detected for this month.</div>';
   } else {
@@ -10086,14 +10087,14 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       formulaEl.innerHTML = `<strong>Computation:</strong> Principal (<code>${fmtCurrency(totPrin)}</code>) + Interest (<code>${fmtCurrency(totInt)}</code>) = <strong>Cash Collections</strong> (<code>${fmtCurrency(row.a.collAmount)}</code>) + 2.5% Rebates (<code>${fmtCurrency(row.rebateCredit)}</code>) = <strong style="color:#8ecfb0;">${fmtCurrency(row.collForQuota)}</strong> vs Final Target Quota (<code>${fmtCurrency(row.effectiveBomQuota)}</code>).`;
     }
     bodyEl.innerHTML = pays.length
-      ? `<table class="data-table" style="font-size:11.5px;"><thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Principal</th><th>Interest</th><th>Cash Paid</th><th>Call Audit</th></tr></thead><tbody>${
+      ? `<table class="data-table drill-table"><thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Principal</th><th>Interest</th><th>Cash Paid</th><th>Call Audit</th></tr></thead><tbody>${
           pays.slice(0, 250).map((p) => {
             const pk = `${branchId}::${p.account_no || p.customer_name}::${p.payment_date || ''}::${Number(p.amount) || 0}`;
             const isAud = Boolean(paymentAuditsMap[pk]?.verified);
             const audCell = canVerify
               ? `<button type="button" class="secondary q-verify-pay-btn" data-key="${pk}" data-ver="${isAud ? '1' : '0'}" style="padding:3px 8px;font-size:11px;min-height:0;${isAud ? 'border-color:rgba(77,158,122,0.55);color:#8ecfb0;' : ''}">${isAud ? '✓ Call OK' : 'Verify Call'}</button>`
-              : `<span style="font-size:11px;color:${isAud ? '#8ecfb0' : '#94a3b8'};">${isAud ? '✓ Call OK' : '—'}</span>`;
-            return `<tr><td>${p.payment_date || ''}</td><td><strong>${p.customer_name || ''}</strong></td><td>${p.account_no || ''}</td><td>${fmtCurrency(p.principal)}</td><td>${fmtCurrency(p.interest)}</td><td style="color:#dfd09b;"><strong>${fmtCurrency(p.amount)}</strong></td><td>${audCell}</td></tr>`;
+              : `<span style="font-size:10px;color:${isAud ? '#8ecfb0' : '#94a3b8'};">${isAud ? '✓ Call OK' : '—'}</span>`;
+            return `<tr><td class="drill-date">${String(p.payment_date || '').slice(5)}</td><td class="drill-cust"><strong>${p.customer_name || ''}</strong></td><td class="drill-acct">${p.account_no || ''}</td><td class="drill-money">${fmtCurrency(p.principal)}</td><td class="drill-money">${fmtCurrency(p.interest)}</td><td class="drill-money" style="color:#dfd09b;"><strong>${fmtCurrency(p.amount)}</strong></td><td class="drill-act">${audCell}</td></tr>`;
           }).join('')
         }</tbody></table>`
       : '<div class="muted small" style="padding:12px;">No payments recorded for this month.</div>';
