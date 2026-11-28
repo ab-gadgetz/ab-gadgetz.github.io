@@ -464,13 +464,14 @@ async function staticGhApi(url, opts = {}) {
   }
   if (pathname === '/api/followups' && method === 'GET') {
     const bundle = await getGhBundle();
-    const base = bundle.branchFollowups || { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {} };
+    const base = bundle.branchFollowups || { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {} };
     const local = getLocalBranchFollowups();
     return {
       updatedAt: local.updatedAt || base.updatedAt,
       followups: { ...(base.followups || {}), ...(local.followups || {}) },
       repoVerified: { ...(base.repoVerified || {}), ...(local.repoVerified || {}) },
       paymentAudits: { ...(base.paymentAudits || {}), ...(local.paymentAudits || {}) },
+      followupAudits: { ...(base.followupAudits || {}), ...(local.followupAudits || {}) },
     };
   }
   if (pathname === '/api/followups/mark' && method === 'POST') {
@@ -501,6 +502,18 @@ async function staticGhApi(url, opts = {}) {
     const cur = getLocalBranchFollowups();
     if (body.clear || body.verified === false) delete cur.paymentAudits[payKey];
     else cur.paymentAudits[payKey] = { verified: true, verifiedAt: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    saveLocalBranchFollowups(cur);
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
+    return { ok: true, ...cur };
+  }
+  if (pathname === '/api/audits/followup' && method === 'POST') {
+    const body = JSON.parse(opts.body || '{}');
+    const acctKey = String(body.acctKey || body.key || '').trim();
+    const cur = getLocalBranchFollowups();
+    if (!cur.followupAudits) cur.followupAudits = {};
+    if (body.clear || body.verified === false) delete cur.followupAudits[acctKey];
+    else cur.followupAudits[acctKey] = { verified: true, verifiedAt: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
     saveLocalBranchFollowups(cur);
     const token = localStorage.getItem('bs_gh_pub_token');
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
@@ -8456,9 +8469,10 @@ function getLocalBranchFollowups() {
       followups: d.followups && typeof d.followups === 'object' ? d.followups : {},
       repoVerified: d.repoVerified && typeof d.repoVerified === 'object' ? d.repoVerified : {},
       paymentAudits: d.paymentAudits && typeof d.paymentAudits === 'object' ? d.paymentAudits : {},
+      followupAudits: d.followupAudits && typeof d.followupAudits === 'object' ? d.followupAudits : {},
     };
   } catch {
-    return { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {} };
+    return { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {} };
   }
 }
 
@@ -8478,6 +8492,7 @@ async function pushBranchFollowupsToGh(fObj, token) {
     followups: { ...(fObj.followups || {}) },
     repoVerified: { ...(fObj.repoVerified || {}) },
     paymentAudits: { ...(fObj.paymentAudits || {}) },
+    followupAudits: { ...(fObj.followupAudits || {}) },
   };
   const getRes = await fetch(apiUrl, { headers });
   if (getRes.ok) {
@@ -8489,6 +8504,7 @@ async function pushBranchFollowupsToGh(fObj, token) {
       if (existing?.followups) merged.followups = { ...existing.followups, ...merged.followups };
       if (existing?.repoVerified) merged.repoVerified = { ...existing.repoVerified, ...merged.repoVerified };
       if (existing?.paymentAudits) merged.paymentAudits = { ...existing.paymentAudits, ...merged.paymentAudits };
+      if (existing?.followupAudits) merged.followupAudits = { ...existing.followupAudits, ...merged.followupAudits };
     } catch {}
   }
   const putRes = await fetch(apiUrl, {
@@ -9056,6 +9072,257 @@ function renderQuotas() {
       });
     });
   }
+  updateQuotaSummaryBadge();
+  if (activeQuotaSubTab === 'summary') renderQuotaCiSummary();
+}
+
+let activeQuotaSubTab = 'quotas';
+let ciSummaryBranchFilter = 'ALL';
+let ciSummaryStatusFilter = 'NEEDS_AUDIT';
+let ciSummaryTierFilter = 'ALL';
+let ciSummarySearch = '';
+
+function updateQuotaSummaryBadge() {
+  const badge = document.getElementById('quotaSummaryBadge');
+  if (!badge || !state.quotasData) return;
+  const fuLog = getFollowUpLog();
+  const auditMap = state.followupsData?.followupAudits || {};
+  const isStaffBranch = !['ADMIN', 'AUDITOR'].includes(state.userRole || 'ADMIN') && state.userBranchId;
+  let pending = 0;
+  for (const pd of state.quotasData.pastDues || []) {
+    if (Number(pd.balance) <= 0) continue;
+    if (isStaffBranch && pd.branch_id !== state.userBranchId) continue;
+    const ak = `${pd.branch_id}::${pd.account_no || pd.customer_name}`;
+    if (getFollowUpEntry(fuLog, ak) && !auditMap[ak]?.verified) pending++;
+  }
+  badge.textContent = String(pending);
+  badge.classList.toggle('hidden', pending === 0);
+}
+
+function setQuotaSubTab(sub) {
+  activeQuotaSubTab = sub === 'summary' ? 'summary' : 'quotas';
+  document.querySelectorAll('.q-subtab-btn').forEach((btn) => {
+    const on = btn.dataset.qsub === activeQuotaSubTab;
+    btn.classList.toggle('active', on);
+    btn.classList.toggle('secondary', !on);
+  });
+  document.getElementById('quotaSubViewQuotas')?.classList.toggle('hidden', activeQuotaSubTab !== 'quotas');
+  document.getElementById('quotaSubViewSummary')?.classList.toggle('hidden', activeQuotaSubTab !== 'summary');
+  if (activeQuotaSubTab === 'summary') renderQuotaCiSummary();
+}
+
+document.getElementById('quotaSubTabs')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('.q-subtab-btn');
+  if (btn?.dataset.qsub) setQuotaSubTab(btn.dataset.qsub);
+});
+
+function renderQuotaCiSummary() {
+  const el = document.getElementById('quotaSubViewSummary');
+  if (!el || !state.quotasData) return;
+  const role = state.userRole || 'ADMIN';
+  const canAudit = role === 'ADMIN' || role === 'AUDITOR';
+  const branchList = (!canAudit && state.userBranchId)
+    ? BRANCHES.filter((b) => b.id === state.userBranchId)
+    : (role === 'AUDITOR' && document.getElementById('globalBranch')?.value)
+      ? BRANCHES.filter((b) => b.id === document.getElementById('globalBranch').value)
+      : BRANCHES;
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const tierDefs = [
+    { key: '1-30', label: '1–30d (Call/SMS)' },
+    { key: '31-60', label: '31–60d (Field Visit)' },
+    { key: '61-90', label: '61–90d (Final Demand)' },
+    { key: '91-180', label: '91–180d (Priority Repo)' },
+    { key: '180+', label: '180+d (Write-Off/Legal)' },
+  ];
+  const fuLog = getFollowUpLog();
+  const auditMap = state.followupsData?.followupAudits || {};
+  const allPds = (state.quotasData.pastDues || []).filter((pd) => Number(pd.balance) > 0).map((pd) => {
+    const r = enrichPastDueRow(pd);
+    const ak = `${r.branch_id}::${r.account_no || r.customer_name}`;
+    const fu = getFollowUpEntry(fuLog, ak);
+    const ver = Boolean(auditMap[ak]?.verified);
+    return { ...r, _acctKey: ak, _fu: fu, _ver: ver, _audit: auditMap[ak] || null };
+  });
+
+  const branchCardsHtml = branchList.map((b) => {
+    const bRows = allPds.filter((r) => r.branch_id === b.id);
+    const byTier = Object.fromEntries(tierDefs.map((t) => [t.key, { total: 0, due: 0, done: 0, promise: 0, ver: 0 }]));
+    const tot = { total: 0, due: 0, done: 0, promise: 0, ver: 0 };
+    for (const r of bRows) {
+      const st = byTier[r.tierKey];
+      if (st) {
+        st.total++; st.due += r.amountDue;
+        if (r._fu) st.done++;
+        if (r._fu?.promiseDate) st.promise++;
+        if (r._fu && r._ver) st.ver++;
+      }
+      tot.total++; tot.due += r.amountDue;
+      if (r._fu) tot.done++;
+      if (r._fu?.promiseDate) tot.promise++;
+      if (r._fu && r._ver) tot.ver++;
+    }
+    return `
+      <div class="sub-panel" style="padding:10px 12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <strong style="font-size:13.5px;color:var(--gold-bright);">${b.name} Branch</strong>
+          <span class="small muted">${tot.done}/${tot.total} done • <strong style="color:#8ecfb0;">${tot.ver} verified</strong></span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="data-table" style="font-size:11.5px;width:100%;">
+            <thead><tr><th>Aged Group</th><th style="text-align:right;">Accts</th><th style="text-align:right;">Amount Due</th><th style="text-align:right;">Done</th><th style="text-align:right;">Promises</th><th style="text-align:right;">Verified</th></tr></thead>
+            <tbody>
+              ${tierDefs.map((t) => {
+                const st = byTier[t.key];
+                const pct = st.total ? Math.round((st.done / st.total) * 100) : 0;
+                return `<tr class="q-sum-tier-row" data-branch="${b.id}" data-tier="${t.key}" style="cursor:pointer;" title="Open ${b.name} ${t.label} follow-up list">
+                  <td><strong>${t.label}</strong></td>
+                  <td style="text-align:right;">${st.total}</td>
+                  <td style="text-align:right;">${fmtCurrency(st.due)}</td>
+                  <td style="text-align:right;color:${st.done > 0 ? '#dfd09b' : '#94a3b8'};"><strong>${st.done}</strong> <span class="muted">(${pct}%)</span></td>
+                  <td style="text-align:right;">${st.promise}</td>
+                  <td style="text-align:right;color:${st.ver > 0 ? '#8ecfb0' : '#94a3b8'};"><strong>${st.ver}</strong></td>
+                </tr>`;
+              }).join('')}
+              <tr style="background:rgba(255,255,255,0.04);font-weight:700;">
+                <td>TOTAL</td>
+                <td style="text-align:right;">${tot.total}</td>
+                <td style="text-align:right;">${fmtCurrency(tot.due)}</td>
+                <td style="text-align:right;color:#dfd09b;">${tot.done}</td>
+                <td style="text-align:right;">${tot.promise}</td>
+                <td style="text-align:right;color:#8ecfb0;">${tot.ver}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  const allowedBranchIds = new Set(branchList.map((b) => b.id));
+  const doneRowsAll = allPds.filter((r) => allowedBranchIds.has(r.branch_id) && r._fu);
+  const needsAuditCount = doneRowsAll.filter((r) => !r._ver).length;
+  const verifiedCount = doneRowsAll.filter((r) => r._ver).length;
+  const promisesDueCount = doneRowsAll.filter((r) => r._fu?.promiseDate && r._fu.promiseDate <= todayStr).length;
+
+  let filteredAudit = doneRowsAll.filter((r) => {
+    if (ciSummaryBranchFilter !== 'ALL' && r.branch_id !== ciSummaryBranchFilter) return false;
+    if (ciSummaryTierFilter !== 'ALL' && r.tierKey !== ciSummaryTierFilter) return false;
+    if (ciSummaryStatusFilter === 'NEEDS_AUDIT' && r._ver) return false;
+    if (ciSummaryStatusFilter === 'VERIFIED' && !r._ver) return false;
+    if (ciSummaryStatusFilter === 'PROMISES_DUE' && !(r._fu?.promiseDate && r._fu.promiseDate <= todayStr)) return false;
+    if (ciSummarySearch) {
+      const q = ciSummarySearch.toLowerCase();
+      return String(r.customer_name || '').toLowerCase().includes(q) ||
+        String(r.account_no || '').toLowerCase().includes(q) ||
+        String(r._fu?.note || '').toLowerCase().includes(q);
+    }
+    return true;
+  });
+
+  const rulesHtml = tierDefs.map((t) => {
+    const g = FOLLOWUP_ACTION_GUIDE[t.key];
+    return `<div style="padding:6px 8px;border-radius:7px;background:#151b23;border:1px solid #28313e;"><strong style="color:#dfd09b;font-size:11px;">${t.label}</strong><div style="font-size:11px;color:#cbd5e1;margin-top:2px;">${g.markDoneWhen}</div></div>`;
+  }).join('');
+
+  el.innerHTML = `
+    <div style="margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border-soft);">
+      <div style="font-size:12px;font-weight:700;color:#dfd09b;margin-bottom:6px;">📌 When To Mark Done (Per Aged Group)</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px;">${rulesHtml}</div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px;margin-bottom:14px;">
+      ${branchCardsHtml}
+    </div>
+
+    <div class="sub-panel" style="padding:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div>
+          <strong style="font-size:13.5px;color:#dfd09b;">🔎 CI Follow-Up Verification (${doneRowsAll.length} Marked Done)</strong>
+          <div class="small muted">${needsAuditCount} pending audit • ${verifiedCount} verified • ${promisesDueCount} promises due/overdue</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          ${canAudit ? `<select id="ciSumBranchSel" style="padding:4px 8px;font-size:11.5px;width:auto;">
+            <option value="ALL"${ciSummaryBranchFilter === 'ALL' ? ' selected' : ''}>All Branches</option>
+            ${BRANCHES.map((b) => `<option value="${b.id}"${ciSummaryBranchFilter === b.id ? ' selected' : ''}>${b.name}</option>`).join('')}
+          </select>` : ''}
+          <select id="ciSumTierSel" style="padding:4px 8px;font-size:11.5px;width:auto;">
+            <option value="ALL"${ciSummaryTierFilter === 'ALL' ? ' selected' : ''}>All Aged Groups</option>
+            ${tierDefs.map((t) => `<option value="${t.key}"${ciSummaryTierFilter === t.key ? ' selected' : ''}>${t.label}</option>`).join('')}
+          </select>
+          <input type="text" id="ciSumSearchInp" value="${ciSummarySearch.replace(/"/g, '&quot;')}" placeholder="Search customer, acct, note..." style="padding:4px 8px;font-size:11.5px;width:180px;" />
+        </div>
+      </div>
+
+      <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px;">
+        ${[
+          ['NEEDS_AUDIT', `Pending Audit (${needsAuditCount})`],
+          ['VERIFIED', `Verified (${verifiedCount})`],
+          ['PROMISES_DUE', `Promises Due (${promisesDueCount})`],
+          ['ALL', `All Done (${doneRowsAll.length})`],
+        ].map(([k, lbl]) => `<button type="button" class="secondary q-sum-status-btn" data-st="${k}" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${ciSummaryStatusFilter === k ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">${lbl}</button>`).join('')}
+      </div>
+
+      ${filteredAudit.length ? `
+        <div style="display:grid;gap:7px;">
+          ${filteredAudit.slice(0, 150).map((r) => {
+            const pDue = r._fu?.promiseDate && r._fu.promiseDate <= todayStr;
+            return `
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;padding:9px 11px;border-radius:9px;background:#151b23;border:1px solid ${r._ver ? 'rgba(77,158,122,0.45)' : '#28313e'};">
+                <div style="min-width:0;flex:1 1 260px;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <strong style="font-size:13px;color:#e2e8f0;">${r.customer_name || ''}</strong>
+                    <span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(214,190,122,0.15);color:#dfd09b;">${branchNames[r.branch_id] || ''}</span>
+                    <span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(148,163,184,0.15);color:#cbd5e1;">${r.tierKey} • ${fmtDelay(r.effDays)}</span>
+                  </div>
+                  <div class="small muted" style="margin-top:2px;">Acct: <strong>${r.account_no || ''}</strong> • Due: <strong style="color:#dfd09b;">${fmtCurrency(r.amountDue)}</strong> • Done: <strong>${r._fu.date || '—'}</strong> (${r._fu.by || 'CI'})${r._fu.promiseDate ? ` • <strong style="color:${pDue ? '#e29a9a' : '#8ecfb0'};">Promise: ${r._fu.promiseDate}</strong>` : ''}</div>
+                  <div style="font-size:11.5px;color:#cbd5e1;margin-top:4px;"><strong>Note:</strong> ${r._fu.note ? r._fu.note.replace(/</g, '&lt;') : '<span class="muted">No note logged</span>'}</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                  ${canAudit
+                    ? `<button type="button" class="secondary q-audit-followup-btn" data-key="${r._acctKey}" data-ver="${r._ver ? '1' : '0'}" style="padding:5px 11px;font-size:11.5px;min-height:0;${r._ver ? 'border-color:rgba(77,158,122,0.6);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : 'border-color:rgba(214,190,122,0.5);color:#dfd09b;'}">${r._ver ? '✓ Verified' : 'Verify Follow-Up'}</button>`
+                    : `<span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;${r._ver ? 'background:rgba(77,158,122,0.18);color:#8ecfb0;' : 'background:rgba(148,163,184,0.15);color:#94a3b8;'}">${r._ver ? '✓ Auditor Verified' : '⏳ Pending Audit'}</span>`
+                  }
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : '<div class="muted small" style="padding:10px;">No follow-up entries match this filter yet.</div>'}
+    </div>
+  `;
+
+  el.querySelectorAll('.q-sum-tier-row').forEach((tr) => {
+    tr.addEventListener('click', () => openQuotaFollowUpModal(tr.dataset.branch, tr.dataset.tier));
+  });
+  el.querySelector('#ciSumBranchSel')?.addEventListener('change', (e) => { ciSummaryBranchFilter = e.target.value; renderQuotaCiSummary(); });
+  el.querySelector('#ciSumTierSel')?.addEventListener('change', (e) => { ciSummaryTierFilter = e.target.value; renderQuotaCiSummary(); });
+  el.querySelector('#ciSumSearchInp')?.addEventListener('input', (e) => { ciSummarySearch = e.target.value; renderQuotaCiSummary(); });
+  el.querySelectorAll('.q-sum-status-btn').forEach((b) => {
+    b.addEventListener('click', () => { ciSummaryStatusFilter = b.dataset.st || 'NEEDS_AUDIT'; renderQuotaCiSummary(); });
+  });
+  el.querySelectorAll('.q-audit-followup-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const key = btn.dataset.key;
+      const nextVer = btn.dataset.ver !== '1';
+      btn.disabled = true;
+      try {
+        const res = await api('/api/audits/followup', { method: 'POST', body: JSON.stringify({ key, verified: nextVer }) });
+        if (!state.followupsData) state.followupsData = { followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {} };
+        if (res?.followupAudits) state.followupsData.followupAudits = res.followupAudits;
+        else {
+          if (!state.followupsData.followupAudits) state.followupsData.followupAudits = {};
+          if (nextVer) state.followupsData.followupAudits[key] = { verified: true, by: role, at: new Date().toISOString() };
+          else delete state.followupsData.followupAudits[key];
+        }
+        updateQuotaSummaryBadge();
+        renderQuotaCiSummary();
+      } catch (err) {
+        alert(err?.message || 'Failed to save verification');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
 }
 
 let activeQuotaPreviewCtx = null;
@@ -9327,30 +9594,37 @@ const FOLLOWUP_ACTION_GUIDE = {
   PRIORITY: {
     title: 'Quickest To Collect (1–60 Days Past Due)',
     action: 'Prioritize 1–30d calls/SMS first, then schedule 31–60d barangay field visits to secure immediate cash payments.',
+    markDoneWhen: 'Call/SMS (1–30d) or barangay visit (31–60d) is completed AND Promise Date or outcome Note is logged.',
   },
   '1-30': {
     title: '1–30 Days Past Due — SMS / Call Reminder',
     action: 'Call & SMS today. Remind customer of balance due + est. penalty, and offer 2.5% rebate on current/on-time dues. Lock in exact payment date.',
+    markDoneWhen: 'Customer is called/SMS’d AND Promise Date or call outcome (e.g. "Answered, promised Nov 30" / "No answer, SMS sent") is logged.',
   },
   '31-60': {
     title: '31–60 Days Past Due — CI Field Visit & Follow-Up',
     action: 'Conduct barangay CI field visit, verify unit possession & borrower status, and collect partial/full payment with signed commitment.',
+    markDoneWhen: 'Barangay field visit is done, unit possession is verified, AND signed Promise Date or visit result is logged.',
   },
   '61-90': {
     title: '61–90 Days Past Due — Final Demand Notice',
     action: 'Serve formal Final Demand Notice in person, warn of unit pull-out/repo, and set strict 7-day settlement deadline.',
+    markDoneWhen: 'Final Demand Notice is personally served (7-day deadline) AND date served + borrower response is logged.',
   },
   '91-180': {
     title: '91–180 Days Past Due — Priority Repo / Unit Pull-Out',
     action: 'Execute priority unit pull-out / repossession or restructure full settlement with co-maker/guarantor.',
+    markDoneWhen: 'Unit is pulled out (Repo Slip + IMEI submitted) OR co-maker/guarantor settlement Promise Date is logged.',
   },
   '180+': {
     title: '180+ Days Past Due — Write-Off / Legal Recovery',
     action: 'Escalate for legal demand / small claims recovery or coordinate voluntary unit surrender to recover residual value.',
+    markDoneWhen: 'Legal/small-claims demand is endorsed OR voluntary surrender / whereabouts verification is logged in Note.',
   },
   ALL: {
     title: 'All Past-Due Accounts',
     action: 'Work from newest (1–30d) to oldest (180+d): Call/SMS → Field Visit → Final Demand → Priority Repo.',
+    markDoneWhen: 'Required action for the account’s aged tier is completed AND Promise Date or Note is logged for Auditor check.',
   },
 };
 
@@ -9465,6 +9739,7 @@ function renderQuotaFollowUpList() {
         <span style="font-size:11px;font-weight:700;color:#8ecfb0;">${rows.length} accts • Due: ${fmtCurrency(totalDueSum)}</span>
       </div>
       <div style="font-size:11.5px;color:#cbd5e1;line-height:1.45;"><strong>CI Action Required:</strong> ${g.action}</div>
+      ${g.markDoneWhen ? `<div style="font-size:11px;color:#8ecfb0;line-height:1.4;margin-top:4px;"><strong>✓ Mark Done When:</strong> ${g.markDoneWhen}</div>` : ''}
     `;
   }
 
@@ -9484,6 +9759,7 @@ function renderQuotaFollowUpList() {
         const fuEnt = r._fuEntry || getFollowUpEntry(log, acctKey);
         const contactedToday = fuEnt?.date === todayStr;
         const promiseDue = fuEnt?.promiseDate && fuEnt.promiseDate <= todayStr;
+        const isAudited = Boolean(state.followupsData?.followupAudits?.[acctKey]?.verified);
         const smsText = encodeURIComponent(
           `Maayong adlaw ${r.customer_name || ''}! Gentle reminder from AB Gadgetz (${branchNames[r.branch_id] || ''}) for Acct ${r.account_no || ''}: Amount Due ${fmtCurrency(r.amountDue)} (${r.monthsDue} mo / ${fmtDelay(r.effDays)} delayed; Total Bal ${fmtCurrency(r.bal)}). Thank you!`
         );
@@ -9512,6 +9788,7 @@ function renderQuotaFollowUpList() {
               </label>
               <input type="text" class="q-fu-note" data-key="${acctKey}" value="${safeNoteAttr}" placeholder="Promise / field visit note..." style="flex:1 1 100%;min-width:0;box-sizing:border-box;padding:4px 7px;font-size:11px;min-height:0;" />
               ${promiseDue ? '<span style="font-size:10px;font-weight:700;color:#dfd09b;background:rgba(214,190,122,0.16);padding:2px 6px;border-radius:999px;">PROMISE DUE</span>' : ''}
+              ${fuEnt ? `<span style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:999px;${isAudited ? 'color:#8ecfb0;background:rgba(77,158,122,0.16);' : 'color:#94a3b8;background:rgba(148,163,184,0.14);'}">${isAudited ? '✓ Auditor Verified' : '⏳ Pending Audit'}</span>` : ''}
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;padding-top:8px;border-top:1px dashed #28313e;">
               <div class="small muted">
@@ -9564,10 +9841,17 @@ function renderQuotaFollowUpList() {
       const k = btn.dataset.key;
       const card = btn.closest('div[style*="border-radius:10px"]');
       const promiseDate = card?.querySelector('.q-fu-promise')?.value || '';
-      const note = card?.querySelector('.q-fu-note')?.value || '';
+      const noteEl = card?.querySelector('.q-fu-note');
+      const note = noteEl?.value || '';
       const ent = getFollowUpEntry(getFollowUpLog(), k);
       const changedMeta = (promiseDate !== (ent?.promiseDate || '')) || (note.trim() !== (ent?.note || '').trim());
-      await saveFollowUpEntry(k, { clear: ent?.date === todayStr && !changedMeta, promiseDate, note });
+      const willClear = ent?.date === todayStr && !changedMeta;
+      if (!willClear && !promiseDate && !note.trim()) {
+        alert('Please enter a Promise Date or a Note (call/visit/notice result) before marking Done so the Auditor can verify.');
+        noteEl?.focus();
+        return;
+      }
+      await saveFollowUpEntry(k, { clear: willClear, promiseDate, note });
       renderQuotaFollowUpList();
       renderQuotas();
     });
