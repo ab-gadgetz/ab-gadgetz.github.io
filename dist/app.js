@@ -10358,24 +10358,30 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     const fulfilledMap = state.followupsData?.targetFulfilled || {};
     const paidByAcct = new Map();
     for (const p of pays) {
-      const acct = String(p.account_no || p.customer_name || '').trim();
-      if (!acct) continue;
-      const cur = paidByAcct.get(acct) || { account_no: acct, customer_name: p.customer_name || '', paid: 0, rebates: 0, lastDate: '' };
+      const acctRaw = String(p.account_no || p.customer_name || '').trim();
+      const acctKey = acctRaw.toUpperCase();
+      if (!acctKey) continue;
+      const cur = paidByAcct.get(acctKey) || { account_no: acctRaw, customer_name: p.customer_name || '', paid: 0, rebates: 0, lastDate: '' };
       cur.paid += Number(p.amount) || 0;
       cur.rebates += Number(p.rebates) || 0;
       if (!cur.lastDate || String(p.payment_date || '') > cur.lastDate) cur.lastDate = String(p.payment_date || '');
-      paidByAcct.set(acct, cur);
+      paidByAcct.set(acctKey, cur);
     }
+    const repoAccts = new Set(repos.map((r) => String(r.account_no || r.customer_name || '').trim().toUpperCase()).filter(Boolean));
     const items = [];
     const seen = new Set();
     for (const pd of (state.quotasData.pastDues || []).filter((x) => x.branch_id === branchId && Number(x.balance) > 0)) {
       const r = enrichPastDueRow(pd);
       const acct = String(r.account_no || r.customer_name || '').trim();
-      seen.add(acct);
-      const pm = paidByAcct.get(acct);
+      const acctKey = acct.toUpperCase();
+      seen.add(acctKey);
+      const pm = paidByAcct.get(acctKey);
+      const paidPlusReb = (pm?.paid || 0) + (pm?.rebates || 0);
+      const isRepo = repoAccts.has(acctKey);
+      const autoPaid = isRepo || Boolean(pm && paidPlusReb >= r.amountDue - 1);
       const tk = `${branchId}::${ym}::${acct}`;
       const manualFulfilled = Boolean(fulfilledMap[tk]?.fulfilled);
-      const isPaid = Boolean(pm && pm.paid > 0) || manualFulfilled;
+      const isPaid = autoPaid || manualFulfilled;
       items.push({
         tk,
         acct,
@@ -10384,22 +10390,24 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         bal: r.bal,
         paidAmt: pm?.paid || 0,
         lastDate: pm?.lastDate || '',
-        autoPaid: Boolean(pm && pm.paid > 0),
+        isRepo,
+        autoPaid,
         manualFulfilled,
         isPaid,
         days: r.effDays,
       });
     }
-    for (const [acct, pm] of paidByAcct.entries()) {
-      if (seen.has(acct)) continue;
+    for (const [acctKey, pm] of paidByAcct.entries()) {
+      if (seen.has(acctKey)) continue;
       items.push({
-        tk: `${branchId}::${ym}::${acct}`,
-        acct,
+        tk: `${branchId}::${ym}::${pm.account_no}`,
+        acct: pm.account_no,
         customer: pm.customer_name || '',
         dueAmt: pm.paid + pm.rebates,
         bal: 0,
         paidAmt: pm.paid,
         lastDate: pm.lastDate,
+        isRepo: false,
         autoPaid: true,
         manualFulfilled: false,
         isPaid: true,
@@ -10430,11 +10438,11 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;background:#151b23;border:1px solid ${it.isPaid ? 'rgba(77,158,122,0.45)' : '#28313e'};">
                 <div style="min-width:0;flex:1;">
                   <div style="font-size:12px;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${it.customer}</div>
-                  <div class="small muted">${it.acct} • Due: <strong style="color:#dfd09b;">${fmtCurrency(it.dueAmt)}</strong>${it.days > 0 ? ` • ${fmtDelay(it.days)}` : ''}</div>
+                  <div class="small muted">${it.acct} • Due: <strong style="color:#dfd09b;">${fmtCurrency(it.dueAmt)}</strong>${!it.isPaid && it.paidAmt > 0 ? ` • <span style="color:#8ecfb0;">Partial Paid: ${fmtWhole(it.paidAmt)}</span>` : ''}${it.days !== 0 ? ` • ${fmtDelay(it.days)}` : ''}</div>
                 </div>
                 <div style="text-align:right;flex-shrink:0;">
                   ${it.autoPaid
-                    ? `<span style="font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(77,158,122,0.18);color:#8ecfb0;">✓ Paid ${fmtWhole(it.paidAmt)}</span>`
+                    ? `<span style="font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(77,158,122,0.18);color:#8ecfb0;">${it.isRepo ? '✓ Repo’d' : `✓ Paid ${fmtWhole(it.paidAmt)}`}</span>`
                     : `<button type="button" class="secondary q-tgt-fulfill-btn" data-tk="${it.tk}" data-ful="${it.manualFulfilled ? '1' : '0'}" style="padding:4px 9px;font-size:10.5px;min-height:0;${it.manualFulfilled ? 'border-color:rgba(77,158,122,0.6);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : 'border-color:rgba(214,190,122,0.45);color:#dfd09b;'}">${it.manualFulfilled ? '✓ Fulfilled' : 'Mark Paid/Fulfilled'}</button>`
                   }
                 </div>
