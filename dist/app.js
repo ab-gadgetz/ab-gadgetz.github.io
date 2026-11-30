@@ -11307,7 +11307,13 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     const repoAccts = new Set(repos.map((r) => String(r.account_no || r.customer_name || '').trim().toUpperCase()).filter(Boolean));
     const items = [];
     const seen = new Set();
+    const [tY, tM] = String(ym || todayStr.slice(0, 7)).split('-').map(Number);
+    const targetIdx = (tY || 2026) * 12 + ((tM || 1) - 1);
     for (const pd of (state.quotasData.pastDues || []).filter((x) => x.branch_id === branchId && Number(x.balance) > 0)) {
+      const relYm = String(pd.release_date || '').slice(0, 7);
+      const [ry, rm] = relYm.split('-').map(Number);
+      const term = Number(pd.months_due) || 0;
+      if (!ry || !rm || term <= 0 || relYm >= ym || (ry * 12 + (rm - 1) + term) < targetIdx) continue;
       const r = enrichPastDueRow(pd);
       const acct = String(r.account_no || r.customer_name || '').trim();
       const acctKey = acct.toUpperCase();
