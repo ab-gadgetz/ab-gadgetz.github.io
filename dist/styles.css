@@ -2520,3 +2520,31 @@ body.role-cashier input[type="date"] {
     font-size: 11.5px !important;
   }
 }
+
+@media (max-width: 640px) {
+  .wrap,
+  .container {
+    padding: 4px 4px 72px !important;
+  }
+  .owner-bar {
+    padding: 7px 9px !important;
+    margin-bottom: 6px !important;
+  }
+  #tab-quotas.tab-panel.card,
+  #tab-quotas > .sub-panel,
+  #tab-quotas .quota-branch-card {
+    padding: 0 !important;
+    border: none !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    margin-bottom: 6px !important;
+  }
+  #quotaBranchCards {
+    grid-template-columns: 1fr !important;
+    gap: 8px !important;
+  }
+  #tab-quotas .q-poster-wrap {
+    padding: 10px 9px !important;
+    border-radius: 10px !important;
+  }
+}
