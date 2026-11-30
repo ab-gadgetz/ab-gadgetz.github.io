@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-30T14:16:04.084Z",
+  "updatedAt": "2026-11-30T22:13:41.596Z",
   "months": {
     "2026-11": {
       "br-molave": {
@@ -30,6 +30,18 @@
         "bomBal7to12": 0,
         "bomQuota": 44670,
         "lockedAt": "2026-11-28T13:11:10.491Z",
+        "note": ""
+      }
+    },
+    "2026-12": {
+      "br-molave": {
+        "minRelease": 60,
+        "maxRelease": 67,
+        "ciCount": 2,
+        "bomBal4to6": 1883712,
+        "bomBal7to12": 1960750,
+        "bomQuota": 653465,
+        "lockedAt": "2026-11-30T22:13:41.595Z",
         "note": ""
       }
     }
