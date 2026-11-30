@@ -8931,28 +8931,30 @@ function renderQuotas() {
             `).join('');
 
           return `
-            <div style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border-soft);">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
-                <div>
-                  <strong style="font-size:12px;color:#dfd09b;">📋 CI Action Plan (${daysLeft}d left)</strong>
-                  <div style="font-size:10.5px;color:#94a3b8;margin-top:2px;">Today: <strong style="color:#8ecfb0;">${followedUpToday} followed up</strong> • <strong style="color:${promisesDueToday > 0 ? '#dfd09b' : '#94a3b8'};">${promisesDueToday} promises due</strong></div>
+            <div class="q-ap-wrap" style="margin-top:10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border-soft);padding:8px 10px;">
+              <button type="button" class="secondary q-ap-toggle" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:6px;padding:2px 0;background:transparent;border:none;color:#dfd09b;font-size:12px;font-weight:700;min-height:0;text-align:left;cursor:pointer;">
+                <span><span class="q-ap-caret">▸</span> 📋 CI Action Plan (${daysLeft}d left)</span>
+                <span style="font-size:10px;font-weight:500;color:#94a3b8;">Today: <strong style="color:#8ecfb0;">${followedUpToday}</strong> done • <strong style="color:${promisesDueToday > 0 ? '#dfd09b' : '#94a3b8'};">${promisesDueToday}</strong> due</span>
+              </button>
+              <div class="q-ap-body hidden" style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border-soft);">
+                <div style="display:flex;justify-content:flex-end;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+                  ${brPastDues.length ? `
+                    <div style="display:flex;gap:5px;align-items:center;">
+                      <button type="button" class="secondary q-followup-pdf-btn" data-branch="${b.id}" style="padding:4px 8px;font-size:11px;min-height:0;" title="Download PDF for 3 Days Before Due &amp; 1 Day Due only">📄 PDF (3d/1d)</button>
+                      <button type="button" class="secondary q-followup-btn" data-branch="${b.id}" style="padding:4px 9px;font-size:11px;border-color:rgba(214,190,122,0.45);color:#dfd09b;min-height:0;">📲 Overall (${brPastDues.filter((pd) => (Number(pd.days_due) || 0) >= 1).length})</button>
+                    </div>` : ''}
                 </div>
-                ${brPastDues.length ? `
-                  <div style="display:flex;gap:5px;align-items:center;">
-                    <button type="button" class="secondary q-followup-pdf-btn" data-branch="${b.id}" style="padding:4px 8px;font-size:11px;min-height:0;" title="Download PDF of all past-due groups and actions">📄 PDF</button>
-                    <button type="button" class="secondary q-followup-btn" data-branch="${b.id}" style="padding:4px 9px;font-size:11px;border-color:rgba(214,190,122,0.45);color:#dfd09b;min-height:0;">📲 Overall (${brPastDues.filter((pd) => (Number(pd.days_due) || 0) >= 1).length})</button>
-                  </div>` : ''}
-              </div>
-              <div style="font-size:11.5px;line-height:1.5;color:#cbd5e1;margin-bottom:${ageButtons ? '8px' : '0'};">
-                <div>• ${releaseTodo}</div>
-                <div>• ${collTodo}</div>
-              </div>
-              ${ageButtons ? `
-                <div style="font-size:10px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:5px;">Tap Aged Accounts To Follow Up:</div>
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:6px;">
-                  ${ageButtons}
+                <div style="font-size:11.5px;line-height:1.5;color:#cbd5e1;margin-bottom:${ageButtons ? '8px' : '0'};">
+                  <div>• ${releaseTodo}</div>
+                  <div>• ${collTodo}</div>
                 </div>
-              ` : ''}
+                ${ageButtons ? `
+                  <div style="font-size:10px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:5px;">Tap Aged Accounts To Follow Up:</div>
+                  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:6px;">
+                    ${ageButtons}
+                  </div>
+                ` : ''}
+              </div>
             </div>
           `;
         })()}
@@ -9063,17 +9065,17 @@ function renderQuotas() {
 
   cardsEl.querySelectorAll('.q-followup-pdf-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      exportFollowUpPdf(btn.dataset.branch);
+      exportFollowUpPdf(btn.dataset.branch, 'UPCOMING_AND_1DAY');
     });
   });
 
-  cardsEl.querySelectorAll('.q-rpr-toggle').forEach((btn) => {
+  cardsEl.querySelectorAll('.q-rpr-toggle, .q-inc-toggle, .q-ap-toggle').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const wrap = btn.closest('.q-rpr-wrap');
-      const body = wrap?.querySelector('.q-rpr-body');
+      const wrap = btn.closest('.q-rpr-wrap, .q-inc-wrap, .q-ap-wrap');
+      const body = wrap?.querySelector('.q-rpr-body, .q-inc-body, .q-ap-body');
       if (!body) return;
       const open = body.classList.toggle('hidden') === false;
-      const caret = btn.querySelector('.q-rpr-caret');
+      const caret = btn.querySelector('.q-rpr-caret, .q-inc-caret, .q-ap-caret');
       if (caret) caret.textContent = open ? '▾' : '▸';
     });
   });
@@ -9352,9 +9354,12 @@ function renderQuotaCiSummary() {
   }).join('');
 
   el.innerHTML = `
-    <div style="margin-bottom:12px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border-soft);">
-      <div style="font-size:12px;font-weight:700;color:#dfd09b;margin-bottom:6px;">📌 When To Mark Done (Per Aged Group)</div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px;">${rulesHtml}</div>
+    <div class="q-rules-wrap" style="margin-bottom:12px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border-soft);">
+      <button type="button" class="secondary q-rules-toggle" style="width:100%;display:flex;justify-content:space-between;align-items:center;padding:2px 0;background:transparent;border:none;font-size:12px;font-weight:700;color:#dfd09b;min-height:0;text-align:left;cursor:pointer;">
+        <span><span class="q-rules-caret">▸</span> 📌 When To Mark Done (Per Aged Group)</span>
+        <span class="small muted">Tap to view</span>
+      </button>
+      <div class="q-rules-body hidden" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px;margin-top:8px;">${rulesHtml}</div>
     </div>
 
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px;margin-bottom:14px;">
@@ -9418,6 +9423,14 @@ function renderQuotaCiSummary() {
     </div>
   `;
 
+  el.querySelector('.q-rules-toggle')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    const body = btn.closest('.q-rules-wrap')?.querySelector('.q-rules-body');
+    if (!body) return;
+    const open = body.classList.toggle('hidden') === false;
+    const caret = btn.querySelector('.q-rules-caret');
+    if (caret) caret.textContent = open ? '▾' : '▸';
+  });
   el.querySelectorAll('.q-sum-tier-row').forEach((tr) => {
     tr.addEventListener('click', () => openQuotaFollowUpModal(tr.dataset.branch, tr.dataset.tier));
   });
@@ -9541,6 +9554,33 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
       </div>
     </div>
 
+    ${includeMtd ? (() => {
+      const [mY, mM] = String(ctx.ym || todayStr.slice(0, 7)).split('-').map(Number);
+      const lastDayOfMo = new Date(Date.UTC(mY || Number(todayStr.slice(0, 4)), mM || Number(todayStr.slice(5, 7)), 0)).getUTCDate();
+      const isCurMo = ctx.ym === todayStr.slice(0, 7);
+      const daysLeft = isCurMo ? Math.max(1, lastDayOfMo - Number(todayStr.slice(8, 10)) + 1) : lastDayOfMo;
+      const needMin = ctx.minRel > 0 ? Math.max(0, ctx.minRel - ctx.actRel) : 0;
+      const needMax = ctx.maxRel > 0 ? Math.max(0, ctx.maxRel - ctx.actRel) : 0;
+      const dailyOrdText = needMin > 0
+        ? `${Math.ceil(needMin / daysLeft)}/day (Min)${needMax > 0 ? ` • ${Math.ceil(needMax / daysLeft)}/day (Max)` : ''}`
+        : needMax > 0
+          ? `${Math.ceil(needMax / daysLeft)}/day (to Max)`
+          : (ctx.maxRel > 0 ? '✓ Max Met' : '—');
+      const dailyCollText = collRem > 0 ? `${fmtCurrency(collRem / daysLeft)}/day` : (ctx.bomQuota > 0 ? '✓ Quota Met' : '—');
+      return `
+        <div style="background:#151b23;border:1px solid #262f3b;border-radius:10px;padding:8px 12px;margin-bottom:10px;display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:center;">
+          <div>
+            <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Daily Target • Installment Orders (${daysLeft}d left)</div>
+            <div style="font-size:13px;font-weight:700;color:${needMin === 0 && needMax === 0 && ctx.maxRel > 0 ? '#8ecfb0' : '#dfd09b'};margin-top:2px;">${dailyOrdText}</div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Daily Target • Collection Amount</div>
+            <div style="font-size:13px;font-weight:700;color:${collRem <= 0 && ctx.bomQuota > 0 ? '#8ecfb0' : '#dfd09b'};margin-top:2px;">${dailyCollText}</div>
+          </div>
+        </div>
+      `;
+    })() : ''}
+
     ${includeMtd ? `
       <div class="q-rpr-wrap" style="margin-bottom:10px;">
         <button type="button" class="secondary q-rpr-toggle" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;background:#151b23;border:1px solid #262f3b;font-size:10.5px;color:#cbd5e1;min-height:0;text-align:left;cursor:pointer;">
@@ -9578,9 +9618,13 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
       </div>
     ` : ''}
 
-    <div style="font-size:10px;font-weight:700;letter-spacing:0.8px;color:#94a3b8;text-transform:uppercase;margin-bottom:7px;">CI Incentive Structure</div>
-
-    <div style="display:grid;gap:7px;">
+    <div class="q-inc-wrap" style="margin-bottom:4px;">
+      <button type="button" class="secondary q-inc-toggle" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;background:#151b23;border:1px solid #262f3b;font-size:10.5px;font-weight:700;letter-spacing:0.6px;color:#94a3b8;text-transform:uppercase;min-height:0;text-align:left;cursor:pointer;">
+        <span><span class="q-inc-caret">▸</span> CI Incentive Structure</span>
+        <span style="font-size:9.5px;font-weight:600;color:#8ecfb0;">Max ${fmtWhole(maxTotal)} • Min ${fmtWhole(minTotal)}</span>
+      </button>
+      <div class="q-inc-body hidden" style="margin-top:7px;">
+        <div style="display:grid;gap:7px;">
       <div style="background:#151b23;border:${achievedMax ? '1px solid rgba(77,158,122,0.55)' : '1px solid #262f3b'};border-left:3px solid #4d9e7a;border-radius:8px;padding:9px 11px;display:flex;justify-content:space-between;align-items:center;gap:10px;${!achievedMax && includeMtd && !noIncentiveNow ? 'opacity:0.72;' : ''}">
         <div>
           <div style="font-size:12px;font-weight:700;color:#d1fae5;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -9618,12 +9662,41 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
       </div>
     </div>
 
+    ${includeMtd ? (() => {
+      const [mY, mM] = String(ctx.ym || todayStr.slice(0, 7)).split('-').map(Number);
+      const lastDayOfMo = new Date(Date.UTC(mY || Number(todayStr.slice(0, 4)), mM || Number(todayStr.slice(5, 7)), 0)).getUTCDate();
+      const isCurMo = ctx.ym === todayStr.slice(0, 7);
+      const daysLeft = isCurMo ? Math.max(1, lastDayOfMo - Number(todayStr.slice(8, 10)) + 1) : lastDayOfMo;
+      const needMin = ctx.minRel > 0 ? Math.max(0, ctx.minRel - ctx.actRel) : 0;
+      const needMax = ctx.maxRel > 0 ? Math.max(0, ctx.maxRel - ctx.actRel) : 0;
+      const dailyOrdText = needMin > 0
+        ? `${Math.ceil(needMin / daysLeft)}/day (Min)${needMax > 0 ? ` • ${Math.ceil(needMax / daysLeft)}/day (Max)` : ''}`
+        : needMax > 0
+          ? `${Math.ceil(needMax / daysLeft)}/day (to Max)`
+          : (ctx.maxRel > 0 ? '✓ Max Met' : '—');
+      const dailyCollText = collRem > 0 ? `${fmtCurrency(collRem / daysLeft)}/day` : (ctx.bomQuota > 0 ? '✓ Quota Met' : '—');
+      return `
+        <div style="background:#151b23;border:1px solid #262f3b;border-radius:10px;padding:8px 12px;margin-bottom:10px;display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:center;">
+          <div>
+            <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Daily Target • Installment Orders (${daysLeft}d left)</div>
+            <div style="font-size:13px;font-weight:700;color:${needMin === 0 && needMax === 0 && ctx.maxRel > 0 ? '#8ecfb0' : '#dfd09b'};margin-top:2px;">${dailyOrdText}</div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Daily Target • Collection Amount</div>
+            <div style="font-size:13px;font-weight:700;color:${collRem <= 0 && ctx.bomQuota > 0 ? '#8ecfb0' : '#dfd09b'};margin-top:2px;">${dailyCollText}</div>
+          </div>
+        </div>
+      `;
+    })() : ''}
+
     ${includeMtd ? `
       <div style="background:#151b23;border:1px solid #262f3b;border-radius:8px;padding:8px 10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:11px;color:#cbd5e1;margin-top:9px;">
         <span><strong>MTD Cash:</strong> ${fmtCurrency(ctx.actColl)} (${collPct.toFixed(1)}%)${ctx.rebateCredit ? ` <span style="color:#8ecfb0;">+${fmtCurrency(ctx.rebateCredit)} reb.</span>` : ''}${ctx.actPenalties ? ` <span style="color:#94a3b8;">(+${fmtCurrency(ctx.actPenalties)} pen. excl.)</span>` : ''}</span>
         <span><strong>MTD Releases:</strong> ${fmtNum(ctx.actRel)} orders${ctx.repoCount ? ` • <strong>Repos:</strong> ${ctx.repoCount} (−${fmtCurrency(ctx.repoDed || 0)} target adj.)` : ''}</span>
       </div>
     ` : ''}
+      </div>
+    </div>
   `;
 }
 
@@ -9633,6 +9706,16 @@ function renderQuotaPreviewPoster() {
   if (!poster || !ctx) return;
   const includeMtd = Boolean(document.getElementById('quotaPreviewMtdChk')?.checked);
   poster.innerHTML = buildQuotaPosterHtml(ctx, { includeMtd });
+  poster.querySelectorAll('.q-rpr-toggle, .q-inc-toggle').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const wrap = btn.closest('.q-rpr-wrap, .q-inc-wrap');
+      const body = wrap?.querySelector('.q-rpr-body, .q-inc-body');
+      if (!body) return;
+      const open = body.classList.toggle('hidden') === false;
+      const caret = btn.querySelector('.q-rpr-caret, .q-inc-caret');
+      if (caret) caret.textContent = open ? '▾' : '▸';
+    });
+  });
 }
 
 async function copyQuotaText(ctx, btn) {
@@ -9877,8 +9960,20 @@ function renderQuotaFollowUpList() {
         <span style="font-size:11px;font-weight:700;color:#8ecfb0;">${rows.length} accts • Due: ${fmtCurrency(totalDueSum)}</span>
       </div>
       <div style="font-size:11.5px;color:#cbd5e1;line-height:1.45;"><strong>CI Action Required:</strong> ${g.action}</div>
-      ${g.markDoneWhen ? `<div style="font-size:11px;color:#8ecfb0;line-height:1.4;margin-top:4px;"><strong>✓ Mark Done When:</strong> ${g.markDoneWhen}</div>` : ''}
+      ${g.markDoneWhen ? `<div style="margin-top:5px;"><button type="button" class="secondary q-fu-rule-toggle" style="padding:2px 6px;font-size:10.5px;min-height:0;color:#8ecfb0;">▸ When to Mark Done</button><div class="q-fu-rule-body hidden" style="font-size:11px;color:#8ecfb0;line-height:1.4;margin-top:4px;"><strong>✓ Mark Done When:</strong> ${g.markDoneWhen}</div></div>` : ''}
     `;
+    headerEl.querySelector('.q-fu-rule-toggle')?.addEventListener('click', (e) => {
+      const btn = e.currentTarget;
+      const body = headerEl.querySelector('.q-fu-rule-body');
+      if (!body) return;
+      const open = body.classList.toggle('hidden') === false;
+      btn.textContent = `${open ? '▾' : '▸'} When to Mark Done`;
+    });
+  }
+  const pdfBtn = document.getElementById('quotaFollowUpPdfBtn');
+  if (pdfBtn) {
+    const allowPdf = tierFilter === '3-before' || tierFilter === '1-day';
+    pdfBtn.classList.toggle('hidden', !allowPdf);
   }
 
   const displayRows = rows.slice(0, 150);
@@ -10006,14 +10101,16 @@ function openQuotaFollowUpModal(branchId, initialTier = '1-30') {
   document.getElementById('quotaFollowUpModal')?.classList.remove('hidden');
 }
 
-function exportFollowUpPdf(branchId) {
+function exportFollowUpPdf(branchId, onlyTier) {
   const jspdfNs = window.jspdf || window.jspdf?.default;
   if (!jspdfNs?.jsPDF || !state.quotasData) return;
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
   const brName = branchNames[branchId] || 'Branch';
+  const tierFilter = onlyTier === '3-before' || onlyTier === '1-day' ? onlyTier : 'UPCOMING_AND_1DAY';
   const rawRows = (state.quotasData.pastDues || [])
     .filter((pd) => pd.branch_id === branchId && Number(pd.balance) > 0)
-    .map(enrichPastDueRow);
+    .map(enrichPastDueRow)
+    .filter((r) => tierFilter === '3-before' ? r.rawDays <= 0 : tierFilter === '1-day' ? r.rawDays === 1 : (r.rawDays <= 0 || r.rawDays === 1));
   // jsPDF's built-in font is Latin-1 only: keep all text ASCII-safe so nothing renders garbled.
   const T = (v) => String(v == null ? '' : v)
     .replace(/[\u2013\u2014]/g, '-').replace(/[\u2022\u00b7]/g, '|').replace(/\u2192/g, '->')
@@ -10045,10 +10142,10 @@ function exportFollowUpPdf(branchId) {
 
   let yPos = M + 1.08;
   const BOTTOM = PH - 0.7;
-  const tierOrder = ['3-before', '1-44', '45+'];
+  const tierOrder = tierFilter === '3-before' ? ['3-before'] : tierFilter === '1-day' ? ['1-day'] : ['3-before', '1-day'];
   for (const tKey of tierOrder) {
     const grp = rawRows
-      .filter((r) => r.tierKey === tKey)
+      .filter((r) => tKey === '3-before' ? r.rawDays <= 0 : r.rawDays === 1)
       .sort((a, b) => String(a.release_date || '').localeCompare(String(b.release_date || '')));
     if (!grp.length) continue;
     const guide = FOLLOWUP_ACTION_GUIDE[tKey] || { title: tKey, action: '' };
@@ -10383,7 +10480,9 @@ document.getElementById('quotaDrillModal')?.addEventListener('click', (e) => {
 });
 
 document.getElementById('quotaFollowUpPdfBtn')?.addEventListener('click', () => {
-  if (activeFollowUpBranchId) exportFollowUpPdf(activeFollowUpBranchId);
+  if (activeFollowUpBranchId && (activeFollowUpTier === '3-before' || activeFollowUpTier === '1-day')) {
+    exportFollowUpPdf(activeFollowUpBranchId, activeFollowUpTier);
+  }
 });
 
 document.getElementById('closeQuotaFollowUpBtn')?.addEventListener('click', () => {
