@@ -9192,13 +9192,18 @@ document.getElementById('quotaSubTabs')?.addEventListener('click', (e) => {
 function renderQuotaCiSummary() {
   const el = document.getElementById('quotaSubViewSummary');
   if (!el || !state.quotasData) return;
+  const branchDefs = [
+    { id: 'br-molave', name: 'Molave' },
+    { id: 'br-tambulig', name: 'Tambulig' },
+    { id: 'br-bonifacio', name: 'Bonifacio' },
+  ];
   const role = state.userRole || 'ADMIN';
   const canAudit = role === 'ADMIN' || role === 'AUDITOR';
   const branchList = (!canAudit && state.userBranchId)
-    ? BRANCHES.filter((b) => b.id === state.userBranchId)
+    ? branchDefs.filter((b) => b.id === state.userBranchId)
     : (role === 'AUDITOR' && document.getElementById('globalBranch')?.value)
-      ? BRANCHES.filter((b) => b.id === document.getElementById('globalBranch').value)
-      : BRANCHES;
+      ? branchDefs.filter((b) => b.id === document.getElementById('globalBranch').value)
+      : branchDefs;
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
   const tierDefs = [
     { key: '1-30', label: '1–30d (Call/SMS)' },
@@ -9316,7 +9321,7 @@ function renderQuotaCiSummary() {
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
           ${canAudit ? `<select id="ciSumBranchSel" style="padding:4px 8px;font-size:11.5px;width:auto;">
             <option value="ALL"${ciSummaryBranchFilter === 'ALL' ? ' selected' : ''}>All Branches</option>
-            ${BRANCHES.map((b) => `<option value="${b.id}"${ciSummaryBranchFilter === b.id ? ' selected' : ''}>${b.name}</option>`).join('')}
+            ${branchDefs.map((b) => `<option value="${b.id}"${ciSummaryBranchFilter === b.id ? ' selected' : ''}>${b.name}</option>`).join('')}
           </select>` : ''}
           <select id="ciSumTierSel" style="padding:4px 8px;font-size:11.5px;width:auto;">
             <option value="ALL"${ciSummaryTierFilter === 'ALL' ? ' selected' : ''}>All Aged Groups</option>
