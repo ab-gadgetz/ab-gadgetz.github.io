@@ -11,7 +11,7 @@
   <link rel="icon" href="../ab-logo-square.png" type="image/png" />
   <link rel="apple-touch-icon" href="../ab-logo-square.png" />
   <title>Owner Admin Portal</title>
-  <link rel="stylesheet" href="../styles.css?v=1796045845201" />
+  <link rel="stylesheet" href="../styles.css?v=1796046398786" />
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.4/jspdf.plugin.autotable.min.js"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
@@ -111,6 +111,10 @@
             <button type="button" id="quotaPrevMonthBtn" class="secondary" style="padding:4px 7px;font-size:12px;min-height:0;" title="Previous Month">‹</button>
             <input type="month" id="quotaMonthInput" aria-label="Target Month" style="width:auto;padding:4px 6px;font-size:11.5px;min-height:0;" />
             <button type="button" id="quotaNextMonthBtn" class="secondary" style="padding:4px 7px;font-size:12px;min-height:0;" title="Next Month">›</button>
+            <label id="quotaMonthVisibleWrap" class="hidden" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;color:#cbd5e1;cursor:pointer;padding:3px 7px;border-radius:6px;border:1px solid var(--border-soft);background:rgba(255,255,255,0.03);white-space:nowrap;" title="Allow Collector &amp; Auditor portals to view this month">
+              <input type="checkbox" id="quotaMonthVisibleChk" style="margin:0;cursor:pointer;" />
+              <span>Show Staff</span>
+            </label>
             <button type="button" id="quotaRefreshBtn" class="secondary cf-apply-icon-btn" title="Refresh Live Web AB Quota" aria-label="Refresh Live Web AB Quota">🔄</button>
             <button type="button" id="quotaInfoToggleBtn" class="secondary cf-apply-icon-btn" title="Show/Hide Quota Formula" aria-label="Show/Hide Quota Formula" aria-expanded="false">ℹ️</button>
             <button type="button" id="quotaTopCopyBtn" class="secondary cf-apply-icon-btn" title="Copy Target Summary" aria-label="Copy Target Summary">📋</button>
@@ -1969,6 +1973,6 @@
     </div>
   </div>
 
-  <script src="../app.js?v=1796045845201"></script>
+  <script src="../app.js?v=1796046398786"></script>
 </body>
 </html>

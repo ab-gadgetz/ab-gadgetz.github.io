@@ -1030,6 +1030,19 @@ async function staticGhApi(url, opts = {}) {
   if (pathname === '/api/quotas' && method === 'PUT') {
     const body = JSON.parse(opts.body || '{}');
     const month = String(body.month || '').slice(0, 7);
+    if (typeof body.visibleToStaff === 'boolean' && /^\d{4}-\d{2}$/.test(month)) {
+      const cur = getLocalBranchQuotas();
+      if (!cur.visibleMonths) cur.visibleMonths = {};
+      cur.visibleMonths[month] = body.visibleToStaff;
+      cur.updatedAt = new Date().toISOString();
+      saveLocalBranchQuotas(cur);
+      const token = localStorage.getItem('bs_gh_pub_token');
+      if (token) {
+        await pushBranchQuotasToGh(cur, token);
+        return { ok: true, quotas: cur, syncedToGh: true };
+      }
+      return { ok: true, quotas: cur, syncedToGh: false };
+    }
     const branchId = String(body.branchId || '');
     const cur = getLocalBranchQuotas();
     if (!cur.months[month]) cur.months[month] = {};
@@ -1064,8 +1077,9 @@ async function staticGhApi(url, opts = {}) {
     for (const [mo, brMap] of Object.entries(local.months || {})) {
       mergedMonths[mo] = { ...(mergedMonths[mo] || {}), ...brMap };
     }
+    const mergedVisible = { ...(base.visibleMonths || {}), ...(local.visibleMonths || {}) };
     return {
-      quotas: { updatedAt: local.updatedAt || base.updatedAt, months: mergedMonths },
+      quotas: { updatedAt: local.updatedAt || base.updatedAt, months: mergedMonths, visibleMonths: mergedVisible },
       webSummaries: bundle.branchWebSummaries || {},
       installments: bundle.allInstallments || [],
       payments: bundle.allPayments || [],
@@ -9191,14 +9205,63 @@ function computeAutoSuggestReleases(branchId, ym, ciCount, data) {
   return { sugMin, sugMax, avg: Math.round(avg), monthsUsed: recent.length, phoneStock };
 }
 
+const QUOTA_STAFF_MIN_MONTH = '2026-11';
+function isMonthVisibleToStaff(targetYm, quotasObj) {
+  if (!targetYm || targetYm < QUOTA_STAFF_MIN_MONTH) return false;
+  const vm = quotasObj?.visibleMonths;
+  if (vm && typeof vm[targetYm] === 'boolean') return vm[targetYm];
+  return targetYm === QUOTA_STAFF_MIN_MONTH;
+}
+
 function renderQuotas() {
   const data = state.quotasData;
   const kpiEl = document.getElementById('quotaKpiGrid');
   const cardsEl = document.getElementById('quotaBranchCards');
   if (!data || !kpiEl || !cardsEl) return;
 
-  const ym = document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
   const isAdmin = state.userRole === 'ADMIN';
+  const mEl = document.getElementById('quotaMonthInput');
+  const prevBtn = document.getElementById('quotaPrevMonthBtn');
+  const visWrap = document.getElementById('quotaMonthVisibleWrap');
+  const visChk = document.getElementById('quotaMonthVisibleChk');
+  let ym = mEl?.value || todayStr.slice(0, 7);
+  if (!isAdmin) {
+    if (mEl) mEl.min = QUOTA_STAFF_MIN_MONTH;
+    if (ym < QUOTA_STAFF_MIN_MONTH) {
+      ym = QUOTA_STAFF_MIN_MONTH;
+      if (mEl) mEl.value = ym;
+    }
+    if (prevBtn) prevBtn.disabled = ym <= QUOTA_STAFF_MIN_MONTH;
+    if (visWrap) visWrap.classList.add('hidden');
+  } else {
+    if (mEl) mEl.removeAttribute('min');
+    if (prevBtn) prevBtn.disabled = false;
+    if (visWrap) visWrap.classList.remove('hidden');
+    if (visChk) {
+      visChk.checked = isMonthVisibleToStaff(ym, data.quotas);
+      visChk.disabled = ym < QUOTA_STAFF_MIN_MONTH;
+      visWrap.title = ym < QUOTA_STAFF_MIN_MONTH
+        ? 'Months before November 2026 are Admin-only'
+        : 'Allow Collector & Auditor portals to view this month';
+    }
+  }
+  if (!isAdmin && !isMonthVisibleToStaff(ym, data.quotas)) {
+    kpiEl.innerHTML = '';
+    const vEl = document.getElementById('quotaVarianceCard');
+    if (vEl) vEl.innerHTML = '';
+    cardsEl.innerHTML = `
+      <div class="card" style="padding:18px;text-align:center;">
+        <div style="font-size:14px;font-weight:700;color:#dfd09b;margin-bottom:6px;">Month Not Yet Open (${ym})</div>
+        <div class="muted small" style="margin-bottom:12px;">Targets for <strong>${ym}</strong> are currently Admin-only until enabled for Collector &amp; Auditor portals.</div>
+        <button type="button" class="secondary q-jump-nov-btn" style="padding:6px 12px;font-size:12px;min-height:0;">Back to November 2026</button>
+      </div>
+    `;
+    cardsEl.querySelector('.q-jump-nov-btn')?.addEventListener('click', () => {
+      if (mEl) mEl.value = QUOTA_STAFF_MIN_MONTH;
+      renderQuotas();
+    });
+    return;
+  }
   const canEditTargets = isAdmin || state.userRole === 'AUDITOR';
   const branchDefs = [
     { id: 'br-molave', name: 'Molave' },
@@ -12133,12 +12196,36 @@ const shiftQuotaMonth = (delta) => {
   const cur = mEl?.value || todayStr.slice(0, 7);
   const [y, m] = cur.split('-').map(Number);
   const d = new Date(Date.UTC(y, m - 1 + delta, 1));
-  if (mEl) mEl.value = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  let nextYm = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  if (state.userRole !== 'ADMIN' && nextYm < QUOTA_STAFF_MIN_MONTH) nextYm = QUOTA_STAFF_MIN_MONTH;
+  if (mEl) mEl.value = nextYm;
   renderQuotas();
 };
 document.getElementById('quotaPrevMonthBtn')?.addEventListener('click', () => shiftQuotaMonth(-1));
 document.getElementById('quotaNextMonthBtn')?.addEventListener('click', () => shiftQuotaMonth(1));
 document.getElementById('quotaMonthInput')?.addEventListener('change', renderQuotas);
+document.getElementById('quotaMonthVisibleChk')?.addEventListener('change', async (e) => {
+  if (state.userRole !== 'ADMIN') return;
+  const chk = e.currentTarget;
+  const ym = document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  if (ym < QUOTA_STAFF_MIN_MONTH) {
+    chk.checked = false;
+    return;
+  }
+  const checked = Boolean(chk.checked);
+  try {
+    const res = await api('/api/quotas', { method: 'PUT', body: JSON.stringify({ month: ym, visibleToStaff: checked }) });
+    if (res?.quotas) state.quotasData.quotas = res.quotas;
+    else {
+      if (!state.quotasData.quotas.visibleMonths) state.quotasData.quotas.visibleMonths = {};
+      state.quotasData.quotas.visibleMonths[ym] = checked;
+    }
+    renderQuotas();
+  } catch (err) {
+    chk.checked = !checked;
+    alert(err?.message || 'Failed to update month visibility');
+  }
+});
 document.getElementById('quotaRefreshBtn')?.addEventListener('click', () => loadQuotas(true));
 
 function getAgingTier(daysDue) {
