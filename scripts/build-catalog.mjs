@@ -238,12 +238,15 @@ async function loginAndFetchPortal(username, password) {
     const phoneByAcct = new Map();
     const phoneByName = new Map();
     try {
-      const custRes = await fetch(`${PORTAL_BASE}/panel/branches/customers/view/${b.portalId}`, { headers: { Cookie: cookieHeader(jar) } });
-      if (custRes.ok) {
+      for (let page = 1; page <= 40; page++) {
+        const custRes = await fetch(`${PORTAL_BASE}/panel/branches/customers/view/${b.portalId}?page=${page}`, { headers: { Cookie: cookieHeader(jar) } });
+        if (!custRes.ok) break;
         const custHtml = await custRes.text();
+        let rowsOnPage = 0;
         for (const tr of custHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
           const tds = extractCells(tr[1]);
-          if (tds.length < 3) continue;
+          if (tds.length < 3 || !tds[1] || tds[1] === 'Account Number') continue;
+          rowsOnPage++;
           const phMatch = String(tds[0] || '').match(/(?:\+?63|0)9\d{9}/);
           if (!phMatch) continue;
           const ph = phMatch[0];
@@ -252,6 +255,7 @@ async function loginAndFetchPortal(username, password) {
           if (acct) phoneByAcct.set(acct, ph);
           if (nm) phoneByName.set(nm, ph);
         }
+        if (rowsOnPage === 0 || !custHtml.includes(`?page=${page + 1}`)) break;
       }
     } catch {}
 
