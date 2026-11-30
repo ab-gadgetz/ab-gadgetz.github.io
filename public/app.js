@@ -11321,12 +11321,8 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       const pm = paidByAcct.get(acctKey);
       const paidPlusReb = (pm?.paid || 0) + (pm?.rebates || 0);
       const isRepo = repoAccts.has(acctKey);
-      const autoPaid = isRepo || Boolean(pm && paidPlusReb >= r.amountDue - 1);
-      const tk = `${branchId}::${ym}::${acct}`;
-      const manualFulfilled = Boolean(fulfilledMap[tk]?.fulfilled);
-      const isPaid = autoPaid || manualFulfilled;
+      const isPaid = isRepo || Boolean(pm && paidPlusReb >= r.amountDue - 1);
       items.push({
-        tk,
         acct,
         customer: r.customer_name || '',
         contactNo: r.contact_no || '',
@@ -11335,8 +11331,6 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         paidAmt: pm?.paid || 0,
         lastDate: pm?.lastDate || '',
         isRepo,
-        autoPaid,
-        manualFulfilled,
         isPaid,
         days: r.effDays,
       });
@@ -11344,7 +11338,6 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     for (const [acctKey, pm] of paidByAcct.entries()) {
       if (seen.has(acctKey)) continue;
       items.push({
-        tk: `${branchId}::${ym}::${pm.account_no}`,
         acct: pm.account_no,
         customer: pm.customer_name || '',
         dueAmt: pm.paid + pm.rebates,
@@ -11352,8 +11345,6 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         paidAmt: pm.paid,
         lastDate: pm.lastDate,
         isRepo: false,
-        autoPaid: true,
-        manualFulfilled: false,
         isPaid: true,
         days: 0,
       });
@@ -11363,9 +11354,9 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     const unpaidDueTot = unpaidItems.reduce((s, x) => s + x.dueAmt, 0);
     const paidTot = paidItems.reduce((s, x) => s + x.paidAmt, 0);
     if (titleEl) titleEl.textContent = `${brName} — Monthly Due & Paid Status (${ym})`;
-    if (subEl) subEl.textContent = `Target: ${fmtCurrency(row.effectiveBomQuota)} • Unpaid: ${unpaidItems.length} (${fmtCurrency(unpaidDueTot)}) • Paid/Fulfilled: ${paidItems.length} (${fmtCurrency(paidTot)})`;
+    if (subEl) subEl.textContent = `Target: ${fmtCurrency(row.effectiveBomQuota)} • Unpaid: ${unpaidItems.length} (${fmtCurrency(unpaidDueTot)}) • Paid: ${paidItems.length} (${fmtCurrency(paidTot)})`;
     if (formulaEl) {
-      formulaEl.innerHTML = `<strong>Focus List:</strong> Left side shows the <strong>Actual Due</strong> for ${ym}; right side marks each account as <strong>Paid (Web AB)</strong> or <strong>Fulfilled</strong> so CIs focus on unpaid accounts.`;
+      formulaEl.innerHTML = `<strong>Focus List:</strong> Left side shows the <strong>Actual Due</strong> for ${ym}; right side automatically marks accounts <strong>Paid</strong> when synced from Web AB so CIs focus on unpaid accounts.`;
     }
     let targetFilter = state._targetDrillFilter || 'UNPAID';
     const renderTargetBody = () => {
@@ -11373,7 +11364,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       bodyEl.innerHTML = `
         <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
           <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${unpaidItems.length})</button>
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid / Fulfilled (${paidItems.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid (${paidItems.length})</button>
           <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${items.length})</button>
         </div>
         ${list.length ? `
@@ -11393,11 +11384,9 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
                 </div>
                 <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
                   ${callBtn}
-                  ${it.autoPaid
+                  ${it.isPaid
                     ? `<span style="font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(77,158,122,0.18);color:#8ecfb0;">${it.isRepo ? '✓ Repo’d' : `✓ Paid ${fmtWhole(it.paidAmt)}`}</span>`
-                    : state.userRole === 'AUDITOR'
-                      ? `<span style="font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:999px;${it.manualFulfilled ? 'background:rgba(77,158,122,0.18);color:#8ecfb0;' : 'background:rgba(176,91,91,0.18);color:#e29a9a;'}">${it.manualFulfilled ? '✓ Fulfilled' : 'Unpaid'}</span>`
-                      : `<button type="button" class="secondary q-tgt-fulfill-btn" data-tk="${it.tk}" data-ful="${it.manualFulfilled ? '1' : '0'}" style="padding:4px 9px;font-size:10.5px;min-height:0;${it.manualFulfilled ? 'border-color:rgba(77,158,122,0.6);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : 'border-color:rgba(214,190,122,0.45);color:#dfd09b;'}">${it.manualFulfilled ? '✓ Fulfilled' : 'Mark Paid/Fulfilled'}</button>`
+                    : `<span style="font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(176,91,91,0.18);color:#e29a9a;">Unpaid</span>`
                   }
                 </div>
               </div>
