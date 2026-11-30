@@ -142,6 +142,7 @@ async function loginAndFetchPortal(username, password) {
   const succeededCodesByBranch = new Map();
   const liveInstallments = [];
   const livePayments = [];
+  const liveOnlinePayments = [];
   const liveExpenses = [];
   const livePastDues = [];
   const liveTransactions = [];
@@ -267,15 +268,19 @@ async function loginAndFetchPortal(username, password) {
         if (!r.ok) return;
         const html = await r.text();
         const pool = new Map(); const byId = new Map();
+        let onlineAmt = 0;
         for (const tr of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
           const t = extractCells(tr[1]);
           if (t.length < 5 || !/^\d{4}-\d{2}-\d{2}/.test(t[0])) continue;
           const vid = tr[1].match(/payments\/view\/(\d+)/)?.[1];
           if (vid) byId.set(vid, { reb: parseNum(t[3]), pen: parseNum(t[4]) });
+          const mode = String(t[5] || '').trim().toUpperCase();
+          if (mode && mode !== 'CASH') onlineAmt += parseNum(t[2]);
           const k = String(t[1]).trim().toUpperCase() + '|' + parseNum(t[2]);
           if (!pool.has(k)) pool.set(k, []);
           pool.get(k).push({ reb: parseNum(t[3]), pen: parseNum(t[4]) });
         }
+        liveOnlinePayments.push({ branch_id: b.id, pay_date: date, online_amount: Number(onlineAmt.toFixed(2)) });
         for (const p of mine.filter((x) => x.payment_date === date)) {
           const ex = p.pay_id && byId.get(p.pay_id);
           if (ex) { p.rebates = ex.reb; p.penalties = ex.pen; p.rebates_synced = true; continue; }
@@ -491,7 +496,7 @@ async function loginAndFetchPortal(username, password) {
     }
   } catch {}
 
-  return { inventoryByBranch: result, stockCardsByBranch, succeededCodesByBranch, liveInstallments, livePayments, liveExpenses, livePastDues, liveDeliveries, liveTransactions, liveBranchWebSummaries, liveRepos };
+  return { inventoryByBranch: result, stockCardsByBranch, succeededCodesByBranch, liveInstallments, livePayments, liveOnlinePayments, liveExpenses, livePastDues, liveDeliveries, liveTransactions, liveBranchWebSummaries, liveRepos };
 }
 
 const PHONE_CATEGORIES = new Set(['CELLPHONES', 'REPO', 'KEYPAD CELLPHONES']);
@@ -596,6 +601,7 @@ async function main() {
 
   let liveBranchWebSummaries = {};
   let allRepos = [];
+  let allOnlinePayments = [...(seedSnapshot.portal_online_payments || [])];
   if (user && pass) {
     try {
       const {
@@ -604,6 +610,7 @@ async function main() {
         succeededCodesByBranch,
         liveInstallments: fetchedInstallments,
         livePayments: fetchedPayments,
+        liveOnlinePayments: fetchedOnlinePayments,
         liveExpenses: fetchedExpenses,
         livePastDues: fetchedPastDues,
         liveDeliveries: fetchedDeliveries,
@@ -611,6 +618,13 @@ async function main() {
         liveBranchWebSummaries: fetchedWebSummaries,
         liveRepos: fetchedRepos,
       } = await loginAndFetchPortal(user, pass);
+      if (Array.isArray(fetchedOnlinePayments) && fetchedOnlinePayments.length > 0) {
+        const opMap = new Map(allOnlinePayments.map((o) => [`${o.branch_id}::${o.pay_date}`, o]));
+        for (const o of fetchedOnlinePayments) {
+          opMap.set(`${o.branch_id}::${o.pay_date}`, o);
+        }
+        allOnlinePayments = [...opMap.values()].sort((a, b) => String(b.pay_date).localeCompare(String(a.pay_date)));
+      }
       if (fetchedWebSummaries && Object.keys(fetchedWebSummaries).length > 0) {
         liveBranchWebSummaries = fetchedWebSummaries;
       }
@@ -1041,7 +1055,7 @@ async function main() {
     allMovements: allMovements.slice(0, 6000),
     allInstallments,
     portal_transactions: allTransactions,
-    portal_online_payments: seedSnapshot.portal_online_payments || [],
+    portal_online_payments: allOnlinePayments,
     allPayments,
     allExpenses,
     allPastDues,
