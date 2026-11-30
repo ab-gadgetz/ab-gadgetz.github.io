@@ -9260,18 +9260,29 @@ function renderQuotas() {
     }
   }
   if (!isAdmin && !isMonthVisibleToStaff(ym, data.quotas)) {
+    const candidateMonths = Array.from(new Set([
+      QUOTA_STAFF_MIN_MONTH,
+      ...Object.keys(data.quotas?.visibleMonths || {}),
+      ...Object.keys(data.quotas?.months || {}),
+    ])).filter((m) => m >= QUOTA_STAFF_MIN_MONTH && isMonthVisibleToStaff(m, data.quotas)).sort((a, b) => b.localeCompare(a));
+    const fallbackYm = candidateMonths[0] || '';
+    const fallbackLabel = fallbackYm ? (() => {
+      const [fy, fm] = fallbackYm.split('-').map(Number);
+      return fy && fm ? new Date(Date.UTC(fy, fm - 1, 1)).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }) : fallbackYm;
+    })() : '';
     kpiEl.innerHTML = '';
     const vEl = document.getElementById('quotaVarianceCard');
     if (vEl) vEl.innerHTML = '';
     cardsEl.innerHTML = `
       <div class="card" style="padding:18px;text-align:center;">
         <div style="font-size:14px;font-weight:700;color:#dfd09b;margin-bottom:6px;">Month Not Yet Open (${ym})</div>
-        <div class="muted small" style="margin-bottom:12px;">Targets for <strong>${ym}</strong> are currently Admin-only until enabled for Collector &amp; Auditor portals.</div>
-        <button type="button" class="secondary q-jump-nov-btn" style="padding:6px 12px;font-size:12px;min-height:0;">Back to November 2026</button>
+        <div class="muted small" style="margin-bottom:${fallbackYm ? '12px' : '0'};">${fallbackYm ? `Targets for <strong>${ym}</strong> are currently Admin-only until enabled for Collector &amp; Auditor portals.` : 'No target months are currently open to Collector &amp; Auditor portals.'}</div>
+        ${fallbackYm ? `<button type="button" class="secondary q-jump-open-btn" data-ym="${fallbackYm}" style="padding:6px 12px;font-size:12px;min-height:0;">Go to ${fallbackLabel}</button>` : ''}
       </div>
     `;
-    cardsEl.querySelector('.q-jump-nov-btn')?.addEventListener('click', () => {
-      if (mEl) mEl.value = QUOTA_STAFF_MIN_MONTH;
+    cardsEl.querySelector('.q-jump-open-btn')?.addEventListener('click', (e) => {
+      const targetYm = e.currentTarget.dataset.ym;
+      if (mEl && targetYm) mEl.value = targetYm;
       renderQuotas();
     });
     return;
