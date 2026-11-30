@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-30T11:51:46.041Z",
+  "updatedAt": "2026-11-30T12:45:57.053Z",
   "followups": {},
   "repoVerified": {
     "": {
@@ -12,7 +12,15 @@
       "byRole": "AUDITOR"
     }
   },
-  "paymentAudits": {},
+  "paymentAudits": {
+    "br-molave::MO-287-04-26::2026-11-30::1930": {
+      "verified": true,
+      "verifiedAt": "2026-11-30T12:45:57.053Z",
+      "byRole": "ADMIN"
+    }
+  },
   "followupAudits": {},
-  "targetFulfilled": {}
+  "targetFulfilled": {},
+  "auditFindings": [],
+  "callLogs": {}
 }
