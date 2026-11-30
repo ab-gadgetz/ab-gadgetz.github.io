@@ -8875,6 +8875,8 @@ async function loadQuotas(forceRefresh = false) {
   }
 }
 
+const fmtWhole = (n) => `₱${Math.round(Number(n) || 0).toLocaleString('en-PH')}`;
+
 function renderQuotas() {
   const data = state.quotasData;
   const kpiEl = document.getElementById('quotaKpiGrid');
