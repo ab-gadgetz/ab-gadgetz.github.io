@@ -11143,6 +11143,21 @@ document.getElementById('cfFromDay')?.addEventListener('input', scheduleCfDaySyn
 document.getElementById('cfToDay')?.addEventListener('input', scheduleCfDaySync);
 document.getElementById('cfFromDay')?.addEventListener('change', () => syncCfDaysToRange(true));
 document.getElementById('cfToDay')?.addEventListener('change', () => syncCfDaysToRange(true));
+const onCfDatePick = () => {
+  const sEl = document.getElementById('cfStart');
+  const eEl = document.getElementById('cfEnd');
+  const mEl = document.getElementById('cfMonthInput');
+  if (sEl?.value && eEl?.value && sEl.value > eEl.value) eEl.value = sEl.value;
+  if (mEl && eEl?.value) mEl.value = eEl.value.slice(0, 7);
+  if (!state.salesFullCache) loadCashFlow();
+  else renderCashFlow();
+};
+['cfStart', 'cfEnd'].forEach((id) => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.addEventListener('click', () => { try { el.showPicker?.(); } catch {} });
+  el.addEventListener('change', onCfDatePick);
+});
 document.getElementById('cfRefreshBtn')?.addEventListener('click', () => loadCashFlow(true));
 document.getElementById('cfBranchFilter')?.addEventListener('change', renderCashFlow);
 document.getElementById('cfIncludeStockChk')?.addEventListener('change', () => {
