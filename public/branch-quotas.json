@@ -1,36 +1,36 @@
 {
-  "updatedAt": "2026-11-28T15:18:22.4350375Z",
+  "updatedAt": "2026-11-30T13:50:05.716Z",
   "months": {
     "2026-11": {
       "br-molave": {
-        "bomBal4to6": 0,
         "minRelease": 55,
-        "ciCount": 2,
-        "bomBal7to12": 0,
-        "note": "Published from owner view",
-        "bomQuota": 0,
         "maxRelease": 60,
-        "lockedAt": "2026-11-28T15:18:22.4350375Z"
+        "ciCount": 2,
+        "bomBal4to6": 1836986,
+        "bomBal7to12": 2034119,
+        "bomQuota": 645300,
+        "lockedAt": "2026-11-28T13:10:57.491Z",
+        "note": ""
       },
       "br-tambulig": {
-        "bomBal4to6": 0,
         "minRelease": 55,
-        "ciCount": 2,
-        "bomBal7to12": 0,
-        "note": "Published from owner view",
-        "bomQuota": 0,
         "maxRelease": 60,
-        "lockedAt": "2026-11-28T15:18:22.4350375Z"
+        "ciCount": 2,
+        "bomBal4to6": 1593528,
+        "bomBal7to12": 590613,
+        "bomQuota": 501880,
+        "lockedAt": "2026-11-28T13:11:05.963Z",
+        "note": ""
       },
       "br-bonifacio": {
-        "bomBal4to6": 0,
         "minRelease": 35,
-        "ciCount": 1,
-        "bomBal7to12": 0,
-        "note": "Published from owner view",
-        "bomQuota": 0,
         "maxRelease": 40,
-        "lockedAt": "2026-11-28T15:18:22.4350375Z"
+        "ciCount": 1,
+        "bomBal4to6": 262808,
+        "bomBal7to12": 0,
+        "bomQuota": 44670,
+        "lockedAt": "2026-11-28T13:11:10.491Z",
+        "note": ""
       }
     }
   }
