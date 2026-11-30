@@ -9072,6 +9072,96 @@ async function loadQuotas(forceRefresh = false) {
 
 const fmtWhole = (n) => `₱${Math.round(Number(n) || 0).toLocaleString('en-PH')}`;
 
+function getQuotaSelectedDay(ym) {
+  if (state._quotaSelectedDay) return state._quotaSelectedDay;
+  return ym === todayStr.slice(0, 7) ? todayStr : `${ym}-01`;
+}
+
+function shiftQuotaDay(delta, ym) {
+  const cur = getQuotaSelectedDay(ym || todayStr.slice(0, 7));
+  const [y, m, d] = cur.split('-').map(Number);
+  const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, (d || 1) + delta));
+  state._quotaSelectedDay = dt.toISOString().slice(0, 10);
+  return state._quotaSelectedDay;
+}
+
+function computeDailyTargetAndActual(branchId, dayIso) {
+  const data = state.quotasData || {};
+  const dayYm = String(dayIso || todayStr).slice(0, 7);
+  const [dY, dM, dD] = String(dayIso || todayStr).split('-').map(Number);
+  const lastDayOfMo = new Date(Date.UTC(dY || 2026, dM || 1, 0)).getUTCDate();
+  const targetIdx = (dY || 2026) * 12 + ((dM || 1) - 1);
+
+  const allPays = data.payments || [];
+  const rebMap = buildRebateMap(allPays);
+  const paysInMo = allPays.filter((p) => p.branch_id === branchId && String(p.payment_date || '').slice(0, 7) === dayYm);
+  const dayPays = paysInMo
+    .filter((p) => String(p.payment_date || '').slice(0, 10) === dayIso)
+    .sort((a, b) => String(b.payment_date || '').localeCompare(String(a.payment_date || '')));
+
+  const dailyActualCash = dayPays.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const dailyActualReb = Math.round(dayPays.reduce((s, p) => s + (Number(p.penalties) > 0 ? 0 : (rebMap.get(p) || 0)), 0));
+  const dailyActualTotal = dailyActualCash + dailyActualReb;
+
+  const paidByAcct = new Map();
+  for (const p of paysInMo) {
+    const acctRaw = String(p.account_no || p.customer_name || '').trim();
+    const acctKey = acctRaw.toUpperCase();
+    if (!acctKey) continue;
+    const cur = paidByAcct.get(acctKey) || { account_no: acctRaw, customer_name: p.customer_name || '', paid: 0, rebates: 0, lastDate: '', contact_no: p.contact_no || '' };
+    cur.paid += Number(p.amount) || 0;
+    cur.rebates += Number(p.rebates) || 0;
+    if (!cur.contact_no && p.contact_no) cur.contact_no = p.contact_no;
+    if (!cur.lastDate || String(p.payment_date || '') > cur.lastDate) cur.lastDate = String(p.payment_date || '');
+    paidByAcct.set(acctKey, cur);
+  }
+  const repoAccts = new Set(
+    (data.repos || [])
+      .filter((r) => r.branch_id === branchId && String(r.repo_date || '').slice(0, 7) === dayYm)
+      .map((r) => String(r.account_no || r.customer_name || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+
+  const items = [];
+  const seen = new Set();
+  for (const pd of (data.pastDues || []).filter((x) => x.branch_id === branchId && Number(x.balance) > 0)) {
+    const relYm = String(pd.release_date || '').slice(0, 7);
+    const [ry, rm, rd] = String(pd.release_date || '').slice(0, 10).split('-').map(Number);
+    const term = Number(pd.months_due) || 0;
+    if (!ry || !rm || term <= 0 || relYm >= dayYm || (ry * 12 + (rm - 1) + term) < targetIdx) continue;
+    const dueDay = Math.min(rd || 1, lastDayOfMo);
+    if (dueDay !== dD) continue;
+    const r = enrichPastDueRow(pd);
+    const acct = String(r.account_no || r.customer_name || '').trim();
+    const acctKey = acct.toUpperCase();
+    seen.add(acctKey);
+    const pm = paidByAcct.get(acctKey);
+    const paidPlusReb = (pm?.paid || 0) + (pm?.rebates || 0);
+    const isRepo = repoAccts.has(acctKey);
+    const isPaid = isRepo || Boolean(pm && paidPlusReb >= r.amountDue - 1);
+    items.push({
+      acct, customer: r.customer_name || '', contactNo: r.contact_no || pm?.contact_no || '',
+      dueAmt: r.amountDue, bal: r.bal, paidAmt: pm?.paid || 0, lastDate: pm?.lastDate || '',
+      isRepo, isPaid, days: r.effDays,
+    });
+  }
+  for (const p of dayPays) {
+    const acct = String(p.account_no || p.customer_name || '').trim();
+    const acctKey = acct.toUpperCase();
+    if (!acctKey || seen.has(acctKey)) continue;
+    seen.add(acctKey);
+    const pm = paidByAcct.get(acctKey);
+    items.push({
+      acct, customer: p.customer_name || '', contactNo: p.contact_no || '',
+      dueAmt: (pm?.paid || Number(p.amount) || 0) + (pm?.rebates || Number(p.rebates) || 0),
+      bal: 0, paidAmt: pm?.paid || Number(p.amount) || 0, lastDate: dayIso,
+      isRepo: false, isPaid: true, days: 0,
+    });
+  }
+  const dailyTargetAmt = items.reduce((s, x) => s + x.dueAmt, 0);
+  return { dayIso, dayPays, dailyActualCash, dailyActualReb, dailyActualTotal, items, dailyTargetAmt };
+}
+
 function renderQuotas() {
   const data = state.quotasData;
   const kpiEl = document.getElementById('quotaKpiGrid');
@@ -9561,6 +9651,14 @@ function renderQuotas() {
       repoCount: r.a.repoCount, verifiedRepoCount, repoAmount: r.a.repoAmount, liveQuota: r.ws.liveQuota || 0, isEstBom: r.isEstBom,
     };
   })();
+
+  cardsEl.querySelectorAll('.q-day-prev, .q-day-next').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      shiftQuotaDay(btn.classList.contains('q-day-prev') ? -1 : 1, ym);
+      renderQuotas();
+    });
+  });
 
   cardsEl.querySelectorAll('[data-qdrill]').forEach((el) => {
     el.addEventListener('click', () => {
@@ -10401,16 +10499,39 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
         : needMax > 0
           ? `${Math.ceil(needMax / daysLeft)}/day (to Max)`
           : (ctx.maxRel > 0 ? '✓ Max Met' : '—');
-      const dailyCollText = collRem > 0 ? `${fmtCurrency(collRem / daysLeft)}/day` : (ctx.bomQuota > 0 ? '✓ Quota Met' : '—');
+      const selDay = getQuotaSelectedDay(ctx.ym || todayStr.slice(0, 7));
+      const dailyInfo = ctx.branchId ? computeDailyTargetAndActual(ctx.branchId, selDay) : { items: [], dayPays: [], dailyTargetAmt: 0, dailyActualTotal: 0, dailyActualCash: 0 };
+      const dUnpaid = dailyInfo.items.filter((x) => !x.isPaid).length;
+      const dPaid = dailyInfo.items.filter((x) => x.isPaid).length;
+      const dayLabel = (() => {
+        const [dy, dm, dd] = selDay.split('-').map(Number);
+        return dy && dm && dd ? new Date(Date.UTC(dy, dm - 1, dd)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : selDay;
+      })();
       return `
-        <div style="background:#151b23;border:1px solid #262f3b;border-radius:10px;padding:8px 12px;margin-bottom:10px;display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:center;">
-          <div>
-            <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Daily Target • Installment Orders (${daysLeft}d left)</div>
-            <div style="font-size:13px;font-weight:700;color:${needMin === 0 && needMax === 0 && ctx.maxRel > 0 ? '#8ecfb0' : '#dfd09b'};margin-top:2px;">${dailyOrdText}</div>
+        <div style="background:#151b23;border:1px solid #262f3b;border-radius:10px;padding:8px 12px;margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;padding-bottom:5px;border-bottom:1px dashed #262f3b;">
+            <span style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Daily Target &amp; Actual (${daysLeft}d left)</span>
+            <div style="display:inline-flex;align-items:center;gap:4px;">
+              <button type="button" class="secondary q-day-prev" style="padding:1px 6px;font-size:11px;min-height:0;line-height:1.2;" title="Previous Day">‹</button>
+              <span style="font-size:10.5px;font-weight:700;color:#dfd09b;min-width:48px;text-align:center;">${dayLabel}</span>
+              <button type="button" class="secondary q-day-next" style="padding:1px 6px;font-size:11px;min-height:0;line-height:1.2;" title="Next Day">›</button>
+            </div>
           </div>
-          <div style="text-align:right;">
-            <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Daily Target • Collection Amount</div>
-            <div style="font-size:13px;font-weight:700;color:${collRem <= 0 && ctx.bomQuota > 0 ? '#8ecfb0' : '#dfd09b'};margin-top:2px;">${dailyCollText}</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;align-items:center;">
+            <div>
+              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Orders/Day</div>
+              <div style="font-size:12.5px;font-weight:700;color:${needMin === 0 && needMax === 0 && ctx.maxRel > 0 ? '#8ecfb0' : '#dfd09b'};margin-top:2px;">${dailyOrdText}</div>
+            </div>
+            <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="daily_target" data-branch="${ctx.branchId}" style="cursor:pointer;" title="Click to view accounts due on ${selDay}"` : ''}>
+              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Target Due</div>
+              <div style="font-size:12.5px;font-weight:700;color:#e2e8f0;margin-top:2px;">${fmtCurrency(dailyInfo.dailyTargetAmt)}</div>
+              <div style="font-size:9px;color:#94a3b8;">${dUnpaid} unp • ${dPaid} paid</div>
+            </div>
+            <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="daily_cash" data-branch="${ctx.branchId}" style="text-align:right;cursor:pointer;" title="Click to view actual collections on ${selDay}"` : 'style="text-align:right;"'}>
+              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Actual Coll.</div>
+              <div style="font-size:12.5px;font-weight:700;color:#8ecfb0;margin-top:2px;">${fmtCurrency(dailyInfo.dailyActualTotal)}</div>
+              <div style="font-size:9px;color:#94a3b8;">${dailyInfo.dayPays.length} pmt • Pace ${fmtWhole(collRem / daysLeft)}/d</div>
+            </div>
           </div>
         </div>
       `;
@@ -10509,16 +10630,39 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
         : needMax > 0
           ? `${Math.ceil(needMax / daysLeft)}/day (to Max)`
           : (ctx.maxRel > 0 ? '✓ Max Met' : '—');
-      const dailyCollText = collRem > 0 ? `${fmtCurrency(collRem / daysLeft)}/day` : (ctx.bomQuota > 0 ? '✓ Quota Met' : '—');
+      const selDay = getQuotaSelectedDay(ctx.ym || todayStr.slice(0, 7));
+      const dailyInfo = ctx.branchId ? computeDailyTargetAndActual(ctx.branchId, selDay) : { items: [], dayPays: [], dailyTargetAmt: 0, dailyActualTotal: 0, dailyActualCash: 0 };
+      const dUnpaid = dailyInfo.items.filter((x) => !x.isPaid).length;
+      const dPaid = dailyInfo.items.filter((x) => x.isPaid).length;
+      const dayLabel = (() => {
+        const [dy, dm, dd] = selDay.split('-').map(Number);
+        return dy && dm && dd ? new Date(Date.UTC(dy, dm - 1, dd)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : selDay;
+      })();
       return `
-        <div style="background:#151b23;border:1px solid #262f3b;border-radius:10px;padding:8px 12px;margin-bottom:10px;display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:center;">
-          <div>
-            <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Daily Target • Installment Orders (${daysLeft}d left)</div>
-            <div style="font-size:13px;font-weight:700;color:${needMin === 0 && needMax === 0 && ctx.maxRel > 0 ? '#8ecfb0' : '#dfd09b'};margin-top:2px;">${dailyOrdText}</div>
+        <div style="background:#151b23;border:1px solid #262f3b;border-radius:10px;padding:8px 12px;margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;padding-bottom:5px;border-bottom:1px dashed #262f3b;">
+            <span style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Daily Target &amp; Actual (${daysLeft}d left)</span>
+            <div style="display:inline-flex;align-items:center;gap:4px;">
+              <button type="button" class="secondary q-day-prev" style="padding:1px 6px;font-size:11px;min-height:0;line-height:1.2;" title="Previous Day">‹</button>
+              <span style="font-size:10.5px;font-weight:700;color:#dfd09b;min-width:48px;text-align:center;">${dayLabel}</span>
+              <button type="button" class="secondary q-day-next" style="padding:1px 6px;font-size:11px;min-height:0;line-height:1.2;" title="Next Day">›</button>
+            </div>
           </div>
-          <div style="text-align:right;">
-            <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Daily Target • Collection Amount</div>
-            <div style="font-size:13px;font-weight:700;color:${collRem <= 0 && ctx.bomQuota > 0 ? '#8ecfb0' : '#dfd09b'};margin-top:2px;">${dailyCollText}</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;align-items:center;">
+            <div>
+              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Orders/Day</div>
+              <div style="font-size:12.5px;font-weight:700;color:${needMin === 0 && needMax === 0 && ctx.maxRel > 0 ? '#8ecfb0' : '#dfd09b'};margin-top:2px;">${dailyOrdText}</div>
+            </div>
+            <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="daily_target" data-branch="${ctx.branchId}" style="cursor:pointer;" title="Click to view accounts due on ${selDay}"` : ''}>
+              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Target Due</div>
+              <div style="font-size:12.5px;font-weight:700;color:#e2e8f0;margin-top:2px;">${fmtCurrency(dailyInfo.dailyTargetAmt)}</div>
+              <div style="font-size:9px;color:#94a3b8;">${dUnpaid} unp • ${dPaid} paid</div>
+            </div>
+            <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="daily_cash" data-branch="${ctx.branchId}" style="text-align:right;cursor:pointer;" title="Click to view actual collections on ${selDay}"` : 'style="text-align:right;"'}>
+              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Actual Coll.</div>
+              <div style="font-size:12.5px;font-weight:700;color:#8ecfb0;margin-top:2px;">${fmtCurrency(dailyInfo.dailyActualTotal)}</div>
+              <div style="font-size:9px;color:#94a3b8;">${dailyInfo.dayPays.length} pmt • Pace ${fmtWhole(collRem / daysLeft)}/d</div>
+            </div>
           </div>
         </div>
       `;
@@ -11175,6 +11319,194 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
           rebRows.map((r) => `<tr><td class="drill-date">${String(r.payment_date || '').slice(5)}</td><td class="drill-cust"><strong>${r.customer_name || ''}</strong></td><td class="drill-acct">${r.account_no || ''}</td><td class="drill-money">${fmtCurrency(r.amount)}</td><td class="drill-money" style="color:#8ecfb0;"><strong>+${fmtCurrency(r.reb)}</strong></td><td class="drill-money">${fmtCurrency(r.fullAmort)}</td></tr>`).join('')
         }</tbody></table>`
       : '<div class="muted small" style="padding:12px;">No 2.5% rebated payments detected for this month.</div>';
+  } else if (kind === 'daily_cash') {
+    const selDay = getQuotaSelectedDay(ym);
+    const info = computeDailyTargetAndActual(branchId, selDay);
+    const dayPays = info.dayPays;
+    const contactByAcct = new Map();
+    const contactByName = new Map();
+    for (const pd of state.quotasData.pastDues || []) {
+      if (pd.branch_id !== branchId || !pd.contact_no) continue;
+      if (pd.account_no) contactByAcct.set(String(pd.account_no).trim().toUpperCase(), pd.contact_no);
+      if (pd.customer_name) contactByName.set(String(pd.customer_name).trim().toUpperCase(), pd.contact_no);
+    }
+    const rebMap = buildRebateMap(state.quotasData.payments || []);
+    const enrichedPays = dayPays.map((p) => {
+      const pen = Number(p.penalties) || 0;
+      const reb = pen > 0 ? 0 : (rebMap.get(p) || 0);
+      const acctKey = String(p.account_no || '').trim().toUpperCase();
+      const nameKey = String(p.customer_name || '').trim().toUpperCase();
+      const phone = p.contact_no || contactByAcct.get(acctKey) || contactByName.get(nameKey) || '';
+      return { ...p, _reb: reb, _pen: pen, _phone: phone };
+    });
+    const rebCount = enrichedPays.filter((p) => p._reb > 0).length;
+    const penCount = enrichedPays.filter((p) => p._pen > 0).length;
+    const callLogsMap = state.followupsData?.callLogs || {};
+    let cashFilter = state._cashDrillFilter || 'ALL';
+    let showCallAudit = Boolean(state._cashShowCallAudit);
+
+    if (titleEl) titleEl.textContent = `${brName} — Daily Cash Collections (${selDay})`;
+    if (subEl) subEl.textContent = `${dayPays.length} payment(s) • Cash: ${fmtCurrency(info.dailyActualCash)} + Rebates: ${fmtCurrency(info.dailyActualReb)} = ${fmtCurrency(info.dailyActualTotal)}`;
+    if (formulaEl) {
+      formulaEl.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span><strong>Daily Actual (${selDay}):</strong> Cash <code>${fmtCurrency(info.dailyActualCash)}</code> + 2.5% Rebates <code>${fmtCurrency(info.dailyActualReb)}</code> = <strong style="color:#8ecfb0;">${fmtCurrency(info.dailyActualTotal)}</strong></span>
+          <span style="display:inline-flex;gap:4px;">
+            <button type="button" class="secondary q-modal-day-prev" style="padding:2px 8px;font-size:11px;min-height:0;">‹ Prev Day</button>
+            <button type="button" class="secondary q-modal-day-next" style="padding:2px 8px;font-size:11px;min-height:0;">Next Day ›</button>
+          </span>
+        </div>`;
+      formulaEl.querySelector('.q-modal-day-prev')?.addEventListener('click', () => { shiftQuotaDay(-1, ym); renderQuotas(); openQuotaDrillModal(branchId, 'daily_cash', ym, row); });
+      formulaEl.querySelector('.q-modal-day-next')?.addEventListener('click', () => { shiftQuotaDay(1, ym); renderQuotas(); openQuotaDrillModal(branchId, 'daily_cash', ym, row); });
+    }
+    const renderDailyCashBody = () => {
+      const list = cashFilter === 'REB' ? enrichedPays.filter((p) => p._reb > 0) : cashFilter === 'PEN' ? enrichedPays.filter((p) => p._pen > 0) : enrichedPays;
+      bodyEl.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button type="button" class="secondary q-cash-fbtn" data-cf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${enrichedPays.length})</button>
+            <button type="button" class="secondary q-cash-fbtn" data-cf="REB" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'REB' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Rebates (${rebCount})</button>
+            <button type="button" class="secondary q-cash-fbtn" data-cf="PEN" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'PEN' ? 'border-color:rgba(176,91,91,0.65);background:rgba(176,91,91,0.18);color:#e29a9a;font-weight:700;' : ''}">Penalties (${penCount})</button>
+          </div>
+          <button type="button" id="qToggleCallAuditBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;${showCallAudit ? 'border-color:rgba(214,190,122,0.55);color:#dfd09b;' : ''}">${showCallAudit ? 'Hide Call Audit' : '📞 Call Audit'}</button>
+        </div>
+        ${list.length ? `
+          <table class="data-table drill-table">
+            <thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Cash Paid</th><th>Reb / Pen</th><th>Contact</th>${showCallAudit ? '<th>Call Audit</th>' : ''}</tr></thead>
+            <tbody>${
+              list.map((p) => {
+                const pk = `${branchId}::${p.account_no || p.customer_name}::${p.payment_date || ''}::${Number(p.amount) || 0}`;
+                const ck = `${branchId}::${p.account_no || p.customer_name}`;
+                const callLog = callLogsMap[ck];
+                const cleanPh = String(p._phone || '').replace(/[^0-9+]/g, '');
+                const contactCell = cleanPh
+                  ? `<button type="button" class="secondary q-call-log-btn" data-phone="${cleanPh}" data-raw="${p._phone}" data-ck="${ck}" style="padding:2px 6px;font-size:10px;min-height:0;${callLog ? 'border-color:rgba(77,158,122,0.55);color:#8ecfb0;' : ''}">📞 ${p._phone}${callLog ? ` ✓${callLog.count > 1 ? callLog.count : ''}` : ''}</button>`
+                  : '<span class="muted">—</span>';
+                const rpCell = p._reb > 0
+                  ? `<span style="color:#8ecfb0;font-weight:700;">+${fmtWhole(p._reb)} Reb</span>`
+                  : p._pen > 0 ? `<span style="color:#e29a9a;font-weight:700;">+${fmtWhole(p._pen)} Pen</span>` : '<span class="muted">—</span>';
+                const isAud = Boolean(paymentAuditsMap[pk]?.verified);
+                const audCell = canVerify
+                  ? `<button type="button" class="secondary q-verify-pay-btn" data-key="${pk}" data-ver="${isAud ? '1' : '0'}" style="padding:3px 8px;font-size:10.5px;min-height:0;${isAud ? 'border-color:rgba(77,158,122,0.55);color:#8ecfb0;' : ''}">${isAud ? '✓ Call OK' : 'Verify Call'}</button>`
+                  : `<span style="font-size:10px;color:${isAud ? '#8ecfb0' : '#94a3b8'};">${isAud ? '✓ Call OK' : '—'}</span>`;
+                return `<tr><td class="drill-date">${String(p.payment_date || '').slice(5)}</td><td class="drill-cust"><strong>${p.customer_name || ''}</strong></td><td class="drill-acct">${p.account_no || ''}</td><td class="drill-money" style="color:#dfd09b;"><strong>${fmtCurrency(p.amount)}</strong></td><td class="drill-money">${rpCell}</td><td class="drill-act">${contactCell}</td>${showCallAudit ? `<td class="drill-act">${audCell}</td>` : ''}</tr>`;
+              }).join('')
+            }</tbody>
+          </table>
+        ` : `<div class="muted small" style="padding:12px;">No payments recorded on ${selDay}.</div>`}
+      `;
+      bodyEl.querySelectorAll('.q-cash-fbtn').forEach((b) => { b.addEventListener('click', () => { cashFilter = b.dataset.cf; state._cashDrillFilter = cashFilter; renderDailyCashBody(); }); });
+      bodyEl.querySelector('#qToggleCallAuditBtn')?.addEventListener('click', () => { showCallAudit = !showCallAudit; state._cashShowCallAudit = showCallAudit; renderDailyCashBody(); });
+      const isMob = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+      bodyEl.querySelectorAll('.q-call-log-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const ph = btn.dataset.phone || '', ck = btn.dataset.ck || '';
+          if (isMob) window.location.href = `tel:${ph}`;
+          else if (navigator.clipboard?.writeText) navigator.clipboard.writeText(btn.dataset.raw || ph).catch(() => {});
+          try {
+            const res = await api('/api/audits/call-log', { method: 'POST', body: JSON.stringify({ key: ck, phone: btn.dataset.raw || ph }) });
+            if (!state.followupsData) state.followupsData = { followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {}, targetFulfilled: {}, auditFindings: [], callLogs: {} };
+            if (res?.callLogs) state.followupsData.callLogs = res.callLogs;
+            else { if (!state.followupsData.callLogs) state.followupsData.callLogs = {}; const prev = state.followupsData.callLogs[ck] || { count: 0 }; state.followupsData.callLogs[ck] = { phone: btn.dataset.raw || ph, date: todayStr, count: (Number(prev.count) || 0) + 1 }; }
+          } catch {}
+          renderDailyCashBody();
+        });
+      });
+      if (canVerify) {
+        bodyEl.querySelectorAll('.q-verify-pay-btn').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const key = btn.dataset.key, nextVer = btn.dataset.ver !== '1';
+            btn.disabled = true;
+            try {
+              const res = await api('/api/audits/payment', { method: 'POST', body: JSON.stringify({ key, verified: nextVer }) });
+              if (!state.followupsData) state.followupsData = { followups: {}, repoVerified: {}, paymentAudits: {} };
+              if (!state.followupsData.paymentAudits) state.followupsData.paymentAudits = {};
+              if (res?.paymentAudits) state.followupsData.paymentAudits = res.paymentAudits;
+              else if (nextVer) state.followupsData.paymentAudits[key] = { verified: true, by: state.userRole, at: new Date().toISOString() };
+              else delete state.followupsData.paymentAudits[key];
+              renderDailyCashBody();
+            } catch (e) { alert(e?.message || 'Failed to verify payment call'); btn.disabled = false; }
+          });
+        });
+      }
+    };
+    renderDailyCashBody();
+  } else if (kind === 'daily_target') {
+    const selDay = getQuotaSelectedDay(ym);
+    const info = computeDailyTargetAndActual(branchId, selDay);
+    const items = info.items;
+    const unpaidItems = items.filter((x) => !x.isPaid).sort((a, b) => a.days - b.days);
+    const paidItems = items.filter((x) => x.isPaid).sort((a, b) => String(b.lastDate).localeCompare(String(a.lastDate)));
+    const unpaidDueTot = unpaidItems.reduce((s, x) => s + x.dueAmt, 0);
+    const paidTot = paidItems.reduce((s, x) => s + x.paidAmt, 0);
+    if (titleEl) titleEl.textContent = `${brName} — Daily Due & Paid Status (${selDay})`;
+    if (subEl) subEl.textContent = `Daily Due: ${fmtCurrency(info.dailyTargetAmt)} • Unpaid: ${unpaidItems.length} (${fmtCurrency(unpaidDueTot)}) • Paid: ${paidItems.length} (${fmtCurrency(paidTot)})`;
+    if (formulaEl) {
+      formulaEl.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span><strong>Daily Target (${selDay}):</strong> Accounts scheduled due on day <strong>${Number(selDay.slice(8, 10))}</strong>. Paid status syncs from Web AB.</span>
+          <span style="display:inline-flex;gap:4px;">
+            <button type="button" class="secondary q-modal-day-prev" style="padding:2px 8px;font-size:11px;min-height:0;">‹ Prev Day</button>
+            <button type="button" class="secondary q-modal-day-next" style="padding:2px 8px;font-size:11px;min-height:0;">Next Day ›</button>
+          </span>
+        </div>`;
+      formulaEl.querySelector('.q-modal-day-prev')?.addEventListener('click', () => { shiftQuotaDay(-1, ym); renderQuotas(); openQuotaDrillModal(branchId, 'daily_target', ym, row); });
+      formulaEl.querySelector('.q-modal-day-next')?.addEventListener('click', () => { shiftQuotaDay(1, ym); renderQuotas(); openQuotaDrillModal(branchId, 'daily_target', ym, row); });
+    }
+    let targetFilter = state._targetDrillFilter || 'UNPAID';
+    const renderDailyTargetBody = () => {
+      const list = targetFilter === 'PAID' ? paidItems : targetFilter === 'ALL' ? [...unpaidItems, ...paidItems] : unpaidItems;
+      bodyEl.innerHTML = `
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${unpaidItems.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid (${paidItems.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${items.length})</button>
+        </div>
+        ${list.length ? `
+          <div style="display:grid;gap:6px;">
+            ${list.slice(0, 200).map((it) => {
+              const ck = `${branchId}::${it.acct || it.customer}`;
+              const callLog = (state.followupsData?.callLogs || {})[ck];
+              const cleanPh = String(it.contactNo || '').replace(/[^0-9+]/g, '');
+              const callBtn = cleanPh
+                ? `<button type="button" class="secondary q-tgt-call-btn" data-phone="${cleanPh}" data-raw="${it.contactNo}" data-ck="${ck}" style="padding:3px 7px;font-size:10px;min-height:0;${callLog ? 'border-color:rgba(77,158,122,0.55);color:#8ecfb0;' : ''}">📞 ${it.contactNo}${callLog ? ` ✓${callLog.count > 1 ? callLog.count : ''}` : ''}</button>`
+                : '';
+              return `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;background:#151b23;border:1px solid ${it.isPaid ? 'rgba(77,158,122,0.45)' : '#28313e'};">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-size:12px;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${it.customer}</div>
+                  <div class="small muted">${it.acct} • Due: <strong style="color:#dfd09b;">${fmtCurrency(it.dueAmt)}</strong>${!it.isPaid && it.paidAmt > 0 ? ` • <span style="color:#8ecfb0;">Partial Paid: ${fmtWhole(it.paidAmt)}</span>` : ''}${it.days !== 0 ? ` • ${fmtDelay(it.days)}` : ''}</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
+                  ${callBtn}
+                  ${it.isPaid
+                    ? `<span style="font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(77,158,122,0.18);color:#8ecfb0;">${it.isRepo ? '✓ Repo’d' : `✓ Paid ${fmtWhole(it.paidAmt)}`}</span>`
+                    : `<span style="font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(176,91,91,0.18);color:#e29a9a;">Unpaid</span>`
+                  }
+                </div>
+              </div>
+            `; }).join('')}
+          </div>
+        ` : `<div class="muted small" style="padding:12px;">No due accounts scheduled on ${selDay}.</div>`}
+      `;
+      bodyEl.querySelectorAll('.q-tgt-filter-btn').forEach((b) => { b.addEventListener('click', () => { targetFilter = b.dataset.tf; state._targetDrillFilter = targetFilter; renderDailyTargetBody(); }); });
+      const isMob = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+      bodyEl.querySelectorAll('.q-tgt-call-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const ph = btn.dataset.phone || '', ck = btn.dataset.ck || '';
+          if (isMob) window.location.href = `tel:${ph}`;
+          else if (navigator.clipboard?.writeText) navigator.clipboard.writeText(btn.dataset.raw || ph).catch(() => {});
+          try {
+            const res = await api('/api/audits/call-log', { method: 'POST', body: JSON.stringify({ key: ck, phone: btn.dataset.raw || ph }) });
+            if (!state.followupsData) state.followupsData = { followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {}, targetFulfilled: {}, auditFindings: [], callLogs: {} };
+            if (res?.callLogs) state.followupsData.callLogs = res.callLogs;
+            else { if (!state.followupsData.callLogs) state.followupsData.callLogs = {}; const prev = state.followupsData.callLogs[ck] || { count: 0 }; state.followupsData.callLogs[ck] = { phone: btn.dataset.raw || ph, date: todayStr, count: (Number(prev.count) || 0) + 1 }; }
+          } catch {}
+          renderDailyTargetBody();
+        });
+      });
+    };
+    renderDailyTargetBody();
   } else if (kind !== 'target') {
     const contactByAcct = new Map();
     const contactByName = new Map();
