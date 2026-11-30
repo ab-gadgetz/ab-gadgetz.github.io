@@ -10488,10 +10488,13 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
     </div>
 
     ${includeMtd ? (() => {
-      const [mY, mM] = String(ctx.ym || todayStr.slice(0, 7)).split('-').map(Number);
-      const lastDayOfMo = new Date(Date.UTC(mY || Number(todayStr.slice(0, 4)), mM || Number(todayStr.slice(5, 7)), 0)).getUTCDate();
-      const isCurMo = ctx.ym === todayStr.slice(0, 7);
-      const daysLeft = isCurMo ? Math.max(1, lastDayOfMo - Number(todayStr.slice(8, 10)) + 1) : lastDayOfMo;
+      const liveTodayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
+      const curYm = liveTodayStr.slice(0, 7);
+      const [mY, mM] = String(ctx.ym || curYm).split('-').map(Number);
+      const lastDayOfMo = new Date(Date.UTC(mY || Number(liveTodayStr.slice(0, 4)), mM || Number(liveTodayStr.slice(5, 7)), 0)).getUTCDate();
+      const isCurMo = ctx.ym === curYm;
+      const isPastMo = Boolean(ctx.ym && ctx.ym < curYm);
+      const daysLeft = isCurMo ? Math.max(1, lastDayOfMo - Number(liveTodayStr.slice(8, 10)) + 1) : isPastMo ? 1 : lastDayOfMo;
       const needMin = ctx.minRel > 0 ? Math.max(0, ctx.minRel - ctx.actRel) : 0;
       const needMax = ctx.maxRel > 0 ? Math.max(0, ctx.maxRel - ctx.actRel) : 0;
       const dailyOrdText = needMin > 0
@@ -10499,7 +10502,17 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
         : needMax > 0
           ? `${Math.ceil(needMax / daysLeft)}/day (to Max)`
           : (ctx.maxRel > 0 ? '✓ Max Met' : '—');
-      const selDay = getQuotaSelectedDay(ctx.ym || todayStr.slice(0, 7));
+      const dailyReqColl = hitQuota ? 0 : (collRem / daysLeft);
+      const urgencyBadge = isPastMo
+        ? '<span style="background:rgba(176,91,91,0.22);color:#fca5a5;border:1px solid rgba(176,91,91,0.45);font-size:9px;font-weight:700;padding:1px 6px;border-radius:999px;">MONTH ENDED</span>'
+        : daysLeft === 1
+          ? '<span style="background:rgba(176,91,91,0.22);color:#fca5a5;border:1px solid rgba(176,91,91,0.45);font-size:9px;font-weight:700;padding:1px 6px;border-radius:999px;">1D LEFT • DEADLINE TODAY</span>'
+          : daysLeft <= 5
+            ? `<span style="background:rgba(245,158,11,0.18);color:#fde68a;border:1px solid rgba(245,158,11,0.4);font-size:9px;font-weight:700;padding:1px 6px;border-radius:999px;">${daysLeft}D LEFT • FINAL PUSH</span>`
+            : daysLeft <= 10
+              ? `<span style="background:rgba(184,148,70,0.18);color:#ecd899;border:1px solid rgba(184,148,70,0.38);font-size:9px;font-weight:700;padding:1px 6px;border-radius:999px;">${daysLeft}D LEFT • PUSH HARDER</span>`
+              : `<span style="font-size:9.5px;font-weight:700;color:#94a3b8;">(${daysLeft}D LEFT)</span>`;
+      const selDay = getQuotaSelectedDay(ctx.ym || curYm);
       const dailyInfo = ctx.branchId ? computeDailyTargetAndActual(ctx.branchId, selDay) : { items: [], dayPays: [], dailyTargetAmt: 0, dailyActualTotal: 0, dailyActualCash: 0 };
       const dUnpaid = dailyInfo.items.filter((x) => !x.isPaid).length;
       const dPaid = dailyInfo.items.filter((x) => x.isPaid).length;
@@ -10508,29 +10521,40 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
         return dy && dm && dd ? new Date(Date.UTC(dy, dm - 1, dd)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : selDay;
       })();
       return `
-        <div style="background:#151b23;border:1px solid #262f3b;border-radius:10px;padding:8px 12px;margin-bottom:10px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;padding-bottom:5px;border-bottom:1px dashed #262f3b;">
-            <span style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Daily Target &amp; Actual (${daysLeft}d left)</span>
+        <div style="background:#151b23;border:1px solid ${daysLeft <= 3 && !isPastMo && (!hitQuota || !hitMax) ? 'rgba(245,158,11,0.35)' : '#262f3b'};border-radius:10px;padding:9px 12px;margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:7px;padding-bottom:6px;border-bottom:1px dashed #262f3b;flex-wrap:wrap;">
+            <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Daily Required Target</span>
+              ${urgencyBadge}
+            </span>
             <div style="display:inline-flex;align-items:center;gap:4px;">
               <button type="button" class="secondary q-day-prev" style="padding:1px 6px;font-size:11px;min-height:0;line-height:1.2;" title="Previous Day">‹</button>
               <span style="font-size:10.5px;font-weight:700;color:#dfd09b;min-width:48px;text-align:center;">${dayLabel}</span>
               <button type="button" class="secondary q-day-next" style="padding:1px 6px;font-size:11px;min-height:0;line-height:1.2;" title="Next Day">›</button>
             </div>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;align-items:center;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;padding-bottom:7px;margin-bottom:7px;border-bottom:1px dashed #262f3b;">
             <div>
-              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Orders/Day</div>
-              <div style="font-size:12.5px;font-weight:700;color:${needMin === 0 && needMax === 0 && ctx.maxRel > 0 ? '#8ecfb0' : '#dfd09b'};margin-top:2px;">${dailyOrdText}</div>
+              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Daily Target • Installment Release</div>
+              <div style="font-size:13px;font-weight:700;color:${needMin === 0 && needMax === 0 && ctx.maxRel > 0 ? '#8ecfb0' : '#dfd09b'};margin-top:2px;">${dailyOrdText}</div>
+              <div style="font-size:9.5px;color:#94a3b8;margin-top:1px;">${needMax > 0 ? `${needMax} order${needMax === 1 ? '' : 's'} left to Max in ${daysLeft}d` : needMin > 0 ? `${needMin} order${needMin === 1 ? '' : 's'} left to Min in ${daysLeft}d` : 'Monthly release target met'}</div>
             </div>
+            <div style="text-align:right;">
+              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Daily Target • Collection Amount</div>
+              <div style="font-size:13px;font-weight:700;color:${hitQuota ? '#8ecfb0' : daysLeft <= 3 ? '#fca5a5' : '#dfd09b'};margin-top:2px;">${hitQuota ? '✓ Quota Met' : `${fmtCurrency(dailyReqColl)}/day`}</div>
+              <div style="font-size:9.5px;color:#94a3b8;margin-top:1px;">${hitQuota ? '100% monthly collection hit' : `Need ${fmtWhole(collRem)} in ${daysLeft}d`}</div>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;">
             <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="daily_target" data-branch="${ctx.branchId}" style="cursor:pointer;" title="Click to view accounts due on ${selDay}"` : ''}>
-              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Target Due</div>
+              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Due on ${dayLabel}</div>
               <div style="font-size:12.5px;font-weight:700;color:#e2e8f0;margin-top:2px;">${fmtCurrency(dailyInfo.dailyTargetAmt)}</div>
               <div style="font-size:9px;color:#94a3b8;">${dUnpaid} unp • ${dPaid} paid</div>
             </div>
             <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="daily_cash" data-branch="${ctx.branchId}" style="text-align:right;cursor:pointer;" title="Click to view actual collections on ${selDay}"` : 'style="text-align:right;"'}>
-              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Actual Coll.</div>
+              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Actual Coll. (${dayLabel})</div>
               <div style="font-size:12.5px;font-weight:700;color:#8ecfb0;margin-top:2px;">${fmtCurrency(dailyInfo.dailyActualTotal)}</div>
-              <div style="font-size:9px;color:#94a3b8;">${dailyInfo.dayPays.length} pmt • Pace ${fmtWhole(collRem / daysLeft)}/d</div>
+              <div style="font-size:9px;color:#94a3b8;">${dailyInfo.dayPays.length} payment${dailyInfo.dayPays.length === 1 ? '' : 's'}</div>
             </div>
           </div>
         </div>
@@ -10626,56 +10650,6 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
         <div style="font-size:11.5px;font-weight:700;color:#e29a9a;white-space:nowrap;">No Incentives (₱0)</div>
       </div>
     </div>
-
-    ${includeMtd ? (() => {
-      const [mY, mM] = String(ctx.ym || todayStr.slice(0, 7)).split('-').map(Number);
-      const lastDayOfMo = new Date(Date.UTC(mY || Number(todayStr.slice(0, 4)), mM || Number(todayStr.slice(5, 7)), 0)).getUTCDate();
-      const isCurMo = ctx.ym === todayStr.slice(0, 7);
-      const daysLeft = isCurMo ? Math.max(1, lastDayOfMo - Number(todayStr.slice(8, 10)) + 1) : lastDayOfMo;
-      const needMin = ctx.minRel > 0 ? Math.max(0, ctx.minRel - ctx.actRel) : 0;
-      const needMax = ctx.maxRel > 0 ? Math.max(0, ctx.maxRel - ctx.actRel) : 0;
-      const dailyOrdText = needMin > 0
-        ? `${Math.ceil(needMin / daysLeft)}/day (Min)${needMax > 0 ? ` • ${Math.ceil(needMax / daysLeft)}/day (Max)` : ''}`
-        : needMax > 0
-          ? `${Math.ceil(needMax / daysLeft)}/day (to Max)`
-          : (ctx.maxRel > 0 ? '✓ Max Met' : '—');
-      const selDay = getQuotaSelectedDay(ctx.ym || todayStr.slice(0, 7));
-      const dailyInfo = ctx.branchId ? computeDailyTargetAndActual(ctx.branchId, selDay) : { items: [], dayPays: [], dailyTargetAmt: 0, dailyActualTotal: 0, dailyActualCash: 0 };
-      const dUnpaid = dailyInfo.items.filter((x) => !x.isPaid).length;
-      const dPaid = dailyInfo.items.filter((x) => x.isPaid).length;
-      const dayLabel = (() => {
-        const [dy, dm, dd] = selDay.split('-').map(Number);
-        return dy && dm && dd ? new Date(Date.UTC(dy, dm - 1, dd)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : selDay;
-      })();
-      return `
-        <div style="background:#151b23;border:1px solid #262f3b;border-radius:10px;padding:8px 12px;margin-bottom:10px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;padding-bottom:5px;border-bottom:1px dashed #262f3b;">
-            <span style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Daily Target &amp; Actual (${daysLeft}d left)</span>
-            <div style="display:inline-flex;align-items:center;gap:4px;">
-              <button type="button" class="secondary q-day-prev" style="padding:1px 6px;font-size:11px;min-height:0;line-height:1.2;" title="Previous Day">‹</button>
-              <span style="font-size:10.5px;font-weight:700;color:#dfd09b;min-width:48px;text-align:center;">${dayLabel}</span>
-              <button type="button" class="secondary q-day-next" style="padding:1px 6px;font-size:11px;min-height:0;line-height:1.2;" title="Next Day">›</button>
-            </div>
-          </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;align-items:center;">
-            <div>
-              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Orders/Day</div>
-              <div style="font-size:12.5px;font-weight:700;color:${needMin === 0 && needMax === 0 && ctx.maxRel > 0 ? '#8ecfb0' : '#dfd09b'};margin-top:2px;">${dailyOrdText}</div>
-            </div>
-            <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="daily_target" data-branch="${ctx.branchId}" style="cursor:pointer;" title="Click to view accounts due on ${selDay}"` : ''}>
-              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Target Due</div>
-              <div style="font-size:12.5px;font-weight:700;color:#e2e8f0;margin-top:2px;">${fmtCurrency(dailyInfo.dailyTargetAmt)}</div>
-              <div style="font-size:9px;color:#94a3b8;">${dUnpaid} unp • ${dPaid} paid</div>
-            </div>
-            <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="daily_cash" data-branch="${ctx.branchId}" style="text-align:right;cursor:pointer;" title="Click to view actual collections on ${selDay}"` : 'style="text-align:right;"'}>
-              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Actual Coll.</div>
-              <div style="font-size:12.5px;font-weight:700;color:#8ecfb0;margin-top:2px;">${fmtCurrency(dailyInfo.dailyActualTotal)}</div>
-              <div style="font-size:9px;color:#94a3b8;">${dailyInfo.dayPays.length} pmt • Pace ${fmtWhole(collRem / daysLeft)}/d</div>
-            </div>
-          </div>
-        </div>
-      `;
-    })() : ''}
 
     ${includeMtd ? `
       <div style="background:#151b23;border:1px solid #262f3b;border-radius:8px;padding:8px 10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:11px;color:#cbd5e1;margin-top:9px;">
