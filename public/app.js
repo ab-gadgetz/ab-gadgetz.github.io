@@ -10575,19 +10575,28 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
     ` : ''}
 
     <div class="q-inc-wrap" style="margin-bottom:4px;">
-      <button type="button" class="secondary q-inc-toggle" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;background:#151b23;border:1px solid #262f3b;font-size:10.5px;font-weight:700;letter-spacing:0.6px;color:#94a3b8;text-transform:uppercase;min-height:0;text-align:left;cursor:pointer;">
-        <span><span class="q-inc-caret">▸</span> CI Incentive Structure</span>
-        <span style="font-size:9.5px;font-weight:600;color:#8ecfb0;">Max ${fmtWhole(maxTotal)} • Min ${fmtWhole(minTotal)}</span>
+      <button type="button" class="secondary q-inc-toggle" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;background:#151b23;border:1px solid ${includeMtd && noIncentiveNow ? 'rgba(176,91,91,0.45)' : includeMtd && achievedMax ? 'rgba(77,158,122,0.45)' : includeMtd && achievedMin ? 'rgba(184,148,70,0.45)' : '#262f3b'};font-size:10.5px;font-weight:700;letter-spacing:0.6px;color:#94a3b8;text-transform:uppercase;min-height:0;text-align:left;cursor:pointer;">
+        <span><span class="q-inc-caret">▸</span> CI Incentive Status <span style="font-weight:600;color:#64748b;">(Both Targets Required)</span></span>
+        ${includeMtd
+          ? (achievedMax
+            ? `<span style="font-size:9.5px;font-weight:700;color:#8ecfb0;">✓ ${fmtWhole(maxTotal)} (0.50%${ctx.ciCount > 1 ? ` • ${fmtWhole(maxEach)}/CI` : ''})</span>`
+            : achievedMin
+              ? `<span style="font-size:9.5px;font-weight:700;color:#ecd899;">✓ ${fmtWhole(minTotal)} (0.35%${ctx.ciCount > 1 ? ` • ${fmtWhole(minEach)}/CI` : ''})</span>`
+              : `<span style="font-size:9.5px;font-weight:700;color:#fca5a5;">No Incentive (₱0) • Need ${!hitMin && !hitQuota ? 'Both Targets' : !hitQuota ? 'Collection Quota' : 'Min Release'}</span>`)
+          : `<span style="font-size:9.5px;font-weight:600;color:#8ecfb0;">Max ${fmtWhole(maxTotal)} • Min ${fmtWhole(minTotal)}</span>`}
       </button>
       <div class="q-inc-body hidden" style="margin-top:7px;">
         <div style="display:grid;gap:7px;">
+      <div style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.28);border-radius:8px;padding:7px 10px;font-size:10.5px;font-weight:600;color:#fde68a;line-height:1.4;">
+        ⚠️ BOTH TARGETS REQUIRED: You must hit Installment Releases (Min/Max) AND 100% Collection Quota. Missing either one = ₱0 Incentive.
+      </div>
       <div style="background:#151b23;border:${achievedMax ? '1px solid rgba(77,158,122,0.55)' : '1px solid #262f3b'};border-left:3px solid #4d9e7a;border-radius:8px;padding:9px 11px;display:flex;justify-content:space-between;align-items:center;gap:10px;${!achievedMax && includeMtd && !noIncentiveNow ? 'opacity:0.72;' : ''}">
         <div>
           <div style="font-size:12px;font-weight:700;color:#d1fae5;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span>Maximum Target Hit (0.50%)</span>
-            ${achievedMax ? '<span style="background:rgba(77,158,122,0.22);color:#9ee0c2;border:1px solid rgba(77,158,122,0.45);font-size:9px;padding:1px 6px;border-radius:999px;">✓ ACHIEVED</span>' : (includeMtd && hitMax && !hitQuota ? '<span style="background:rgba(77,158,122,0.18);color:#9ee0c2;font-size:9px;padding:1px 6px;border-radius:999px;">✓ MAX RELEASE MET</span>' : '')}
+            ${achievedMax ? '<span style="background:rgba(77,158,122,0.22);color:#9ee0c2;border:1px solid rgba(77,158,122,0.45);font-size:9px;padding:1px 6px;border-radius:999px;">✓ ACHIEVED</span>' : (includeMtd && hitMax && !hitQuota ? '<span style="background:rgba(77,158,122,0.18);color:#9ee0c2;border:1px solid rgba(77,158,122,0.45);font-size:9px;padding:1px 6px;border-radius:999px;">✓ RELEASE MET (NEED COLLECTION)</span>' : '')}
           </div>
-          <div style="font-size:10.5px;color:#94a3b8;">Collection Quota + ${ctx.maxRel > 0 ? `${fmtNum(ctx.maxRel)}+` : 'Max'} Releases${includeMtd && ctx.maxRel > 0 && !hitMax ? ` (${ctx.maxRel - ctx.actRel} more to 0.50%)` : ''}</div>
+          <div style="font-size:10.5px;color:#94a3b8;">100% Collection Quota + ${ctx.maxRel > 0 ? `${fmtNum(ctx.maxRel)}+` : 'Max'} Releases${includeMtd && ctx.maxRel > 0 && !hitMax ? ` (${ctx.maxRel - ctx.actRel} more to 0.50%)` : ''}${includeMtd && hitMax && !hitQuota ? ` • Need ${fmtCurrency(collRem)} collection` : ''}</div>
         </div>
         <div style="text-align:right;">
           <div style="font-size:15px;font-weight:700;color:#8ecfb0;">${fmtWhole(maxTotal)}</div>
@@ -10595,13 +10604,13 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
         </div>
       </div>
 
-      <div style="background:#151b23;border:${achievedMin || (includeMtd && hitMin && !hitMax) ? '1px solid rgba(196,162,82,0.55)' : '1px solid #262f3b'};border-left:3px solid #b89446;border-radius:8px;padding:9px 11px;display:flex;justify-content:space-between;align-items:center;gap:10px;${achievedMax && includeMtd ? 'opacity:0.65;' : ''}">
+      <div style="background:#151b23;border:${achievedMin ? '1px solid rgba(196,162,82,0.55)' : (includeMtd && hitMin && !hitMax) ? '1px solid rgba(196,162,82,0.35)' : '1px solid #262f3b'};border-left:3px solid #b89446;border-radius:8px;padding:9px 11px;display:flex;justify-content:space-between;align-items:center;gap:10px;${achievedMax && includeMtd ? 'opacity:0.65;' : ''}">
         <div>
           <div style="font-size:12px;font-weight:700;color:#efe3ba;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span>Minimum Target Hit (0.35%)</span>
-            ${achievedMin ? '<span style="background:rgba(184,148,70,0.25);color:#ecd899;border:1px solid rgba(184,148,70,0.45);font-size:9px;padding:1px 6px;border-radius:999px;">✓ ACHIEVED</span>' : (includeMtd && hitMin && !hitMax ? '<span style="background:rgba(184,148,70,0.2);color:#ecd899;border:1px solid rgba(184,148,70,0.4);font-size:9px;padding:1px 6px;border-radius:999px;">CURRENT TIER (✓ MIN MET)</span>' : '')}
+            ${achievedMin ? '<span style="background:rgba(184,148,70,0.25);color:#ecd899;border:1px solid rgba(184,148,70,0.45);font-size:9px;padding:1px 6px;border-radius:999px;">✓ ACHIEVED</span>' : (includeMtd && hitMin && !hitMax && !hitQuota ? '<span style="background:rgba(184,148,70,0.2);color:#ecd899;border:1px solid rgba(184,148,70,0.4);font-size:9px;padding:1px 6px;border-radius:999px;">✓ RELEASE MET (NEED COLLECTION)</span>' : '')}
           </div>
-          <div style="font-size:10.5px;color:#94a3b8;">Collection Quota + ${ctx.minRel > 0 ? `${fmtNum(ctx.minRel)}` : 'Min'} Releases${includeMtd && hitMin && !hitMax && !hitQuota ? ' • Need Collection Quota' : ''}</div>
+          <div style="font-size:10.5px;color:#94a3b8;">100% Collection Quota + ${ctx.minRel > 0 ? `${fmtNum(ctx.minRel)}` : 'Min'} Releases${includeMtd && hitMin && !hitMax && !hitQuota ? ` • Need ${fmtCurrency(collRem)} collection` : ''}</div>
         </div>
         <div style="text-align:right;">
           <div style="font-size:15px;font-weight:700;color:#dfd09b;">${fmtWhole(minTotal)}</div>
@@ -10612,7 +10621,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
       <div style="background:#151b23;border:${includeMtd && noIncentiveNow ? '1px solid rgba(176,91,91,0.5)' : '1px solid #262f3b'};border-left:3px solid #b05b5b;border-radius:8px;padding:8px 11px;display:flex;justify-content:space-between;align-items:center;gap:8px;${includeMtd && !noIncentiveNow ? 'opacity:0.6;' : ''}">
         <div style="font-size:11px;font-weight:600;color:#e2b4b4;">
           Collection Quota Not Hit OR Release Target Not Hit
-          ${includeMtd && noIncentiveNow ? `<div style="font-size:10px;font-weight:500;color:#cbd5e1;margin-top:2px;">Status: ${ctx.minRel <= 0 ? 'Release target not set' : (hitMax ? '✓ Max Release Met (0.50% tier)' : hitMin ? '✓ Min Release Met (0.35% tier)' : `Need ${Math.max(0, ctx.minRel - ctx.actRel)} more release(s)`)} • ${hitQuota ? '✓ Collection Met' : `Need ${fmtCurrency(collRem)} more collection`}</div>` : ''}
+          ${includeMtd && noIncentiveNow ? `<div style="font-size:10px;font-weight:500;color:#cbd5e1;margin-top:2px;">Release: ${ctx.minRel <= 0 ? '✗ Target not set' : (hitMax ? '✓ Max Met (0.50% tier)' : hitMin ? '✓ Min Met (0.35% tier)' : `✗ Need ${Math.max(0, ctx.minRel - ctx.actRel)} more`)} • Collection: ${hitQuota ? '✓ Met (100%)' : `✗ Need ${fmtCurrency(collRem)} more`}</div>` : ''}
         </div>
         <div style="font-size:11.5px;font-weight:700;color:#e29a9a;white-space:nowrap;">No Incentives (₱0)</div>
       </div>
