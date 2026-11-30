@@ -10573,17 +10573,17 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
               <div style="font-size:13px;font-weight:700;color:${needMin === 0 && needMax === 0 && ctx.maxRel > 0 ? '#8ecfb0' : '#dfd09b'};margin-top:2px;">${dailyOrdText}</div>
               <div style="font-size:9.5px;color:#94a3b8;margin-top:1px;">${needMax > 0 ? `${needMax} order${needMax === 1 ? '' : 's'} left to Max in ${daysLeft}d` : needMin > 0 ? `${needMin} order${needMin === 1 ? '' : 's'} left to Min in ${daysLeft}d` : 'Monthly release target met'}</div>
             </div>
-            <div style="text-align:right;">
+            <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="daily_schedule" data-branch="${ctx.branchId}" style="text-align:right;cursor:pointer;" title="Click to view auto-adjusting daily targets for the whole month"` : 'style="text-align:right;"'}>
               <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Daily Target • Collection Amount</div>
               <div style="font-size:13px;font-weight:700;color:${hitQuota ? '#8ecfb0' : daysLeft <= 3 ? '#fca5a5' : '#dfd09b'};margin-top:2px;">${hitQuota ? '✓ Quota Met' : `${fmtCurrency(dailyReqColl)}/day`}</div>
-              <div style="font-size:9.5px;color:#94a3b8;margin-top:1px;">${hitQuota ? '100% monthly collection hit' : `Need ${fmtWhole(collRem)} in ${daysLeft}d`}</div>
+              <div style="font-size:9.5px;color:#94a3b8;margin-top:1px;">${hitQuota ? '100% monthly collection hit' : `Need ${fmtWhole(collRem)} in ${daysLeft}d • Click for schedule`}</div>
             </div>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;">
-            <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="daily_target" data-branch="${ctx.branchId}" style="cursor:pointer;" title="Click to view accounts due on ${selDay}"` : ''}>
-              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Due on ${dayLabel}</div>
+            <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="daily_target" data-branch="${ctx.branchId}" style="cursor:pointer;" title="Click to view accounts scheduled due on ${selDay} (one collection option)"` : ''}>
+              <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Scheduled Due (${dayLabel})</div>
               <div style="font-size:12.5px;font-weight:700;color:#e2e8f0;margin-top:2px;">${fmtCurrency(dailyInfo.dailyTargetAmt)}</div>
-              <div style="font-size:9px;color:#94a3b8;">${dUnpaid} unp • ${dPaid} paid</div>
+              <div style="font-size:9px;color:#94a3b8;">Due option only • ${dUnpaid} unp • ${dPaid} paid</div>
             </div>
             <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="daily_cash" data-branch="${ctx.branchId}" style="text-align:right;cursor:pointer;" title="Click to view actual collections on ${selDay}"` : 'style="text-align:right;"'}>
               <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Actual Coll. (${dayLabel})</div>
