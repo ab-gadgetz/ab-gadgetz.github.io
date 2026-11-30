@@ -8948,50 +8948,53 @@ async function pushBranchQuotasToGh(quotasObj, token) {
   const repo = 'ab-gadgetz/ab-gadgetz.github.io';
   const apiUrl = `https://api.github.com/repos/${repo}/contents/public/branch-quotas.json`;
   const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' };
-  let sha;
-  let merged = {
-    updatedAt: new Date().toISOString(),
-    months: { ...(quotasObj.months || {}) },
-    visibleMonths: { ...(quotasObj.visibleMonths || {}) },
-  };
-  const getRes = await fetch(apiUrl, { headers });
-  if (getRes.ok) {
-    const info = await getRes.json();
-    sha = info.sha;
-    try {
-      const decoded = decodeURIComponent(escape(atob(String(info.content || '').replace(/\n/g, ''))));
-      const existing = JSON.parse(decoded);
-      if (existing?.months) {
-        const m = { ...existing.months };
-        for (const [ym, brMap] of Object.entries(quotasObj.months || {})) {
-          m[ym] = { ...(m[ym] || {}), ...brMap };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let sha;
+    const merged = {
+      updatedAt: new Date().toISOString(),
+      months: { ...(quotasObj.months || {}) },
+      visibleMonths: { ...(quotasObj.visibleMonths || {}) },
+    };
+    const getRes = await fetch(`${apiUrl}?ref=main&_=${Date.now()}`, { headers, cache: 'no-store' });
+    if (getRes.ok) {
+      const info = await getRes.json();
+      sha = info.sha;
+      try {
+        const decoded = decodeURIComponent(escape(atob(String(info.content || '').replace(/\n/g, ''))));
+        const existing = JSON.parse(decoded);
+        if (existing?.months) {
+          const m = { ...existing.months };
+          for (const [ym, brMap] of Object.entries(quotasObj.months || {})) {
+            m[ym] = { ...(m[ym] || {}), ...brMap };
+          }
+          merged.months = m;
         }
-        merged.months = m;
-      }
-      if (existing?.visibleMonths && typeof existing.visibleMonths === 'object') {
-        merged.visibleMonths = { ...existing.visibleMonths, ...(quotasObj.visibleMonths || {}) };
-      }
-    } catch {}
-  }
-  const putRes = await fetch(apiUrl, {
-    method: 'PUT',
-    headers: { ...headers, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      message: 'Update monthly release targets and collection quotas',
-      content: btoa(unescape(encodeURIComponent(JSON.stringify(merged, null, 2)))),
-      ...(sha ? { sha } : {}),
-    }),
-  });
-  if (!putRes.ok) {
+        if (existing?.visibleMonths && typeof existing.visibleMonths === 'object') {
+          merged.visibleMonths = { ...existing.visibleMonths, ...(quotasObj.visibleMonths || {}) };
+        }
+      } catch {}
+    }
+    const putRes = await fetch(apiUrl, {
+      method: 'PUT',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: 'Update monthly release targets and collection quotas',
+        content: btoa(unescape(encodeURIComponent(JSON.stringify(merged, null, 2)))),
+        ...(sha ? { sha } : {}),
+      }),
+    });
+    if (putRes.ok) {
+      fetch(`https://api.github.com/repos/${repo}/actions/workflows/deploy-catalog.yml/dispatches`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ref: 'main' }),
+      }).catch(() => {});
+      return true;
+    }
     const errData = await putRes.json().catch(() => ({}));
+    if (putRes.status === 409 && attempt < 2) continue;
     throw new Error(errData.message || `GitHub quota sync failed (${putRes.status})`);
   }
-  fetch(`https://api.github.com/repos/${repo}/actions/workflows/deploy-catalog.yml/dispatches`, {
-    method: 'POST',
-    headers: { ...headers, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ref: 'main' }),
-  }).catch(() => {});
-  return true;
 }
 
 function getLocalBranchFollowups() {
