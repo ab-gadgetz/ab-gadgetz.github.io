@@ -9162,6 +9162,31 @@ function computeDailyTargetAndActual(branchId, dayIso) {
   return { dayIso, dayPays, dailyActualCash, dailyActualReb, dailyActualTotal, items, dailyTargetAmt };
 }
 
+function computeAutoSuggestReleases(branchId, ym, ciCount, data) {
+  const ci = Math.max(1, parseInt(ciCount, 10) || 1);
+  const byMo = {};
+  for (const inst of data?.installments || []) {
+    if (inst.branch_id !== branchId) continue;
+    const m = String(inst.sale_date || '').slice(0, 7);
+    if (!m || m >= ym) continue;
+    byMo[m] = (byMo[m] || 0) + 1;
+  }
+  const recent = Object.entries(byMo).sort((x, y) => y[0].localeCompare(x[0])).slice(0, 6);
+  const avg = recent.length ? recent.reduce((s, x) => s + x[1], 0) / recent.length : ci * 25;
+  let phoneStock = 0;
+  for (const it of state.inventory?.items || []) {
+    if (it.product_type === 'Accessories') continue;
+    phoneStock += Number(it.byBranch?.[branchId]?.qtyAvailable) || 0;
+  }
+  let sugMin = Math.max(10, Math.min(ci * 30, Math.round(avg)));
+  let sugMax = Math.max(sugMin + 4, Math.min(ci * 34, Math.round(avg * 1.12)));
+  if (phoneStock > 0) {
+    sugMin = Math.min(sugMin, phoneStock);
+    sugMax = Math.max(sugMin, Math.min(sugMax, phoneStock));
+  }
+  return { sugMin, sugMax, avg: Math.round(avg), monthsUsed: recent.length, phoneStock };
+}
+
 function renderQuotas() {
   const data = state.quotasData;
   const kpiEl = document.getElementById('quotaKpiGrid');
@@ -9246,13 +9271,26 @@ function renderQuotas() {
   let totBomQuota = 0, totActColl = 0, totLiveQuota = 0, totCommission = 0;
 
   const isCurMonth = ym === todayStr.slice(0, 7);
+  const allMonthKeysDesc = Object.keys(data.quotas?.months || {}).filter((m) => m < ym).sort((a, b) => b.localeCompare(a));
   const branchRows = visibleBranches.map((b) => {
     const t = monthTargets[b.id] || {};
     const a = actuals[b.id];
     const ws = webSummaries[b.id] || {};
-    const minRel = Number(t.minRelease) || 0;
-    const maxRel = Number(t.maxRelease) || 0;
-    const ciCount = Math.max(1, parseInt(t.ciCount, 10) || 1);
+    const savedCiCount = Number(t.ciCount) > 0 ? parseInt(t.ciCount, 10) : 0;
+    let prevCiCount = 0;
+    if (!savedCiCount) {
+      for (const pm of allMonthKeysDesc) {
+        const c = parseInt(data.quotas?.months?.[pm]?.[b.id]?.ciCount, 10) || 0;
+        if (c > 0) { prevCiCount = c; break; }
+      }
+    }
+    const ciCount = Math.max(1, savedCiCount || prevCiCount || 1);
+    const savedMinRel = Number(t.minRelease) || 0;
+    const savedMaxRel = Number(t.maxRelease) || 0;
+    const autoRel = (savedMinRel <= 0 || savedMaxRel <= 0) ? computeAutoSuggestReleases(b.id, ym, ciCount, data) : null;
+    const minRel = savedMinRel > 0 ? savedMinRel : (autoRel?.sugMin || 0);
+    const maxRel = savedMaxRel > 0 ? savedMaxRel : (autoRel?.sugMax || 0);
+    const isEstRel = (savedMinRel <= 0 && minRel > 0) || (savedMaxRel <= 0 && maxRel > 0);
     const savedBomQuota = Number(t.bomQuota) || 0;
     const bom46 = Number(t.bomBal4to6) || 0;
     const bom712 = Number(t.bomBal7to12) || 0;
@@ -9289,7 +9327,7 @@ function renderQuotas() {
     totActColl += a.collAmount;
     totLiveQuota += Number(ws.liveQuota) || 0;
     totCommission += branchCommission;
-    return { b, t, a, ws, minRel, maxRel, ciCount, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, realSchedQuota, webAbBomQ, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission };
+    return { b, t, a, ws, minRel, maxRel, isEstRel, ciCount, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, realSchedQuota, webAbBomQ, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission };
   });
 
   const relPctMin = totMinRel > 0 ? Math.min(999, (totActRel / totMinRel) * 100) : 0;
@@ -9385,7 +9423,7 @@ function renderQuotas() {
     </div>
   `;
 
-  cardsEl.innerHTML = branchRows.map(({ b, a, ws, minRel, maxRel, ciCount, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission }) => {
+  cardsEl.innerHTML = branchRows.map(({ b, a, ws, minRel, maxRel, isEstRel, ciCount, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission }) => {
     const repoVerifiedMap = state.followupsData?.repoVerified || {};
     const verifiedRepoCount = (data.repos || []).filter((r) => {
       if (r.branch_id !== b.id || String(r.repo_date || '').slice(0, 7) !== ym) return false;
@@ -9399,6 +9437,7 @@ function renderQuotas() {
       ym,
       minRel,
       maxRel,
+      isEstRel,
       ciCount,
       bomQuota: effectiveBomQuota,
       rawBomQuota,
@@ -9570,6 +9609,7 @@ function renderQuotas() {
       ym,
       minRel,
       maxRel,
+      isEstRel,
       ciCount,
       bomQuota,
       actRel: row.a.relCount,
@@ -9703,33 +9743,14 @@ function renderQuotas() {
 
       card.querySelector('.q-suggest-rel-btn')?.addEventListener('click', () => {
         const ci = Math.max(1, parseInt(card.querySelector('.q-ci-count')?.value || '1', 10) || 1);
-        const byMo = {};
-        for (const inst of data.installments || []) {
-          if (inst.branch_id !== bid) continue;
-          const m = String(inst.sale_date || '').slice(0, 7);
-          if (!m || m >= ym) continue;
-          byMo[m] = (byMo[m] || 0) + 1;
-        }
-        const recent = Object.entries(byMo).sort((x, y) => y[0].localeCompare(x[0])).slice(0, 6);
-        const avg = recent.length ? recent.reduce((s, x) => s + x[1], 0) / recent.length : ci * 25;
-        let phoneStock = 0;
-        for (const it of state.inventory?.items || []) {
-          if (it.product_type === 'Accessories') continue;
-          phoneStock += Number(it.byBranch?.[bid]?.qtyAvailable) || 0;
-        }
-        let sugMin = Math.max(10, Math.min(ci * 30, Math.round(avg)));
-        let sugMax = Math.max(sugMin + 4, Math.min(ci * 34, Math.round(avg * 1.12)));
-        if (phoneStock > 0) {
-          sugMin = Math.min(sugMin, phoneStock);
-          sugMax = Math.max(sugMin, Math.min(sugMax, phoneStock));
-        }
+        const { sugMin, sugMax, avg, monthsUsed, phoneStock } = computeAutoSuggestReleases(bid, ym, ci, data);
         const minEl = card.querySelector('.q-min-rel');
         const maxEl = card.querySelector('.q-max-rel');
         if (minEl) minEl.value = String(sugMin);
         if (maxEl) maxEl.value = String(sugMax);
         const msgEl = card.querySelector('.q-save-msg');
         if (msgEl) {
-          msgEl.textContent = `Suggested Min ${sugMin} / Max ${sugMax} (${recent.length}-mo avg: ${Math.round(avg)}, ${ci} CI${ci > 1 ? 's' : ''}, ${phoneStock} phones in stock). Click SAVE to apply.`;
+          msgEl.textContent = `Suggested Min ${sugMin} / Max ${sugMax} (${monthsUsed}-mo avg: ${avg}, ${ci} CI${ci > 1 ? 's' : ''}, ${phoneStock} phones in stock). Click SAVE to lock.`;
         }
       });
 
@@ -10474,7 +10495,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
       <div style="display:grid;grid-template-columns:1.25fr 1fr 1fr 0.9fr;gap:8px;align-items:center;padding:8px 0;border-bottom:1px dashed #262f3b;">
         <div>
           <div style="font-size:12px;font-weight:700;color:#e2e8f0;">Min Release</div>
-          <div style="font-size:10px;color:#94a3b8;">Unlocks 0.35% tier</div>
+          <div style="font-size:10px;color:#94a3b8;">Unlocks 0.35% tier${ctx.isEstRel ? ' • Provisional' : ''}</div>
         </div>
         <div style="font-size:13px;font-weight:700;color:#e2e8f0;">${ctx.minRel > 0 ? `${fmtNum(ctx.minRel)} orders` : '—'}</div>
         <div style="font-size:13px;font-weight:700;color:${hitMin ? '#8ecfb0' : '#e2e8f0'};">${includeMtd ? `${fmtNum(ctx.actRel)} orders` : '—'}</div>
@@ -10486,7 +10507,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
       <div style="display:grid;grid-template-columns:1.25fr 1fr 1fr 0.9fr;gap:8px;align-items:center;padding:8px 0 2px;">
         <div>
           <div style="font-size:12px;font-weight:700;color:#e2e8f0;">Max Release</div>
-          <div style="font-size:10px;color:#94a3b8;">Unlocks 0.50% tier</div>
+          <div style="font-size:10px;color:#94a3b8;">Unlocks 0.50% tier${ctx.isEstRel ? ' • Provisional' : ''}</div>
         </div>
         <div style="font-size:13px;font-weight:700;color:#e2e8f0;">${ctx.maxRel > 0 ? `${fmtNum(ctx.maxRel)} orders` : '—'}</div>
         <div style="font-size:13px;font-weight:700;color:${hitMax ? '#8ecfb0' : '#e2e8f0'};">${includeMtd ? `${fmtNum(ctx.actRel)} orders` : '—'}</div>
