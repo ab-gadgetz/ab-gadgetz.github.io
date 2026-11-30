@@ -11464,7 +11464,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         </div>
         ${list.length ? `
           <div style="display:grid;gap:6px;">
-            ${list.slice(0, 200).map((it) => {
+            ${list.map((it) => {
               const ck = `${branchId}::${it.acct || it.customer}`;
               const callLog = (state.followupsData?.callLogs || {})[ck];
               const cleanPh = String(it.contactNo || '').replace(/[^0-9+]/g, '');
@@ -11551,7 +11551,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
           <table class="data-table drill-table">
             <thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Cash Paid</th><th>Reb / Pen</th><th>Contact</th>${showCallAudit ? '<th>Call Audit</th>' : ''}</tr></thead>
             <tbody>${
-              list.slice(0, 250).map((p) => {
+              list.map((p) => {
                 const pk = `${branchId}::${p.account_no || p.customer_name}::${p.payment_date || ''}::${Number(p.amount) || 0}`;
                 const ck = `${branchId}::${p.account_no || p.customer_name}`;
                 const callLog = callLogsMap[ck];
@@ -11701,7 +11701,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         </div>
         ${list.length ? `
           <div style="display:grid;gap:6px;">
-            ${list.slice(0, 200).map((it) => {
+            ${list.map((it) => {
               const ck = `${branchId}::${it.acct || it.customer}`;
               const callLog = (state.followupsData?.callLogs || {})[ck];
               const cleanPh = String(it.contactNo || '').replace(/[^0-9+]/g, '');
