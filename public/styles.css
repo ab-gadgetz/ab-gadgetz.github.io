@@ -115,6 +115,14 @@ button {
 }
 button:hover:not(:disabled) { background: var(--gold-bright); }
 button:disabled { opacity: .6; cursor: wait; }
+#quotaPrevMonthBtn:disabled,
+#quotaNextMonthBtn:disabled {
+  opacity: 0.22;
+  cursor: default;
+  pointer-events: none;
+  background: transparent;
+  border-color: transparent;
+}
 button.secondary { background: #343b45; color: var(--text); border: 1px solid var(--border-soft); }
 button.secondary:hover:not(:disabled) { background: #424b57; }
 button.danger { background: #a33a35; color: #fff; }

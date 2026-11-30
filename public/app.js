@@ -9236,20 +9236,36 @@ function renderQuotas() {
   const isAdmin = state.userRole === 'ADMIN';
   const mEl = document.getElementById('quotaMonthInput');
   const prevBtn = document.getElementById('quotaPrevMonthBtn');
+  const nextBtn = document.getElementById('quotaNextMonthBtn');
   const visWrap = document.getElementById('quotaMonthVisibleWrap');
   const visChk = document.getElementById('quotaMonthVisibleChk');
   let ym = mEl?.value || todayStr.slice(0, 7);
   if (!isAdmin) {
-    if (mEl) mEl.min = QUOTA_STAFF_MIN_MONTH;
+    const openMonths = Array.from(new Set([
+      QUOTA_STAFF_MIN_MONTH,
+      ...Object.keys(data.quotas?.visibleMonths || {}),
+      ...Object.keys(data.quotas?.months || {}),
+    ])).filter((m) => m >= QUOTA_STAFF_MIN_MONTH && isMonthVisibleToStaff(m, data.quotas)).sort();
+    if (mEl) {
+      mEl.min = openMonths[0] || QUOTA_STAFF_MIN_MONTH;
+      if (openMonths.length) mEl.max = openMonths[openMonths.length - 1];
+      else mEl.removeAttribute('max');
+    }
     if (ym < QUOTA_STAFF_MIN_MONTH) {
-      ym = QUOTA_STAFF_MIN_MONTH;
+      ym = openMonths[0] || QUOTA_STAFF_MIN_MONTH;
       if (mEl) mEl.value = ym;
     }
-    if (prevBtn) prevBtn.disabled = ym <= QUOTA_STAFF_MIN_MONTH;
+    if (!isMonthVisibleToStaff(ym, data.quotas) && openMonths.length) {
+      ym = openMonths[openMonths.length - 1];
+      if (mEl) mEl.value = ym;
+    }
+    if (prevBtn) prevBtn.disabled = !openMonths.some((m) => m < ym);
+    if (nextBtn) nextBtn.disabled = !openMonths.some((m) => m > ym);
     if (visWrap) visWrap.classList.add('hidden');
   } else {
-    if (mEl) mEl.removeAttribute('min');
+    if (mEl) { mEl.removeAttribute('min'); mEl.removeAttribute('max'); }
     if (prevBtn) prevBtn.disabled = false;
+    if (nextBtn) nextBtn.disabled = false;
     if (visWrap) visWrap.classList.remove('hidden');
     if (visChk) {
       visChk.checked = isMonthVisibleToStaff(ym, data.quotas);
@@ -12219,11 +12235,24 @@ document.getElementById('quotaTopPreviewBtn')?.addEventListener('click', () => {
 const shiftQuotaMonth = (delta) => {
   const mEl = document.getElementById('quotaMonthInput');
   const cur = mEl?.value || todayStr.slice(0, 7);
+  if (state.userRole !== 'ADMIN' && state.quotasData?.quotas) {
+    const q = state.quotasData.quotas;
+    const openMonths = Array.from(new Set([
+      QUOTA_STAFF_MIN_MONTH,
+      ...Object.keys(q.visibleMonths || {}),
+      ...Object.keys(q.months || {}),
+    ])).filter((mo) => mo >= QUOTA_STAFF_MIN_MONTH && isMonthVisibleToStaff(mo, q)).sort();
+    const target = delta < 0
+      ? openMonths.filter((mo) => mo < cur).pop()
+      : openMonths.find((mo) => mo > cur);
+    if (!target) return;
+    if (mEl) mEl.value = target;
+    renderQuotas();
+    return;
+  }
   const [y, m] = cur.split('-').map(Number);
   const d = new Date(Date.UTC(y, m - 1 + delta, 1));
-  let nextYm = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-  if (state.userRole !== 'ADMIN' && nextYm < QUOTA_STAFF_MIN_MONTH) nextYm = QUOTA_STAFF_MIN_MONTH;
-  if (mEl) mEl.value = nextYm;
+  if (mEl) mEl.value = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
   renderQuotas();
 };
 document.getElementById('quotaPrevMonthBtn')?.addEventListener('click', () => shiftQuotaMonth(-1));
