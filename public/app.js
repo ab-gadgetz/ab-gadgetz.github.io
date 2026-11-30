@@ -10587,7 +10587,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
       <div style="display:grid;grid-template-columns:1.25fr 1fr 1fr 0.9fr;gap:8px;align-items:center;padding:8px 0;border-bottom:1px dashed #262f3b;">
         <div>
           <div style="font-size:12px;font-weight:700;color:#e2e8f0;">Collection Quota</div>
-          ${ctx.repoDed ? `<div style="font-size:10px;color:#94a3b8;">1st-Day ${fmtWhole(ctx.rawBomQuota)} − ${fmtWhole(ctx.repoDed)} repo</div>` : `<div style="font-size:10px;color:#94a3b8;">Principal + Interest</div>`}
+          ${ctx.repoDed ? `<div style="font-size:10px;color:#94a3b8;">1st-Day ${fmtWhole(ctx.rawBomQuota)} − ${fmtWhole(ctx.repoDed)} repo</div>` : `<div style="font-size:10px;color:#94a3b8;">Total Payment + Rebates (penalties excl.)</div>`}
         </div>
         <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="target" data-branch="${ctx.branchId}" style="font-size:13px;font-weight:700;color:#e2e8f0;cursor:pointer;" title="Click to view monthly due accounts & paid/unpaid status"` : 'style="font-size:13px;font-weight:700;color:#e2e8f0;"'}>${ctx.bomQuota > 0 ? fmtCurrency(ctx.bomQuota) : 'Not set'}</div>
         <div>
@@ -10604,7 +10604,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
       <div style="display:grid;grid-template-columns:1.25fr 1fr 1fr 0.9fr;gap:8px;align-items:center;padding:8px 0;border-bottom:1px dashed #262f3b;">
         <div>
           <div style="font-size:12px;font-weight:700;color:#e2e8f0;">Min Release</div>
-          <div style="font-size:10px;color:#94a3b8;">Unlocks 0.35% tier${ctx.isEstRel ? ' • Provisional' : ''}</div>
+          <div style="font-size:10px;color:#94a3b8;">Unlocks 0.35% tier</div>
         </div>
         <div style="font-size:13px;font-weight:700;color:#e2e8f0;">${ctx.minRel > 0 ? `${fmtNum(ctx.minRel)} orders` : '—'}</div>
         <div style="font-size:13px;font-weight:700;color:${hitMin ? '#8ecfb0' : '#e2e8f0'};">${includeMtd ? `${fmtNum(ctx.actRel)} orders` : '—'}</div>
@@ -10616,7 +10616,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
       <div style="display:grid;grid-template-columns:1.25fr 1fr 1fr 0.9fr;gap:8px;align-items:center;padding:8px 0 2px;">
         <div>
           <div style="font-size:12px;font-weight:700;color:#e2e8f0;">Max Release</div>
-          <div style="font-size:10px;color:#94a3b8;">Unlocks 0.50% tier${ctx.isEstRel ? ' • Provisional' : ''}</div>
+          <div style="font-size:10px;color:#94a3b8;">Unlocks 0.50% tier</div>
         </div>
         <div style="font-size:13px;font-weight:700;color:#e2e8f0;">${ctx.maxRel > 0 ? `${fmtNum(ctx.maxRel)} orders` : '—'}</div>
         <div style="font-size:13px;font-weight:700;color:${hitMax ? '#8ecfb0' : '#e2e8f0'};">${includeMtd ? `${fmtNum(ctx.actRel)} orders` : '—'}</div>
