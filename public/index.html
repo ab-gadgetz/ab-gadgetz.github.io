@@ -1192,6 +1192,7 @@
         <div id="quotaSubTabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;border-bottom:1px solid var(--border-soft);padding-bottom:8px;">
           <button type="button" class="q-subtab-btn active" data-qsub="quotas" style="padding:6px 12px;font-size:12px;min-height:0;">📊 Targets &amp; Quotas</button>
           <button type="button" class="secondary q-subtab-btn" data-qsub="summary" style="padding:6px 12px;font-size:12px;min-height:0;">📋 CI Follow-Up Summary <span id="quotaSummaryBadge" class="hidden" style="margin-left:4px;padding:1px 6px;border-radius:999px;background:rgba(214,190,122,0.2);color:#dfd09b;font-size:10.5px;font-weight:700;">0</span></button>
+          <button type="button" class="secondary q-subtab-btn hidden" data-qsub="audit" id="quotaAuditSubTabBtn" style="padding:6px 12px;font-size:12px;min-height:0;">🛡️ Audit &amp; Risk Command <span id="quotaAuditBadge" class="hidden" style="margin-left:4px;padding:1px 6px;border-radius:999px;background:rgba(226,154,154,0.22);color:#e29a9a;font-size:10.5px;font-weight:700;">0</span></button>
         </div>
 
         <div id="quotaSubViewQuotas">
@@ -1205,6 +1206,7 @@
           <div id="quotaBranchCards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;"></div>
         </div>
         <div id="quotaSubViewSummary" class="hidden"></div>
+        <div id="quotaSubViewAudit" class="hidden"></div>
       </div>
     </section>
 

@@ -474,6 +474,7 @@ async function staticGhApi(url, opts = {}) {
       paymentAudits: { ...(base.paymentAudits || {}), ...(local.paymentAudits || {}) },
       followupAudits: { ...(base.followupAudits || {}), ...(local.followupAudits || {}) },
       targetFulfilled: { ...(base.targetFulfilled || {}), ...(local.targetFulfilled || {}) },
+      auditFindings: Array.isArray(local.auditFindings) && local.auditFindings.length ? local.auditFindings : (Array.isArray(base.auditFindings) ? base.auditFindings : []),
     };
   }
   if (pathname === '/api/followups/mark' && method === 'POST') {
@@ -487,6 +488,39 @@ async function staticGhApi(url, opts = {}) {
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
     return { ok: true, ...cur };
   }
+  if (pathname === '/api/audits/findings' && method === 'POST') {
+    const body = JSON.parse(opts.body || '{}');
+    const cur = getLocalBranchFollowups();
+    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
+    const action = String(body.action || 'add');
+    if (action === 'add') {
+      const f = {
+        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        date: String(body.date || todayStr).slice(0, 10),
+        branchId: String(body.branchId || 'br-molave'),
+        severity: String(body.severity || 'Observation').slice(0, 40),
+        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
+        summary: String(body.summary || '').trim().slice(0, 200),
+        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
+        status: 'OPEN',
+        byRole: state.userRole || 'AUDITOR',
+        createdAt: new Date().toISOString(),
+      };
+      if (!f.summary) throw new Error('Finding summary is required');
+      cur.auditFindings.unshift(f);
+    } else {
+      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
+      if (idx >= 0) {
+        if (action === 'delete') cur.auditFindings.splice(idx, 1);
+        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
+        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
+      }
+    }
+    saveLocalBranchFollowups(cur);
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
+    return { ok: true, ...cur };
+  }
   if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
@@ -494,6 +528,39 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.targetFulfilled) cur.targetFulfilled = {};
     if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
     else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    saveLocalBranchFollowups(cur);
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
+    return { ok: true, ...cur };
+  }
+  if (pathname === '/api/audits/findings' && method === 'POST') {
+    const body = JSON.parse(opts.body || '{}');
+    const cur = getLocalBranchFollowups();
+    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
+    const action = String(body.action || 'add');
+    if (action === 'add') {
+      const f = {
+        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        date: String(body.date || todayStr).slice(0, 10),
+        branchId: String(body.branchId || 'br-molave'),
+        severity: String(body.severity || 'Observation').slice(0, 40),
+        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
+        summary: String(body.summary || '').trim().slice(0, 200),
+        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
+        status: 'OPEN',
+        byRole: state.userRole || 'AUDITOR',
+        createdAt: new Date().toISOString(),
+      };
+      if (!f.summary) throw new Error('Finding summary is required');
+      cur.auditFindings.unshift(f);
+    } else {
+      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
+      if (idx >= 0) {
+        if (action === 'delete') cur.auditFindings.splice(idx, 1);
+        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
+        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
+      }
+    }
     saveLocalBranchFollowups(cur);
     const token = localStorage.getItem('bs_gh_pub_token');
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
@@ -510,6 +577,39 @@ async function staticGhApi(url, opts = {}) {
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
     return { ok: true, ...cur };
   }
+  if (pathname === '/api/audits/findings' && method === 'POST') {
+    const body = JSON.parse(opts.body || '{}');
+    const cur = getLocalBranchFollowups();
+    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
+    const action = String(body.action || 'add');
+    if (action === 'add') {
+      const f = {
+        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        date: String(body.date || todayStr).slice(0, 10),
+        branchId: String(body.branchId || 'br-molave'),
+        severity: String(body.severity || 'Observation').slice(0, 40),
+        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
+        summary: String(body.summary || '').trim().slice(0, 200),
+        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
+        status: 'OPEN',
+        byRole: state.userRole || 'AUDITOR',
+        createdAt: new Date().toISOString(),
+      };
+      if (!f.summary) throw new Error('Finding summary is required');
+      cur.auditFindings.unshift(f);
+    } else {
+      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
+      if (idx >= 0) {
+        if (action === 'delete') cur.auditFindings.splice(idx, 1);
+        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
+        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
+      }
+    }
+    saveLocalBranchFollowups(cur);
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
+    return { ok: true, ...cur };
+  }
   if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
@@ -517,6 +617,39 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.targetFulfilled) cur.targetFulfilled = {};
     if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
     else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    saveLocalBranchFollowups(cur);
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
+    return { ok: true, ...cur };
+  }
+  if (pathname === '/api/audits/findings' && method === 'POST') {
+    const body = JSON.parse(opts.body || '{}');
+    const cur = getLocalBranchFollowups();
+    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
+    const action = String(body.action || 'add');
+    if (action === 'add') {
+      const f = {
+        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        date: String(body.date || todayStr).slice(0, 10),
+        branchId: String(body.branchId || 'br-molave'),
+        severity: String(body.severity || 'Observation').slice(0, 40),
+        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
+        summary: String(body.summary || '').trim().slice(0, 200),
+        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
+        status: 'OPEN',
+        byRole: state.userRole || 'AUDITOR',
+        createdAt: new Date().toISOString(),
+      };
+      if (!f.summary) throw new Error('Finding summary is required');
+      cur.auditFindings.unshift(f);
+    } else {
+      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
+      if (idx >= 0) {
+        if (action === 'delete') cur.auditFindings.splice(idx, 1);
+        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
+        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
+      }
+    }
     saveLocalBranchFollowups(cur);
     const token = localStorage.getItem('bs_gh_pub_token');
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
@@ -533,6 +666,39 @@ async function staticGhApi(url, opts = {}) {
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
     return { ok: true, ...cur };
   }
+  if (pathname === '/api/audits/findings' && method === 'POST') {
+    const body = JSON.parse(opts.body || '{}');
+    const cur = getLocalBranchFollowups();
+    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
+    const action = String(body.action || 'add');
+    if (action === 'add') {
+      const f = {
+        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        date: String(body.date || todayStr).slice(0, 10),
+        branchId: String(body.branchId || 'br-molave'),
+        severity: String(body.severity || 'Observation').slice(0, 40),
+        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
+        summary: String(body.summary || '').trim().slice(0, 200),
+        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
+        status: 'OPEN',
+        byRole: state.userRole || 'AUDITOR',
+        createdAt: new Date().toISOString(),
+      };
+      if (!f.summary) throw new Error('Finding summary is required');
+      cur.auditFindings.unshift(f);
+    } else {
+      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
+      if (idx >= 0) {
+        if (action === 'delete') cur.auditFindings.splice(idx, 1);
+        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
+        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
+      }
+    }
+    saveLocalBranchFollowups(cur);
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
+    return { ok: true, ...cur };
+  }
   if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
@@ -540,6 +706,39 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.targetFulfilled) cur.targetFulfilled = {};
     if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
     else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    saveLocalBranchFollowups(cur);
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
+    return { ok: true, ...cur };
+  }
+  if (pathname === '/api/audits/findings' && method === 'POST') {
+    const body = JSON.parse(opts.body || '{}');
+    const cur = getLocalBranchFollowups();
+    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
+    const action = String(body.action || 'add');
+    if (action === 'add') {
+      const f = {
+        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        date: String(body.date || todayStr).slice(0, 10),
+        branchId: String(body.branchId || 'br-molave'),
+        severity: String(body.severity || 'Observation').slice(0, 40),
+        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
+        summary: String(body.summary || '').trim().slice(0, 200),
+        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
+        status: 'OPEN',
+        byRole: state.userRole || 'AUDITOR',
+        createdAt: new Date().toISOString(),
+      };
+      if (!f.summary) throw new Error('Finding summary is required');
+      cur.auditFindings.unshift(f);
+    } else {
+      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
+      if (idx >= 0) {
+        if (action === 'delete') cur.auditFindings.splice(idx, 1);
+        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
+        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
+      }
+    }
     saveLocalBranchFollowups(cur);
     const token = localStorage.getItem('bs_gh_pub_token');
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
@@ -557,6 +756,39 @@ async function staticGhApi(url, opts = {}) {
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
     return { ok: true, ...cur };
   }
+  if (pathname === '/api/audits/findings' && method === 'POST') {
+    const body = JSON.parse(opts.body || '{}');
+    const cur = getLocalBranchFollowups();
+    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
+    const action = String(body.action || 'add');
+    if (action === 'add') {
+      const f = {
+        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        date: String(body.date || todayStr).slice(0, 10),
+        branchId: String(body.branchId || 'br-molave'),
+        severity: String(body.severity || 'Observation').slice(0, 40),
+        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
+        summary: String(body.summary || '').trim().slice(0, 200),
+        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
+        status: 'OPEN',
+        byRole: state.userRole || 'AUDITOR',
+        createdAt: new Date().toISOString(),
+      };
+      if (!f.summary) throw new Error('Finding summary is required');
+      cur.auditFindings.unshift(f);
+    } else {
+      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
+      if (idx >= 0) {
+        if (action === 'delete') cur.auditFindings.splice(idx, 1);
+        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
+        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
+      }
+    }
+    saveLocalBranchFollowups(cur);
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
+    return { ok: true, ...cur };
+  }
   if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
@@ -564,6 +796,39 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.targetFulfilled) cur.targetFulfilled = {};
     if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
     else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    saveLocalBranchFollowups(cur);
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
+    return { ok: true, ...cur };
+  }
+  if (pathname === '/api/audits/findings' && method === 'POST') {
+    const body = JSON.parse(opts.body || '{}');
+    const cur = getLocalBranchFollowups();
+    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
+    const action = String(body.action || 'add');
+    if (action === 'add') {
+      const f = {
+        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        date: String(body.date || todayStr).slice(0, 10),
+        branchId: String(body.branchId || 'br-molave'),
+        severity: String(body.severity || 'Observation').slice(0, 40),
+        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
+        summary: String(body.summary || '').trim().slice(0, 200),
+        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
+        status: 'OPEN',
+        byRole: state.userRole || 'AUDITOR',
+        createdAt: new Date().toISOString(),
+      };
+      if (!f.summary) throw new Error('Finding summary is required');
+      cur.auditFindings.unshift(f);
+    } else {
+      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
+      if (idx >= 0) {
+        if (action === 'delete') cur.auditFindings.splice(idx, 1);
+        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
+        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
+      }
+    }
     saveLocalBranchFollowups(cur);
     const token = localStorage.getItem('bs_gh_pub_token');
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
@@ -8521,9 +8786,10 @@ function getLocalBranchFollowups() {
       paymentAudits: d.paymentAudits && typeof d.paymentAudits === 'object' ? d.paymentAudits : {},
       followupAudits: d.followupAudits && typeof d.followupAudits === 'object' ? d.followupAudits : {},
       targetFulfilled: d.targetFulfilled && typeof d.targetFulfilled === 'object' ? d.targetFulfilled : {},
+      auditFindings: Array.isArray(d.auditFindings) ? d.auditFindings : [],
     };
   } catch {
-    return { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {}, targetFulfilled: {} };
+    return { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {}, targetFulfilled: {}, auditFindings: [] };
   }
 }
 
@@ -8545,6 +8811,7 @@ async function pushBranchFollowupsToGh(fObj, token) {
     paymentAudits: { ...(fObj.paymentAudits || {}) },
     followupAudits: { ...(fObj.followupAudits || {}) },
     targetFulfilled: { ...(fObj.targetFulfilled || {}) },
+    auditFindings: Array.isArray(fObj.auditFindings) ? fObj.auditFindings : [],
   };
   const getRes = await fetch(apiUrl, { headers });
   if (getRes.ok) {
@@ -8616,6 +8883,7 @@ function renderQuotas() {
 
   const ym = document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
   const isAdmin = state.userRole === 'ADMIN';
+  const canEditTargets = isAdmin || state.userRole === 'AUDITOR';
   const branchDefs = [
     { id: 'br-molave', name: 'Molave' },
     { id: 'br-tambulig', name: 'Tambulig' },
@@ -8865,7 +9133,7 @@ function renderQuotas() {
         <div class="q-poster-wrap" style="background:#11161d;color:#f8fafc;border-radius:12px;padding:16px;border:1px solid #2b3441;">
           ${posterHtml}
         </div>
-        ${isAdmin ? `<div style="display:flex;justify-content:flex-end;margin-top:6px;"><button type="button" class="secondary q-edit-toggle-btn" style="padding:3px 8px;font-size:11px;min-height:0;">✏️ Edit</button></div>` : ''}
+        ${canEditTargets ? `<div style="display:flex;justify-content:flex-end;margin-top:6px;"><button type="button" class="secondary q-edit-toggle-btn" style="padding:3px 8px;font-size:11px;min-height:0;">✏️ Edit Target</button></div>` : ''}
 
         ${(() => {
           const brPastDues = (data.pastDues || []).filter((pd) => pd.branch_id === b.id && Number(pd.balance) > 0);
@@ -8959,7 +9227,7 @@ function renderQuotas() {
           `;
         })()}
 
-        ${isAdmin ? `
+        ${canEditTargets ? `
           <div class="q-edit-drawer hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border-soft);">
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
               <div>
@@ -9106,7 +9374,7 @@ function renderQuotas() {
     });
   });
 
-  if (isAdmin) {
+  if (canEditTargets) {
     cardsEl.querySelectorAll('.quota-branch-card').forEach((card) => {
       const bid = card.dataset.branch;
       const b46El = card.querySelector('.q-bom-46');
@@ -9192,6 +9460,7 @@ function renderQuotas() {
   }
   updateQuotaSummaryBadge();
   if (activeQuotaSubTab === 'summary') renderQuotaCiSummary();
+  if (activeQuotaSubTab === 'audit') renderQuotaAuditCommand();
 }
 
 let activeQuotaSubTab = 'quotas';
@@ -9202,6 +9471,12 @@ let ciSummarySearch = '';
 
 function updateQuotaSummaryBadge() {
   const badge = document.getElementById('quotaSummaryBadge');
+  const auditBadge = document.getElementById('quotaAuditBadge');
+  if (auditBadge) {
+    const openF = (state.followupsData?.auditFindings || []).filter((f) => f.status !== 'RESOLVED').length;
+    auditBadge.textContent = String(openF);
+    auditBadge.classList.toggle('hidden', openF === 0);
+  }
   if (!badge || !state.quotasData) return;
   const fuLog = getFollowUpLog();
   const auditMap = state.followupsData?.followupAudits || {};
@@ -9218,7 +9493,7 @@ function updateQuotaSummaryBadge() {
 }
 
 function setQuotaSubTab(sub) {
-  activeQuotaSubTab = sub === 'summary' ? 'summary' : 'quotas';
+  activeQuotaSubTab = sub === 'summary' ? 'summary' : sub === 'audit' ? 'audit' : 'quotas';
   document.querySelectorAll('.q-subtab-btn').forEach((btn) => {
     const on = btn.dataset.qsub === activeQuotaSubTab;
     btn.classList.toggle('active', on);
@@ -9226,7 +9501,370 @@ function setQuotaSubTab(sub) {
   });
   document.getElementById('quotaSubViewQuotas')?.classList.toggle('hidden', activeQuotaSubTab !== 'quotas');
   document.getElementById('quotaSubViewSummary')?.classList.toggle('hidden', activeQuotaSubTab !== 'summary');
+  document.getElementById('quotaSubViewAudit')?.classList.toggle('hidden', activeQuotaSubTab !== 'audit');
   if (activeQuotaSubTab === 'summary') renderQuotaCiSummary();
+  if (activeQuotaSubTab === 'audit') renderQuotaAuditCommand();
+}
+
+function renderQuotaAuditCommand() {
+  const el = document.getElementById('quotaSubViewAudit');
+  if (!el || !state.quotasData) return;
+  const role = state.userRole || 'ADMIN';
+  const isAuditCapable = role === 'ADMIN' || role === 'AUDITOR';
+  if (!isAuditCapable) { el.innerHTML = ''; return; }
+
+  const ym = document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  const [mY, mM] = ym.split('-').map(Number);
+  const lastDayOfMo = new Date(Date.UTC(mY || Number(todayStr.slice(0, 4)), mM || Number(todayStr.slice(5, 7)), 0)).getUTCDate();
+  const isCurMo = ym === todayStr.slice(0, 7);
+  const curDay = isCurMo ? Math.max(1, Number(todayStr.slice(8, 10))) : lastDayOfMo;
+  const daysLeft = isCurMo ? Math.max(1, lastDayOfMo - curDay + 1) : 0;
+
+  const branchDefs = [
+    { id: 'br-molave', name: 'Molave' },
+    { id: 'br-tambulig', name: 'Tambulig' },
+    { id: 'br-bonifacio', name: 'Bonifacio' },
+  ];
+  const selBr = role === 'AUDITOR' ? (document.getElementById('globalBranch')?.value || '') : (document.getElementById('globalBranch')?.value || '');
+  const visibleBranches = selBr ? branchDefs.filter((b) => b.id === selBr) : branchDefs;
+
+  const data = state.quotasData;
+  const monthTargets = (data.quotas?.months && data.quotas.months[ym]) || {};
+  const fuLog = getFollowUpLog();
+  const fuAudits = state.followupsData?.followupAudits || {};
+  const repoVerMap = state.followupsData?.repoVerified || {};
+  const payAudMap = state.followupsData?.paymentAudits || {};
+  const findings = Array.isArray(state.followupsData?.auditFindings) ? state.followupsData.auditFindings : [];
+
+  const paidAcctSet = new Set();
+  const rebMap = buildRebateMap(data.payments);
+  const paysByBr = { 'br-molave': [], 'br-tambulig': [], 'br-bonifacio': [] };
+  for (const p of data.payments || []) {
+    if (String(p.payment_date || '').slice(0, 7) !== ym || !paysByBr[p.branch_id]) continue;
+    paysByBr[p.branch_id].push(p);
+    paidAcctSet.add(`${p.branch_id}::${String(p.account_no || p.customer_name || '').trim().toUpperCase()}`);
+  }
+  const reposByBr = { 'br-molave': [], 'br-tambulig': [], 'br-bonifacio': [] };
+  for (const r of data.repos || []) {
+    if (String(r.repo_date || '').slice(0, 7) === ym && reposByBr[r.branch_id]) reposByBr[r.branch_id].push(r);
+  }
+
+  // Compute scheduled monthly quota fallback
+  const targetYmIdx = (mY || 2026) * 12 + ((mM || 1) - 1);
+  const schedByBr = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+  const relByBr = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+  for (const i of data.installments || []) {
+    if (!schedByBr.hasOwnProperty(i.branch_id)) continue;
+    const dt = String(i.sale_date || '').slice(0, 7);
+    const term = Number(i.term) || 0;
+    if (dt === ym) relByBr[i.branch_id]++;
+    else if (dt && dt < ym && term > 0) {
+      const [iy, im] = dt.split('-').map(Number);
+      if (iy && im && iy * 12 + (im - 1) + term >= targetYmIdx) schedByBr[i.branch_id] += Number(i.monthly) || 0;
+    }
+  }
+
+  const brokenPromises = [];
+  const scorecards = visibleBranches.map((b) => {
+    const t = monthTargets[b.id] || {};
+    const pays = paysByBr[b.id] || [];
+    const repos = reposByBr[b.id] || [];
+    const collCash = pays.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const rebCred = Math.round(pays.reduce((s, p) => s + (rebMap.get(p) || 0), 0));
+    const collQuotaProg = collCash + rebCred;
+    const rawQ = Number(t.bomQuota) > 0 ? Number(t.bomQuota) : Number(schedByBr[b.id].toFixed(2));
+    const pdMap = new Map((data.pastDues || []).filter((x) => x.branch_id === b.id).map((x) => [String(x.account_no || '').trim(), x]));
+    const repoDed = Math.round(repos.reduce((s, r) => s + (Number(pdMap.get(String(r.account_no || '').trim())?.amortization) || Math.round((Number(r.amount) || 0) / 6)), 0));
+    const effQuota = rawQ > 0 ? Math.max(0, rawQ - repoDed) : 0;
+    const qPct = effQuota > 0 ? (collQuotaProg / effQuota) * 100 : 0;
+    const reqDaily = daysLeft > 0 && effQuota > collQuotaProg ? (effQuota - collQuotaProg) / daysLeft : 0;
+    const curDaily = curDay > 0 ? collCash / curDay : 0;
+    const minRel = Number(t.minRelease) || 0;
+    const actRel = relByBr[b.id] || 0;
+
+    const brPds = (data.pastDues || []).filter((pd) => pd.branch_id === b.id && Number(pd.balance) > 0).map(enrichPastDueRow);
+    let doneToday = 0, totalDone = 0, auditedDone = 0, unworked1d = 0, unworked45 = 0, exp45 = 0, totExp = 0, estAllow = 0;
+    for (const r of brPds) {
+      const ak = `${r.branch_id}::${r.account_no || r.customer_name}`;
+      const fu = getFollowUpEntry(fuLog, ak);
+      if (fu) {
+        totalDone++;
+        if (fu.date === todayStr) doneToday++;
+        if (fuAudits[ak]?.verified) auditedDone++;
+        if (fu.promiseDate && fu.promiseDate <= todayStr && !paidAcctSet.has(`${b.id}::${String(r.account_no || r.customer_name || '').trim().toUpperCase()}`)) {
+          brokenPromises.push({ ...r, _fu: fu, branchName: b.name });
+        }
+      } else {
+        if (r.rawDays === 1) unworked1d++;
+        if (r.rawDays >= 45) unworked45++;
+      }
+      if (r.rawDays >= 1) {
+        totExp += r.bal;
+        if (r.rawDays >= 45) exp45 += r.bal;
+        estAllow += r.bal * getAgingTier(r.effDays).rate;
+      }
+    }
+    const repoVer = repos.filter((r) => Boolean(repoVerMap[`${b.id}::${r.account_no || r.customer_name}::${r.repo_date || ''}`]?.verified)).length;
+    const payAud = pays.filter((p) => Boolean(payAudMap[`${b.id}::${p.account_no || p.customer_name}::${p.payment_date || ''}::${Number(p.amount) || 0}`]?.verified)).length;
+    const highRiskPct = totExp > 0 ? (exp45 / totExp) * 100 : 0;
+    const riskLevel = (highRiskPct >= 65 || (isCurMo && qPct < (curDay / lastDayOfMo) * 80)) ? 'HIGH' : (highRiskPct >= 45 ? 'MODERATE' : 'LOW');
+    return { b, effQuota, collQuotaProg, qPct, reqDaily, curDaily, minRel, actRel, brPds, doneToday, totalDone, auditedDone, unworked1d, unworked45, repoVer, repoTot: repos.length, payAud, payTot: pays.length, totExp, exp45, estAllow, highRiskPct, riskLevel };
+  });
+
+  const riskBadge = (lvl) => lvl === 'HIGH'
+    ? '<span style="background:rgba(176,91,91,0.22);color:#e29a9a;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:700;">HIGH RISK</span>'
+    : lvl === 'MODERATE'
+      ? '<span style="background:rgba(214,190,122,0.2);color:#dfd09b;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:700;">MODERATE</span>'
+      : '<span style="background:rgba(77,158,122,0.2);color:#8ecfb0;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:700;">LOW RISK</span>';
+
+  const openFindings = findings.filter((f) => f.status !== 'RESOLVED');
+
+  el.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+      <div>
+        <strong style="font-size:14px;color:#dfd09b;">🛡️ Internal Audit, Risk &amp; Collector Control (${ym})</strong>
+        <div class="small muted">Independent oversight: daily collector pace, backlog flags, portfolio risk, target adjustments &amp; findings/reprimands for Owner review.</div>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" id="auditExportPdfBtn" class="secondary" style="padding:5px 10px;font-size:11.5px;border-color:rgba(214,190,122,0.5);color:#dfd09b;">📄 Export Audit Report (PDF)</button>
+      </div>
+    </div>
+
+    <div class="sub-panel" style="padding:10px 12px;margin-bottom:12px;">
+      <strong style="font-size:12.5px;color:#e2e8f0;display:block;margin-bottom:8px;">1. Daily Collector Performance &amp; Verification Scorecard</strong>
+      <div style="overflow-x:auto;">
+        <table class="data-table" style="font-size:11.5px;width:100%;">
+          <thead>
+            <tr>
+              <th>Branch</th>
+              <th style="text-align:right;">Quota %</th>
+              <th style="text-align:right;">Pace / Day</th>
+              <th style="text-align:right;">Releases</th>
+              <th style="text-align:right;">Done Today</th>
+              <th style="text-align:right;">1d Backlog</th>
+              <th style="text-align:right;">45+d Backlog</th>
+              <th style="text-align:right;">Repo Audit</th>
+              <th style="text-align:right;">Call Audit</th>
+              <th style="text-align:right;">FU Audit</th>
+              <th style="text-align:center;">Risk</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${scorecards.map((s) => `
+              <tr>
+                <td><strong>${s.b.name}</strong></td>
+                <td style="text-align:right;color:${s.qPct >= 100 ? '#8ecfb0' : '#dfd09b'};"><strong>${s.qPct.toFixed(1)}%</strong></td>
+                <td style="text-align:right;">${fmtWhole(s.curDaily)} <span class="muted">/ ${fmtWhole(s.reqDaily)}</span></td>
+                <td style="text-align:right;color:${s.minRel > 0 && s.actRel >= s.minRel ? '#8ecfb0' : '#e2e8f0'};">${s.actRel}/${s.minRel || '—'}</td>
+                <td style="text-align:right;color:#8ecfb0;"><strong>${s.doneToday}</strong></td>
+                <td style="text-align:right;color:${s.unworked1d > 0 ? '#e29a9a' : '#8ecfb0'};"><strong>${s.unworked1d}</strong></td>
+                <td style="text-align:right;color:${s.unworked45 > 0 ? '#e29a9a' : '#8ecfb0'};"><strong>${s.unworked45}</strong></td>
+                <td style="text-align:right;">${s.repoVer}/${s.repoTot}</td>
+                <td style="text-align:right;">${s.payAud}/${s.payTot}</td>
+                <td style="text-align:right;">${s.auditedDone}/${s.totalDone}</td>
+                <td style="text-align:center;">${riskBadge(s.riskLevel)}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;margin-bottom:12px;">
+      <div class="sub-panel" style="padding:10px 12px;">
+        <strong style="font-size:12.5px;color:#e2e8f0;display:block;margin-bottom:6px;">2. Portfolio Risk Exposure (All Past Dues)</strong>
+        ${scorecards.map((s) => `
+          <div style="padding:6px 8px;border-radius:8px;background:#151b23;border:1px solid #28313e;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <strong style="font-size:12px;color:#dfd09b;">${s.b.name}</strong>
+              <div class="small muted">Past-Due Bal: <strong>${fmtCurrency(s.totExp)}</strong> • 45+d Share: <strong style="color:${s.highRiskPct >= 60 ? '#e29a9a' : '#dfd09b'};">${s.highRiskPct.toFixed(1)}%</strong> (${fmtCurrency(s.exp45)})</div>
+            </div>
+            <div style="text-align:right;">
+              <div class="small muted">Req. Allowance</div>
+              <strong style="font-size:12px;color:#f59e0b;">${fmtCurrency(s.estAllow)}</strong>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+
+      <div class="sub-panel" style="padding:10px 12px;">
+        <strong style="font-size:12.5px;color:#e29a9a;display:block;margin-bottom:6px;">3. Broken / Overdue Promises (${brokenPromises.length})</strong>
+        ${brokenPromises.length ? `
+          <div style="max-height:190px;overflow-y:auto;display:grid;gap:5px;">
+            ${brokenPromises.slice(0, 30).map((bp) => `
+              <div style="padding:6px 8px;border-radius:7px;background:#151b23;border:1px solid rgba(176,91,91,0.4);display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-size:11.5px;font-weight:700;color:#e2e8f0;">${bp.customer_name} <span class="muted">(${bp.branchName})</span></div>
+                  <div class="small muted">Promised: <strong style="color:#e29a9a;">${bp._fu.promiseDate}</strong> • Due: ${fmtCurrency(bp.amountDue)}</div>
+                </div>
+                <button type="button" class="secondary q-prefill-finding-btn" data-br="${bp.branch_id}" data-cust="${String(bp.customer_name || '').replace(/"/g, '&quot;')}" data-acct="${bp.account_no || ''}" data-pdate="${bp._fu.promiseDate}" style="padding:3px 7px;font-size:10.5px;min-height:0;">Flag</button>
+              </div>
+            `).join('')}
+          </div>
+        ` : '<div class="muted small">No broken promises flagged for today.</div>'}
+      </div>
+    </div>
+
+    <div class="sub-panel" style="padding:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div>
+          <strong style="font-size:13px;color:#dfd09b;">4. Audit Findings, Internal Controls &amp; Reprimands (${openFindings.length} Open)</strong>
+          <div class="small muted">Logged by Auditor for Owner decision-making, target adjustments &amp; collector accountability.</div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px;margin-bottom:8px;padding:9px;border-radius:8px;background:#151b23;border:1px solid #28313e;">
+        <select id="afBranch" style="padding:5px 7px;font-size:11.5px;">
+          ${branchDefs.map((b) => `<option value="${b.id}">${b.name}</option>`).join('')}
+        </select>
+        <select id="afSeverity" style="padding:5px 7px;font-size:11.5px;">
+          <option value="Observation">Observation</option>
+          <option value="Control Gap">Control Gap</option>
+          <option value="Backlog Warning">Backlog Warning</option>
+          <option value="Reprimand / Memo">Reprimand / Memo</option>
+          <option value="Target Adjustment">Target Adjustment</option>
+        </select>
+        <select id="afCategory" style="padding:5px 7px;font-size:11.5px;">
+          <option value="Follow-Up Backlog">Follow-Up Backlog</option>
+          <option value="Broken Promises">Broken Promises</option>
+          <option value="Repo Slip / IMEI">Repo Slip / IMEI</option>
+          <option value="Payment Verification">Payment Verification</option>
+          <option value="Cash / Collection">Cash / Collection</option>
+          <option value="Target Setting">Target Setting</option>
+        </select>
+        <input type="text" id="afSummary" placeholder="Finding or reprimand summary..." style="grid-column:1 / -1;padding:6px 8px;font-size:12px;" />
+        <div style="grid-column:1 / -1;display:flex;gap:6px;flex-wrap:wrap;">
+          <input type="text" id="afAction" placeholder="Required corrective action / target change..." style="flex:1;min-width:200px;padding:6px 8px;font-size:12px;" />
+          <button type="button" id="afSubmitBtn" style="padding:6px 14px;font-size:11.5px;">+ Log Finding</button>
+        </div>
+      </div>
+
+      ${findings.length ? `
+        <div style="display:grid;gap:6px;">
+          ${findings.map((f) => {
+            const isRes = f.status === 'RESOLVED';
+            const brN = branchDefs.find((b) => b.id === f.branchId)?.name || f.branchId;
+            return `
+              <div style="padding:8px 10px;border-radius:8px;background:#151b23;border:1px solid ${isRes ? 'rgba(77,158,122,0.4)' : (f.severity.includes('Reprimand') ? 'rgba(176,91,91,0.6)' : '#28313e')};display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+                <div style="min-width:0;flex:1 1 260px;">
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+                    <span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(214,190,122,0.16);color:#dfd09b;">${brN}</span>
+                    <span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:${f.severity.includes('Reprimand') ? 'rgba(176,91,91,0.22);color:#e29a9a' : 'rgba(96,165,250,0.18);color:#93c5fd'};">${f.severity}</span>
+                    <span class="small muted">${f.category} • ${f.date}</span>
+                    <span style="font-size:10px;font-weight:700;color:${isRes ? '#8ecfb0' : '#dfd09b'};">${isRes ? '✓ RESOLVED' : 'OPEN'}</span>
+                  </div>
+                  <div style="font-size:12px;font-weight:700;color:#e2e8f0;margin-top:3px;">${String(f.summary || '').replace(/</g, '&lt;')}</div>
+                  ${f.actionRequired ? `<div class="small muted" style="margin-top:2px;"><strong>Action:</strong> ${String(f.actionRequired).replace(/</g, '&lt;')}</div>` : ''}
+                </div>
+                <div style="display:flex;gap:5px;flex-shrink:0;">
+                  <button type="button" class="secondary af-act-btn" data-id="${f.id}" data-act="${isRes ? 'reopen' : 'resolve'}" style="padding:4px 8px;font-size:11px;min-height:0;">${isRes ? 'Reopen' : '✓ Resolve'}</button>
+                  <button type="button" class="secondary af-act-btn" data-id="${f.id}" data-act="delete" style="padding:4px 8px;font-size:11px;min-height:0;color:#e29a9a;">✕</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : '<div class="muted small">No audit findings or reprimands logged yet.</div>'}
+    </div>
+  `;
+
+  el.querySelectorAll('.q-prefill-finding-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const brEl = el.querySelector('#afBranch');
+      const sevEl = el.querySelector('#afSeverity');
+      const catEl = el.querySelector('#afCategory');
+      const sumEl = el.querySelector('#afSummary');
+      const actEl = el.querySelector('#afAction');
+      if (brEl) brEl.value = btn.dataset.br || 'br-molave';
+      if (sevEl) sevEl.value = 'Backlog Warning';
+      if (catEl) catEl.value = 'Broken Promises';
+      if (sumEl) sumEl.value = `Broken promise: ${btn.dataset.cust} (${btn.dataset.acct}) promised ${btn.dataset.pdate} — still unpaid`;
+      if (actEl) { actEl.value = 'Require CI same-day re-visit & updated settlement commitment.'; actEl.focus(); }
+    });
+  });
+
+  el.querySelector('#afSubmitBtn')?.addEventListener('click', async () => {
+    const summary = el.querySelector('#afSummary')?.value.trim() || '';
+    if (!summary) return alert('Please enter a finding or reprimand summary.');
+    const payload = {
+      action: 'add',
+      date: todayStr,
+      branchId: el.querySelector('#afBranch')?.value || 'br-molave',
+      severity: el.querySelector('#afSeverity')?.value || 'Observation',
+      category: el.querySelector('#afCategory')?.value || 'Follow-Up Backlog',
+      summary,
+      actionRequired: el.querySelector('#afAction')?.value.trim() || '',
+    };
+    try {
+      const res = await api('/api/audits/findings', { method: 'POST', body: JSON.stringify(payload) });
+      if (!state.followupsData) state.followupsData = { followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {}, targetFulfilled: {}, auditFindings: [] };
+      if (res?.auditFindings) state.followupsData.auditFindings = res.auditFindings;
+      updateQuotaSummaryBadge();
+      renderQuotaAuditCommand();
+    } catch (err) {
+      alert(err?.message || 'Failed to log finding');
+    }
+  });
+
+  el.querySelectorAll('.af-act-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/audits/findings', { method: 'POST', body: JSON.stringify({ action: btn.dataset.act, id: btn.dataset.id }) });
+        if (res?.auditFindings) state.followupsData.auditFindings = res.auditFindings;
+        updateQuotaSummaryBadge();
+        renderQuotaAuditCommand();
+      } catch (err) {
+        alert(err?.message || 'Failed to update finding');
+      }
+    });
+  });
+
+  el.querySelector('#auditExportPdfBtn')?.addEventListener('click', () => exportAuditReportPdf(ym, scorecards, findings));
+}
+
+function exportAuditReportPdf(ym, scorecards, findings) {
+  const jspdfNs = window.jspdf || window.jspdf?.default;
+  if (!jspdfNs?.jsPDF) return alert('PDF library not loaded yet.');
+  const doc = new jspdfNs.jsPDF({ orientation: 'portrait', unit: 'in', format: [8.5, 13], compress: true });
+  const M = 0.5;
+  const T = (v) => String(v == null ? '' : v).replace(/[\u2013\u2014]/g, '-').replace(/\u20b1/g, 'PHP ').replace(/[^\x20-\x7e]/g, '');
+  const money = (n) => 'PHP ' + Math.round(Number(n) || 0).toLocaleString('en-US');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text('AB GADGETZ - INTERNAL AUDIT & RISK REPORT', M, M + 0.15);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text(`Period: ${ym}   |   Generated: ${todayStr}   |   Prepared for Management Decision-Making`, M, M + 0.36);
+
+  doc.autoTable({
+    startY: M + 0.52,
+    margin: { left: M, right: M },
+    styles: { fontSize: 7.5, cellPadding: 0.04 },
+    headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold' },
+    head: [['Branch', 'Quota %', 'Releases', 'Done Today', '1d Backlog', '45+d Backlog', 'Repo Audit', 'Call Audit', 'Risk']],
+    body: scorecards.map((s) => [
+      s.b.name, `${s.qPct.toFixed(1)}%`, `${s.actRel}/${s.minRel || '-'}`,
+      String(s.doneToday), String(s.unworked1d), String(s.unworked45),
+      `${s.repoVer}/${s.repoTot}`, `${s.payAud}/${s.payTot}`, s.riskLevel,
+    ]),
+  });
+
+  let y = (doc.lastAutoTable?.finalY || 2.5) + 0.25;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text(`Audit Findings & Reprimands (${findings.length})`, M, y);
+  doc.autoTable({
+    startY: y + 0.12,
+    margin: { left: M, right: M },
+    styles: { fontSize: 7.5, cellPadding: 0.04, overflow: 'linebreak' },
+    headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold' },
+    head: [['Date', 'Branch', 'Type', 'Status', 'Summary & Required Action']],
+    body: findings.length
+      ? findings.map((f) => [f.date, f.branchId.replace('br-', '').toUpperCase(), T(f.severity), f.status, T(`${f.summary}${f.actionRequired ? ' | Action: ' + f.actionRequired : ''}`)])
+      : [['-', '-', '-', '-', 'No findings logged.']],
+  });
+  doc.save(`AB-Gadgetz-Audit-Risk-Report-${ym}.pdf`);
 }
 
 document.getElementById('quotaSubTabs')?.addEventListener('click', (e) => {
@@ -9993,6 +10631,7 @@ function renderQuotaFollowUpList() {
         const contactedToday = fuEnt?.date === todayStr;
         const promiseDue = fuEnt?.promiseDate && fuEnt.promiseDate <= todayStr;
         const isAudited = Boolean(state.followupsData?.followupAudits?.[acctKey]?.verified);
+        const isAuditorRole = state.userRole === 'AUDITOR';
         const smsText = encodeURIComponent(
           `Maayong adlaw ${r.customer_name || ''}! Gentle reminder from AB Gadgetz (${branchNames[r.branch_id] || ''}) for Acct ${r.account_no || ''}: Amount Due ${fmtCurrency(r.amountDue)} (${r.monthsDue} mo / ${fmtDelay(r.effDays)} delayed; Total Bal ${fmtCurrency(r.bal)}). Thank you!`
         );
@@ -10017,9 +10656,9 @@ function renderQuotaFollowUpList() {
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:7px;">
               <label style="font-size:10.5px;color:#94a3b8;display:inline-flex;align-items:center;gap:4px;">
                 Promise:
-                <input type="date" class="q-fu-promise" data-key="${acctKey}" value="${fuEnt?.promiseDate || ''}" style="padding:3px 6px;font-size:11px;min-height:0;width:auto;" />
+                <input type="date" class="q-fu-promise" data-key="${acctKey}" value="${fuEnt?.promiseDate || ''}" ${isAuditorRole ? 'disabled' : ''} style="padding:3px 6px;font-size:11px;min-height:0;width:auto;" />
               </label>
-              <input type="text" class="q-fu-note" data-key="${acctKey}" value="${safeNoteAttr}" placeholder="Promise / field visit note..." style="flex:1 1 100%;min-width:0;box-sizing:border-box;padding:4px 7px;font-size:11px;min-height:0;" />
+              <input type="text" class="q-fu-note" data-key="${acctKey}" value="${safeNoteAttr}" ${isAuditorRole ? 'readonly placeholder="No CI note logged..."' : 'placeholder="Promise / field visit note..."'} style="flex:1 1 100%;min-width:0;box-sizing:border-box;padding:4px 7px;font-size:11px;min-height:0;" />
               ${promiseDue ? '<span style="font-size:10px;font-weight:700;color:#dfd09b;background:rgba(214,190,122,0.16);padding:2px 6px;border-radius:999px;">PROMISE DUE</span>' : ''}
               ${fuEnt ? `<span style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:999px;${isAudited ? 'color:#8ecfb0;background:rgba(77,158,122,0.16);' : 'color:#94a3b8;background:rgba(148,163,184,0.14);'}">${isAudited ? '✓ Auditor Verified' : '⏳ Pending Audit'}</span>` : ''}
             </div>
@@ -10029,8 +10668,11 @@ function renderQuotaFollowUpList() {
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 ${cleanPhone ? `<button type="button" class="secondary q-fu-call-btn" data-phone="${cleanPhone}" data-raw="${r.contact_no || cleanPhone}" style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:8px;font-size:11.5px;min-height:0;border:1px solid #2e3846;color:#cbd5e1;">📞 ${r.contact_no}</button>` : '<span class="small muted">No phone</span>'}
-                ${cleanPhone ? `<button type="button" class="secondary q-fu-sms-btn" data-phone="${cleanPhone}" data-sms="${smsText}" style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:8px;font-size:11.5px;min-height:0;border:1px solid rgba(214,190,122,0.45);color:#d6be7a;">💬 SMS</button>` : ''}
-                <button type="button" class="secondary q-mark-followup-btn" data-key="${acctKey}" style="padding:5px 10px;font-size:11.5px;min-height:0;${contactedToday ? 'border-color:rgba(77,158,122,0.55);color:#8ecfb0;' : ''}">${contactedToday ? '✓ Followed Up' : 'Mark Done'}</button>
+                ${!isAuditorRole && cleanPhone ? `<button type="button" class="secondary q-fu-sms-btn" data-phone="${cleanPhone}" data-sms="${smsText}" style="display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:8px;font-size:11.5px;min-height:0;border:1px solid rgba(214,190,122,0.45);color:#d6be7a;">💬 SMS</button>` : ''}
+                ${isAuditorRole
+                  ? (fuEnt ? `<button type="button" class="secondary q-fu-audit-btn" data-key="${acctKey}" data-ver="${isAudited ? '1' : '0'}" style="padding:5px 10px;font-size:11.5px;min-height:0;${isAudited ? 'border-color:rgba(77,158,122,0.55);color:#8ecfb0;' : 'border-color:rgba(214,190,122,0.5);color:#dfd09b;'}">${isAudited ? '✓ Verified' : 'Verify Follow-Up'}</button>` : '<span class="small muted">Unworked by CI</span>')
+                  : `<button type="button" class="secondary q-mark-followup-btn" data-key="${acctKey}" style="padding:5px 10px;font-size:11.5px;min-height:0;${contactedToday ? 'border-color:rgba(77,158,122,0.55);color:#8ecfb0;' : ''}">${contactedToday ? '✓ Followed Up' : 'Mark Done'}</button>`
+                }
               </div>
             </div>
           </div>
@@ -10065,6 +10707,29 @@ function renderQuotaFollowUpList() {
           btn.textContent = '✓ SMS Copied';
           setTimeout(() => { btn.textContent = orig; }, 1500);
         }).catch(() => {});
+      }
+    });
+  });
+
+  listEl.querySelectorAll('.q-fu-audit-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const key = btn.dataset.key;
+      const nextVer = btn.dataset.ver !== '1';
+      btn.disabled = true;
+      try {
+        const res = await api('/api/audits/followup', { method: 'POST', body: JSON.stringify({ key, verified: nextVer }) });
+        if (!state.followupsData) state.followupsData = { followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {} };
+        if (res?.followupAudits) state.followupsData.followupAudits = res.followupAudits;
+        else {
+          if (!state.followupsData.followupAudits) state.followupsData.followupAudits = {};
+          if (nextVer) state.followupsData.followupAudits[key] = { verified: true, by: state.userRole, at: new Date().toISOString() };
+          else delete state.followupsData.followupAudits[key];
+        }
+        renderQuotaFollowUpList();
+        renderQuotas();
+      } catch (e) {
+        alert(e?.message || 'Failed to verify follow-up');
+        btn.disabled = false;
       }
     });
   });
@@ -10443,7 +11108,9 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
                 <div style="text-align:right;flex-shrink:0;">
                   ${it.autoPaid
                     ? `<span style="font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:999px;background:rgba(77,158,122,0.18);color:#8ecfb0;">${it.isRepo ? '✓ Repo’d' : `✓ Paid ${fmtWhole(it.paidAmt)}`}</span>`
-                    : `<button type="button" class="secondary q-tgt-fulfill-btn" data-tk="${it.tk}" data-ful="${it.manualFulfilled ? '1' : '0'}" style="padding:4px 9px;font-size:10.5px;min-height:0;${it.manualFulfilled ? 'border-color:rgba(77,158,122,0.6);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : 'border-color:rgba(214,190,122,0.45);color:#dfd09b;'}">${it.manualFulfilled ? '✓ Fulfilled' : 'Mark Paid/Fulfilled'}</button>`
+                    : state.userRole === 'AUDITOR'
+                      ? `<span style="font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:999px;${it.manualFulfilled ? 'background:rgba(77,158,122,0.18);color:#8ecfb0;' : 'background:rgba(176,91,91,0.18);color:#e29a9a;'}">${it.manualFulfilled ? '✓ Fulfilled' : 'Unpaid'}</span>`
+                      : `<button type="button" class="secondary q-tgt-fulfill-btn" data-tk="${it.tk}" data-ful="${it.manualFulfilled ? '1' : '0'}" style="padding:4px 9px;font-size:10.5px;min-height:0;${it.manualFulfilled ? 'border-color:rgba(77,158,122,0.6);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : 'border-color:rgba(214,190,122,0.45);color:#dfd09b;'}">${it.manualFulfilled ? '✓ Fulfilled' : 'Mark Paid/Fulfilled'}</button>`
                   }
                 </div>
               </div>
@@ -13756,6 +14423,11 @@ function applyRolePermissions() {
     el.classList.toggle('hidden', role !== 'CASHIER');
   });
   document.getElementById('toggleSyncBtn')?.classList.toggle('hidden', !isAdmin);
+  document.getElementById('quotaAuditSubTabBtn')?.classList.toggle('hidden', !(isAdmin || role === 'AUDITOR'));
+  if (role === 'AUDITOR' && !state._auditorSubInit) {
+    state._auditorSubInit = true;
+    setQuotaSubTab('audit');
+  }
   document.getElementById('cashFlowHeaderActions')?.classList.toggle('hidden', !isAdmin || state.activeTab !== 'cashflow');
   document.getElementById('salesHeaderActions')?.classList.toggle('hidden', !isAdmin || state.activeTab !== 'sales');
   document.getElementById('quotaHeaderActions')?.classList.toggle('hidden', state.activeTab !== 'quotas');
