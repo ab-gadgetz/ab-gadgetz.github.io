@@ -235,6 +235,26 @@ async function loginAndFetchPortal(username, password) {
       }
     } catch {}
 
+    const phoneByAcct = new Map();
+    const phoneByName = new Map();
+    try {
+      const custRes = await fetch(`${PORTAL_BASE}/panel/branches/customers/view/${b.portalId}`, { headers: { Cookie: cookieHeader(jar) } });
+      if (custRes.ok) {
+        const custHtml = await custRes.text();
+        for (const tr of custHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+          const tds = extractCells(tr[1]);
+          if (tds.length < 3) continue;
+          const phMatch = String(tds[0] || '').match(/(?:\+?63|0)9\d{9}/);
+          if (!phMatch) continue;
+          const ph = phMatch[0];
+          const acct = String(tds[1] || '').trim().toUpperCase();
+          const nm = String(tds[0] || '').replace(/(?:\+?63|0)9\d{9}.*$/, '').trim().toUpperCase();
+          if (acct) phoneByAcct.set(acct, ph);
+          if (nm) phoneByName.set(nm, ph);
+        }
+      }
+    } catch {}
+
     try {
       const payRes = await fetch(`${PORTAL_BASE}/panel/franchise/payments/${b.portalId}`, { headers: { Cookie: cookieHeader(jar) } });
       if (payRes.ok) {
@@ -242,11 +262,14 @@ async function loginAndFetchPortal(username, password) {
         for (const tr of payHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
           const tds = extractCells(tr[1]);
           if (tds.length < 10 || !/^\d{4}-\d{2}-\d{2}/.test(tds[1])) continue;
+          const acctNo = tds[3];
+          const custName = tds[4];
           livePayments.push({
             pay_id: tr[1].match(/payments\/view\/(\d+)/)?.[1] || '',
             branch_id: b.id, branch_name: b.name, payment_date: tds[1].slice(0, 10),
-            account_no: tds[3], customer_name: tds[4], amount: parseNum(tds[5]),
+            account_no: acctNo, customer_name: custName, amount: parseNum(tds[5]),
             principal: parseNum(tds[6]), interest: parseNum(tds[7]), penalties: parseNum(tds[8]), rebates: parseNum(tds[9]),
+            contact_no: phoneByAcct.get(String(acctNo || '').trim().toUpperCase()) || phoneByName.get(String(custName || '').trim().toUpperCase()) || '',
           });
         }
       }
@@ -360,7 +383,8 @@ async function loginAndFetchPortal(username, password) {
           livePastDues.push({
             branch_id: b.id, branch_name: b.name, release_date: tds[0].slice(0, 10),
             account_no: acct, unit: tds[2] || '', customer_name: tds[3] || '',
-            contact_no: tds[4] || '', barangay: tds[5] || '',
+            contact_no: tds[4] || phoneByAcct.get(String(acct || '').trim().toUpperCase()) || phoneByName.get(String(tds[3] || '').trim().toUpperCase()) || '',
+            barangay: tds[5] || '',
             balance: parseNum(tds[12] || tds[10] || 0),
             days_due: parseInt(String(tds[9] || '0').replace(/[^0-9-]/g, ''), 10) || 0,
             amortization: parseNum(tds[8] || 0),
