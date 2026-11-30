@@ -9092,15 +9092,19 @@ function computeDailyTargetAndActual(branchId, dayIso) {
   const lastDayOfMo = new Date(Date.UTC(dY || 2026, dM || 1, 0)).getUTCDate();
   const targetIdx = (dY || 2026) * 12 + ((dM || 1) - 1);
 
+  const liveTodayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
+  const isFutureDay = dayIso > liveTodayIso;
   const allPays = data.payments || [];
   const rebMap = buildRebateMap(allPays);
-  const paysInMo = allPays.filter((p) => p.branch_id === branchId && String(p.payment_date || '').slice(0, 7) === dayYm);
-  const dayPays = paysInMo
-    .filter((p) => String(p.payment_date || '').slice(0, 10) === dayIso)
-    .sort((a, b) => String(b.payment_date || '').localeCompare(String(a.payment_date || '')));
+  const paysInMo = isFutureDay ? [] : allPays.filter((p) => p.branch_id === branchId && String(p.payment_date || '').slice(0, 7) === dayYm);
+  const dayPays = isFutureDay
+    ? []
+    : paysInMo
+      .filter((p) => String(p.payment_date || '').slice(0, 10) === dayIso)
+      .sort((a, b) => String(b.payment_date || '').localeCompare(String(a.payment_date || '')));
 
-  const dailyActualCash = dayPays.reduce((s, p) => s + (Number(p.amount) || 0), 0);
-  const dailyActualReb = Math.round(dayPays.reduce((s, p) => s + (Number(p.penalties) > 0 ? 0 : (rebMap.get(p) || 0)), 0));
+  const dailyActualCash = isFutureDay ? 0 : dayPays.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const dailyActualReb = isFutureDay ? 0 : Math.round(dayPays.reduce((s, p) => s + (Number(p.penalties) > 0 ? 0 : (rebMap.get(p) || 0)), 0));
   const dailyActualTotal = dailyActualCash + dailyActualReb;
 
   const paidByAcct = new Map();
@@ -9216,13 +9220,14 @@ function renderQuotas() {
   for (const b of branchDefs) {
     actuals[b.id] = { relCount: 0, relPrincipal: 0, relFinanced: 0, rel46: 0, rel712: 0, collAmount: 0, collCount: 0, penaltiesAmount: 0, rebatesAmount: 0, detectedRebateCredit: 0, repoCount: 0, repoAmount: 0, repoMonthlyDed: 0, schedMonthlyDue: 0, sched46: 0, sched712: 0, activeBomCount: 0 };
   }
+  const isFutureMonth = ym > todayStr.slice(0, 7);
   for (const i of data.installments || []) {
     const a = actuals[i.branch_id];
     if (!a) continue;
     const sd = String(i.sale_date || '');
     const dt = sd.slice(0, 7);
     const term = Number(i.term) || 0;
-    if (dt === ym) {
+    if (!isFutureMonth && dt === ym) {
       const prin = Number(i.principal_amount) || 0;
       const fin = Number(i.amount) || 0; // amount in portal_installments is already the financed contract balance (monthly * term) after downpayment
       a.relCount++;
@@ -9243,7 +9248,7 @@ function renderQuotas() {
   }
   const pdByAcct = new Map((data.pastDues || []).map((pd) => [`${pd.branch_id}::${String(pd.account_no || '').trim()}`, pd]));
   const rebMap = buildRebateMap(data.payments);
-  for (const p of data.payments || []) {
+  for (const p of (isFutureMonth ? [] : (data.payments || []))) {
     const dt = String(p.payment_date || '').slice(0, 7);
     if (dt !== ym || !actuals[p.branch_id]) continue;
     const a = actuals[p.branch_id];
@@ -10527,11 +10532,9 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
       const daysLeft = isCurMo ? Math.max(1, lastDayOfMo - Number(liveTodayStr.slice(8, 10)) + 1) : isPastMo ? 1 : lastDayOfMo;
       const needMin = ctx.minRel > 0 ? Math.max(0, ctx.minRel - ctx.actRel) : 0;
       const needMax = ctx.maxRel > 0 ? Math.max(0, ctx.maxRel - ctx.actRel) : 0;
-      const dailyOrdText = needMin > 0
-        ? `${Math.ceil(needMin / daysLeft)}/day (Min)${needMax > 0 ? ` • ${Math.ceil(needMax / daysLeft)}/day (Max)` : ''}`
-        : needMax > 0
-          ? `${Math.ceil(needMax / daysLeft)}/day (to Max)`
-          : (ctx.maxRel > 0 ? '✓ Max Met' : '—');
+      const dailyOrdText = ctx.maxRel > 0
+        ? (needMax > 0 ? `${Math.ceil(needMax / daysLeft)}/day (Max)` : '✓ Max Met')
+        : (ctx.minRel > 0 ? (needMin > 0 ? `${Math.ceil(needMin / daysLeft)}/day (Min)` : '✓ Min Met') : '—');
       const dailyReqColl = hitQuota ? 0 : (collRem / daysLeft);
       const urgencyBadge = isPastMo
         ? '<span style="background:rgba(176,91,91,0.22);color:#fca5a5;border:1px solid rgba(176,91,91,0.45);font-size:9px;font-weight:700;padding:1px 6px;border-radius:999px;">MONTH ENDED</span>'
@@ -11305,6 +11308,7 @@ function computeMonthlyDailySchedule(branchId, ym, row) {
     const adjCollTarget = remQuota / remDays;
     const adjMinRel = minRel > 0 ? Math.ceil(remMin / remDays) : 0;
     const adjMaxRel = maxRel > 0 ? Math.ceil(remMax / remDays) : 0;
+    const targetRel = maxRel > 0 ? adjMaxRel : adjMinRel;
 
     const actRel = isFuture ? null : (relByDay[d] || 0);
     const actCash = isFuture ? null : (cashByDay[d] || 0);
@@ -11320,7 +11324,7 @@ function computeMonthlyDailySchedule(branchId, ym, row) {
     const dayLabel = new Date(Date.UTC(mY, mM - 1, d)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
     days.push({
       d, dayStr, dayLabel, isDone, isToday, isFuture,
-      adjCollTarget, adjMinRel, adjMaxRel,
+      adjCollTarget, adjMinRel, adjMaxRel, targetRel,
       actRel, actCash, actReb, actColl, payCount,
       remQuotaAfter: isFuture ? remQuota : Math.max(0, monthlyQuota - cumPrevColl),
     });
@@ -11329,8 +11333,10 @@ function computeMonthlyDailySchedule(branchId, ym, row) {
   return {
     branchId, branchName: row.b?.name || branchId, ym, liveTodayStr, lastDayOfMo,
     monthlyQuota, minRel, maxRel,
-    mtdRel: row.a?.relCount ?? mtdRelThroughToday,
-    mtdColl: row.collForQuota ?? mtdCollThroughToday,
+    targetRelGoal: maxRel > 0 ? maxRel : minRel,
+    targetRelLabel: maxRel > 0 ? 'Max' : 'Min',
+    mtdRel: ym > curYm ? 0 : (row.a?.relCount ?? mtdRelThroughToday),
+    mtdColl: ym > curYm ? 0 : (row.collForQuota ?? mtdCollThroughToday),
     days,
   };
 }
@@ -11361,9 +11367,9 @@ function downloadDailySchedulePdf(branchId, ym, row) {
   doc.setFontSize(14);
   doc.text(`${sched.branchName} Branch - ${monthTitle}`, M, 0.56);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(8.2);
   doc.setTextColor(180, 192, 208);
-  doc.text(`Targets adjust daily from prior days' actual releases & collections | As of ${sched.liveTodayStr}`, M, 0.78);
+  doc.text(`Target: ${sched.targetRelLabel} Release (${sched.targetRelGoal} orders) & 100% Quota (cash + 2.5% rebates, excl. penalties) | As of ${sched.liveTodayStr}`, M, 0.78);
 
   let y = 1.12;
   doc.setFillColor(243, 245, 248);
@@ -11371,22 +11377,22 @@ function downloadDailySchedulePdf(branchId, ym, row) {
   doc.setTextColor(30, 41, 59);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.text(`Monthly Quota: ${fmtPhp(sched.monthlyQuota)}`, M + 0.12, y + 0.18);
-  doc.text(`Min / Max Release: ${sched.minRel} / ${sched.maxRel} orders`, M + 2.85, y + 0.18);
-  doc.text(`MTD Actuals: ${sched.mtdRel} orders | ${fmtPhp(sched.mtdColl)}`, M + 5.15, y + 0.18);
+  doc.text(`100% Quota: ${fmtPhp(sched.monthlyQuota)}`, M + 0.12, y + 0.18);
+  doc.text(`Target Release (${sched.targetRelLabel}): ${sched.targetRelGoal} orders (Min ${sched.minRel})`, M + 2.55, y + 0.18);
+  doc.text(`MTD Actuals: ${sched.mtdRel} orders | ${fmtPhp(sched.mtdColl)}`, M + 5.25, y + 0.18);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(90, 102, 118);
   const remQ = Math.max(0, sched.monthlyQuota - sched.mtdColl);
-  doc.text(`Remaining to Quota: ${fmtPhp(remQ)} | Remaining Releases: ${Math.max(0, sched.minRel - sched.mtdRel)} (Min) / ${Math.max(0, sched.maxRel - sched.mtdRel)} (Max)`, M + 0.12, y + 0.35);
+  doc.text(`Remaining to 100% Quota: ${fmtPhp(remQ)} | Remaining Releases: ${Math.max(0, sched.targetRelGoal - sched.mtdRel)} (${sched.targetRelLabel}) / ${Math.max(0, sched.minRel - sched.mtdRel)} (Min)`, M + 0.12, y + 0.35);
 
   y += 0.56;
   const cols = [
     { label: 'Day', x: M + 0.06, align: 'left' },
-    { label: 'Adj. Rel (Min/Max)', x: M + 1.25, align: 'center' },
-    { label: 'Act. Rel', x: M + 2.45, align: 'center' },
-    { label: 'Adj. Coll. Target', x: M + 4.35, align: 'right' },
-    { label: 'Act. Collection', x: M + 5.95, align: 'right' },
+    { label: `Target Rel (${sched.targetRelLabel})`, x: M + 1.65, align: 'center' },
+    { label: 'Act. Rel', x: M + 2.75, align: 'center' },
+    { label: 'Target Coll. (100%)', x: M + 4.45, align: 'right' },
+    { label: 'Act. Coll. (+Reb)', x: M + 6.00, align: 'right' },
     { label: 'Daily Status', x: M + CW - 0.06, align: 'right' },
   ];
 
@@ -11412,14 +11418,12 @@ function downloadDailySchedulePdf(branchId, ym, row) {
     doc.line(M, y + rowH, M + CW, y + rowH);
 
     const dayTxt = rowD.isToday ? `${rowD.dayLabel} (Today)` : rowD.dayLabel;
-    const relTargetTxt = sched.maxRel <= 0 && sched.minRel <= 0
+    const relTargetTxt = sched.targetRelGoal <= 0
       ? '-'
-      : (rowD.adjMinRel === 0 && rowD.adjMaxRel === 0)
-        ? 'Met'
-        : `${rowD.adjMinRel} / ${rowD.adjMaxRel}`;
-    const actRelTxt = rowD.isFuture ? '-' : String(rowD.actRel);
+      : (rowD.targetRel <= 0 ? 'Met' : String(rowD.targetRel));
+    const actRelTxt = rowD.isFuture ? '0' : String(rowD.actRel);
     const collTargetTxt = sched.monthlyQuota <= 0 ? '-' : (rowD.adjCollTarget <= 0 ? 'Met' : fmtPhp(rowD.adjCollTarget));
-    const actCollTxt = rowD.isFuture ? '-' : fmtPhp(rowD.actColl);
+    const actCollTxt = rowD.isFuture ? fmtPhp(0) : fmtPhp(rowD.actColl);
     let statusTxt = 'UPCOMING';
     let stColor = [100, 116, 139];
     if (!rowD.isFuture) {
@@ -11454,8 +11458,8 @@ function downloadDailySchedulePdf(branchId, ym, row) {
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.2);
-  doc.text('MONTH TOTAL / MTD', cols[0].x, y + 0.21, { align: cols[0].align });
-  doc.text(`${sched.minRel} / ${sched.maxRel}`, cols[1].x, y + 0.21, { align: cols[1].align });
+  doc.text('TOTAL / MTD', cols[0].x, y + 0.21, { align: cols[0].align });
+  doc.text(String(sched.targetRelGoal), cols[1].x, y + 0.21, { align: cols[1].align });
   doc.text(String(sched.mtdRel), cols[2].x, y + 0.21, { align: cols[2].align });
   doc.text(fmtPhp(sched.monthlyQuota), cols[3].x, y + 0.21, { align: cols[3].align });
   doc.text(fmtPhp(sched.mtdColl), cols[4].x, y + 0.21, { align: cols[4].align });
@@ -11491,22 +11495,22 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     const remMin = Math.max(0, sched.minRel - sched.mtdRel);
     const remMax = Math.max(0, sched.maxRel - sched.mtdRel);
     if (titleEl) titleEl.textContent = `${brName} — Daily Release & Collection Schedule (${ym})`;
-    if (subEl) subEl.textContent = `Quota: ${fmtCurrency(sched.monthlyQuota)} • Min/Max Releases: ${sched.minRel}/${sched.maxRel} • MTD: ${sched.mtdRel} orders, ${fmtCurrency(sched.mtdColl)}`;
+    if (subEl) subEl.textContent = `100% Quota: ${fmtCurrency(sched.monthlyQuota)} • Target (${sched.targetRelLabel}): ${sched.targetRelGoal} orders (Min ${sched.minRel}) • MTD: ${sched.mtdRel} orders, ${fmtCurrency(sched.mtdColl)}`;
     if (formulaEl) {
-      formulaEl.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span><strong>Auto-Adjusting Daily Plan:</strong> Each day's target adjusts from prior days' actual releases and collections (Remaining: <code>${remMin}</code> Min / <code>${remMax}</code> Max orders • <code>${fmtCurrency(remQuota)}</code> collection).</span><button type="button" class="secondary q-sched-modal-pdf" style="padding:4px 10px;font-size:11px;min-height:0;">📄 Download Branch PDF</button></div>`;
+      formulaEl.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span><strong>Auto-Adjusting Daily Plan (${sched.targetRelLabel} Release &amp; 100% Quota):</strong> Targets adjust daily from prior days' actual releases and cash + 2.5% rebates (penalties excluded). Remaining: <code>${Math.max(0, sched.targetRelGoal - sched.mtdRel)}</code> ${sched.targetRelLabel} orders • <code>${fmtCurrency(remQuota)}</code> collection.</span><button type="button" class="secondary q-sched-modal-pdf" style="padding:4px 10px;font-size:11px;min-height:0;">📄 Download Branch PDF</button></div>`;
       formulaEl.querySelector('.q-sched-modal-pdf')?.addEventListener('click', () => downloadDailySchedulePdf(branchId, ym, row));
     }
-    bodyEl.innerHTML = `<table class="data-table drill-table"><thead><tr><th>Day</th><th style="text-align:center;">Adj. Rel (Min/Max)</th><th style="text-align:center;">Act. Rel</th><th style="text-align:right;">Adj. Coll. Target</th><th style="text-align:right;">Act. Coll.</th><th style="text-align:right;">Daily Status</th></tr></thead><tbody>${
+    bodyEl.innerHTML = `<table class="data-table drill-table"><thead><tr><th>Day</th><th style="text-align:center;">Target Rel (${sched.targetRelLabel})</th><th style="text-align:center;">Act. Rel</th><th style="text-align:right;">Target Coll. (100%)</th><th style="text-align:right;">Act. Coll. (+Reb)</th><th style="text-align:right;">Daily Status</th></tr></thead><tbody>${
       sched.days.map((dRow) => {
-        const relTgt = (sched.minRel <= 0 && sched.maxRel <= 0)
+        const relTgt = sched.targetRelGoal <= 0
           ? '—'
-          : (dRow.adjMinRel === 0 && dRow.adjMaxRel === 0)
+          : dRow.targetRel <= 0
             ? '<span style="color:#8ecfb0;">✓ Met</span>'
-            : `${dRow.adjMinRel} / ${dRow.adjMaxRel}`;
-        const actRelHtml = dRow.isFuture ? '<span style="color:#64748b;">—</span>' : `<strong>${dRow.actRel}</strong>`;
+            : String(dRow.targetRel);
+        const actRelHtml = dRow.isFuture ? '<span style="color:#64748b;">0</span>' : `<strong>${dRow.actRel}</strong>`;
         const collTgtHtml = sched.monthlyQuota <= 0 ? '—' : (dRow.adjCollTarget <= 0 ? '<span style="color:#8ecfb0;">✓ Met</span>' : fmtCurrency(dRow.adjCollTarget));
         const actCollHtml = dRow.isFuture
-          ? '<span style="color:#64748b;">—</span>'
+          ? `<span style="color:#64748b;">${fmtCurrency(0)}</span>`
           : `<strong>${fmtCurrency(dRow.actColl)}</strong>${dRow.actReb > 0 ? `<div style="font-size:9.5px;color:#8ecfb0;">+${fmtWhole(dRow.actReb)} reb.</div>` : ''}`;
         let statusHtml = '<span style="color:#64748b;font-size:10.5px;">Upcoming</span>';
         if (!dRow.isFuture) {
@@ -11530,7 +11534,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       }).join('')
     }</tbody><tfoot><tr style="background:#151b23;font-weight:700;">
       <td>TOTAL / MTD</td>
-      <td style="text-align:center;">${sched.minRel} / ${sched.maxRel}</td>
+      <td style="text-align:center;">${sched.targetRelGoal}</td>
       <td style="text-align:center;">${sched.mtdRel}</td>
       <td class="drill-money">${fmtCurrency(sched.monthlyQuota)}</td>
       <td class="drill-money" style="color:#8ecfb0;">${fmtCurrency(sched.mtdColl)}</td>
