@@ -8928,9 +8928,13 @@ function getEffectiveDaysDue(pd) {
 function getLocalBranchQuotas() {
   try {
     const d = JSON.parse(localStorage.getItem('ab_branch_quotas_v1') || '{}');
-    return { updatedAt: d.updatedAt || null, months: d.months && typeof d.months === 'object' ? d.months : {} };
+    return {
+      updatedAt: d.updatedAt || null,
+      months: d.months && typeof d.months === 'object' ? d.months : {},
+      visibleMonths: d.visibleMonths && typeof d.visibleMonths === 'object' ? d.visibleMonths : {},
+    };
   } catch {
-    return { updatedAt: null, months: {} };
+    return { updatedAt: null, months: {}, visibleMonths: {} };
   }
 }
 
@@ -8945,7 +8949,11 @@ async function pushBranchQuotasToGh(quotasObj, token) {
   const apiUrl = `https://api.github.com/repos/${repo}/contents/public/branch-quotas.json`;
   const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' };
   let sha;
-  let merged = { updatedAt: new Date().toISOString(), months: { ...(quotasObj.months || {}) } };
+  let merged = {
+    updatedAt: new Date().toISOString(),
+    months: { ...(quotasObj.months || {}) },
+    visibleMonths: { ...(quotasObj.visibleMonths || {}) },
+  };
   const getRes = await fetch(apiUrl, { headers });
   if (getRes.ok) {
     const info = await getRes.json();
@@ -8959,6 +8967,9 @@ async function pushBranchQuotasToGh(quotasObj, token) {
           m[ym] = { ...(m[ym] || {}), ...brMap };
         }
         merged.months = m;
+      }
+      if (existing?.visibleMonths && typeof existing.visibleMonths === 'object') {
+        merged.visibleMonths = { ...existing.visibleMonths, ...(quotasObj.visibleMonths || {}) };
       }
     } catch {}
   }
