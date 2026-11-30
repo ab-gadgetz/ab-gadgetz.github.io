@@ -8980,6 +8980,7 @@ function renderQuotas() {
                 <input type="number" class="q-bom-quota" value="${savedBomQuota || ''}" min="0" step="0.01" placeholder="${estBomQ || '0'}" style="padding:5px 7px;font-size:12px;border-color:var(--gold);" />
               </div>
               ${estBomQ > 0 ? `<button type="button" class="secondary q-est-btn" data-b46="${estBom46}" data-b712="${estBom712}" data-bq="${estBomQ}" style="padding:6px 8px;font-size:11px;" title="Fill ${bomLabelDate} Balance & Quota before day-1 transactions">Est. ${bomLabelDate}</button>` : ''}
+              <button type="button" class="secondary q-suggest-rel-btn" data-branch="${b.id}" style="padding:6px 8px;font-size:11px;" title="Auto-suggest practical Min/Max Release from trailing avg, CI count &amp; phone stock">✨ Auto-Suggest</button>
               <button type="button" class="q-save-btn" style="padding:6px 12px;font-size:11.5px;">SAVE</button>
             </div>
             <div class="q-save-msg small" style="margin-top:4px;color:var(--gold-bright);"></div>
@@ -9114,6 +9115,38 @@ function renderQuotas() {
         if (b46El) b46El.value = btn.dataset.b46 || '';
         if (b712El) b712El.value = btn.dataset.b712 || '';
         if (bqEl) bqEl.value = btn.dataset.bq || '';
+      });
+
+      card.querySelector('.q-suggest-rel-btn')?.addEventListener('click', () => {
+        const ci = Math.max(1, parseInt(card.querySelector('.q-ci-count')?.value || '1', 10) || 1);
+        const byMo = {};
+        for (const inst of data.installments || []) {
+          if (inst.branch_id !== bid) continue;
+          const m = String(inst.sale_date || '').slice(0, 7);
+          if (!m || m >= ym) continue;
+          byMo[m] = (byMo[m] || 0) + 1;
+        }
+        const recent = Object.entries(byMo).sort((x, y) => y[0].localeCompare(x[0])).slice(0, 6);
+        const avg = recent.length ? recent.reduce((s, x) => s + x[1], 0) / recent.length : ci * 25;
+        let phoneStock = 0;
+        for (const it of state.inventory?.items || []) {
+          if (it.product_type === 'Accessories') continue;
+          phoneStock += Number(it.byBranch?.[bid]?.qtyAvailable) || 0;
+        }
+        let sugMin = Math.max(10, Math.min(ci * 30, Math.round(avg)));
+        let sugMax = Math.max(sugMin + 4, Math.min(ci * 34, Math.round(avg * 1.12)));
+        if (phoneStock > 0) {
+          sugMin = Math.min(sugMin, phoneStock);
+          sugMax = Math.max(sugMin, Math.min(sugMax, phoneStock));
+        }
+        const minEl = card.querySelector('.q-min-rel');
+        const maxEl = card.querySelector('.q-max-rel');
+        if (minEl) minEl.value = String(sugMin);
+        if (maxEl) maxEl.value = String(sugMax);
+        const msgEl = card.querySelector('.q-save-msg');
+        if (msgEl) {
+          msgEl.textContent = `Suggested Min ${sugMin} / Max ${sugMax} (${recent.length}-mo avg: ${Math.round(avg)}, ${ci} CI${ci > 1 ? 's' : ''}, ${phoneStock} phones in stock). Click SAVE to apply.`;
+        }
       });
 
       card.querySelector('.q-save-btn')?.addEventListener('click', async () => {
