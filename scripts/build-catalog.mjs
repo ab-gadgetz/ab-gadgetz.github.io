@@ -345,18 +345,24 @@ async function loginAndFetchPortal(username, password) {
     }
 
     try {
-      const pdRes = await fetch(`${PORTAL_BASE}/panel/pastdues/${b.portalId}/all`, { headers: { Cookie: cookieHeader(jar) } });
-      if (pdRes.ok) {
+      const seenPd = new Set();
+      for (const pdPath of [`/panel/pastdues/${b.portalId}/all`, `/panel/pastdues/${b.portalId}/3`]) {
+        const pdRes = await fetch(`${PORTAL_BASE}${pdPath}`, { headers: { Cookie: cookieHeader(jar) } });
+        if (!pdRes.ok) continue;
         const pdHtml = await pdRes.text();
         for (const tr of pdHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
           const tds = extractCells(tr[1]);
           if (tds.length < 6 || !/^\d{4}-\d{2}-\d{2}/.test(tds[0])) continue;
+          const acct = tds[1] || '';
+          const dedupeKey = `${b.id}::${acct || tds[3] || ''}`;
+          if (seenPd.has(dedupeKey)) continue;
+          seenPd.add(dedupeKey);
           livePastDues.push({
             branch_id: b.id, branch_name: b.name, release_date: tds[0].slice(0, 10),
-            account_no: tds[1] || '', unit: tds[2] || '', customer_name: tds[3] || '',
+            account_no: acct, unit: tds[2] || '', customer_name: tds[3] || '',
             contact_no: tds[4] || '', barangay: tds[5] || '',
             balance: parseNum(tds[12] || tds[10] || 0),
-            days_due: parseInt(String(tds[9] || '0').replace(/[^0-9]/g, ''), 10) || 0,
+            days_due: parseInt(String(tds[9] || '0').replace(/[^0-9-]/g, ''), 10) || 0,
             amortization: parseNum(tds[8] || 0),
             amount_due: parseNum(tds[10] || 0),
             months_due: parseInt(String(tds[11] || '0').replace(/[^0-9]/g, ''), 10) || 0,

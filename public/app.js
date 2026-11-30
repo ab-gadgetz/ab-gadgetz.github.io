@@ -8879,19 +8879,29 @@ function renderQuotas() {
             if (ent?.promiseDate && ent.promiseDate <= todayStr) promisesDueToday++;
           }
           const bucketStats = {
-            '1-30': { c: 0, sum: 0, label: '1–30d' },
-            '31-60': { c: 0, sum: 0, label: '31–60d' },
-            '61-90': { c: 0, sum: 0, label: '61–90d' },
-            '91-180': { c: 0, sum: 0, label: '91–180d' },
-            '180+': { c: 0, sum: 0, label: '180+d' },
+            '3-before': { c: 0, sum: 0, label: '3 Days Before Due', color: '#8ecfb0' },
+            '1-day': { c: 0, sum: 0, label: '1 Day Due', color: '#60a5fa' },
+            '1-44': { c: 0, sum: 0, label: '1–44 Days Due', color: '#dfd09b' },
+            '45+': { c: 0, sum: 0, label: 'Advice to Deposit', color: '#e29a9a' },
           };
           for (const pd of brPastDues) {
-            const d = getEffectiveDaysDue(pd);
-            const bal = Number(pd.balance) || 0;
-            const k = getAgingTier(d).key;
-            if (bucketStats[k]) {
-              bucketStats[k].c++;
-              bucketStats[k].sum += enrichPastDueRow(pd).amountDue;
+            const rawD = Number(pd.days_due) || 0;
+            const dueAmt = enrichPastDueRow(pd).amountDue;
+            if (rawD <= 0) {
+              bucketStats['3-before'].c++;
+              bucketStats['3-before'].sum += dueAmt;
+            } else {
+              if (rawD === 1) {
+                bucketStats['1-day'].c++;
+                bucketStats['1-day'].sum += dueAmt;
+              }
+              if (rawD <= 44) {
+                bucketStats['1-44'].c++;
+                bucketStats['1-44'].sum += dueAmt;
+              } else {
+                bucketStats['45+'].c++;
+                bucketStats['45+'].sum += dueAmt;
+              }
             }
           }
           const [mY, mM] = ym.split('-').map(Number);
@@ -8915,7 +8925,7 @@ function renderQuotas() {
             .filter(([, st]) => st.c > 0)
             .map(([k, st]) => `
               <button type="button" class="secondary q-aging-open-btn" data-branch="${b.id}" data-tier="${k}" style="text-align:left;padding:6px 8px;border-radius:8px;background:#151b23;border:1px solid #28313e;min-height:0;cursor:pointer;">
-                <div style="font-size:10.5px;font-weight:700;color:#dfd09b;">${st.label} (${st.c})</div>
+                <div style="font-size:10.5px;font-weight:700;color:${st.color || '#dfd09b'};">${st.label} (${st.c})</div>
                 <div style="font-size:11.5px;font-weight:700;color:#e2e8f0;">${fmtCurrency(st.sum)}</div>
               </button>
             `).join('');
@@ -8929,8 +8939,8 @@ function renderQuotas() {
                 </div>
                 ${brPastDues.length ? `
                   <div style="display:flex;gap:5px;align-items:center;">
-                    <button type="button" class="secondary q-followup-pdf-btn" data-branch="${b.id}" style="padding:4px 8px;font-size:11px;min-height:0;" title="Download PDF of all aged groups and actions">📄 PDF</button>
-                    <button type="button" class="secondary q-followup-btn" data-branch="${b.id}" style="padding:4px 9px;font-size:11px;border-color:rgba(214,190,122,0.45);color:#dfd09b;min-height:0;">📲 All (${brPastDues.length})</button>
+                    <button type="button" class="secondary q-followup-pdf-btn" data-branch="${b.id}" style="padding:4px 8px;font-size:11px;min-height:0;" title="Download PDF of all past-due groups and actions">📄 PDF</button>
+                    <button type="button" class="secondary q-followup-btn" data-branch="${b.id}" style="padding:4px 9px;font-size:11px;border-color:rgba(214,190,122,0.45);color:#dfd09b;min-height:0;">📲 Overall (${brPastDues.filter((pd) => (Number(pd.days_due) || 0) >= 1).length})</button>
                   </div>` : ''}
               </div>
               <div style="font-size:11.5px;line-height:1.5;color:#cbd5e1;margin-bottom:${ageButtons ? '8px' : '0'};">
@@ -9041,13 +9051,13 @@ function renderQuotas() {
 
   cardsEl.querySelectorAll('.q-followup-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      openQuotaFollowUpModal(btn.dataset.branch, 'PRIORITY');
+      openQuotaFollowUpModal(btn.dataset.branch, 'ALL');
     });
   });
 
   cardsEl.querySelectorAll('.q-aging-open-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      openQuotaFollowUpModal(btn.dataset.branch, btn.dataset.tier || '1-30');
+      openQuotaFollowUpModal(btn.dataset.branch, btn.dataset.tier || '1-44');
     });
   });
 
@@ -9239,11 +9249,10 @@ function renderQuotaCiSummary() {
       : branchDefs;
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
   const tierDefs = [
-    { key: '1-30', label: '1–30d (Call/SMS)' },
-    { key: '31-60', label: '31–60d (Field Visit)' },
-    { key: '61-90', label: '61–90d (Final Demand)' },
-    { key: '91-180', label: '91–180d (Priority Repo)' },
-    { key: '180+', label: '180+d (Write-Off/Legal)' },
+    { key: '3-before', label: '3 Days Before Due' },
+    { key: '1-day', label: '1 Day Due' },
+    { key: '1-44', label: '1–44 Days Due' },
+    { key: '45+', label: 'Advice to Deposit (45+d)' },
   ];
   const fuLog = getFollowUpLog();
   const auditMap = state.followupsData?.followupAudits || {};
@@ -9260,17 +9269,21 @@ function renderQuotaCiSummary() {
     const byTier = Object.fromEntries(tierDefs.map((t) => [t.key, { total: 0, due: 0, done: 0, promise: 0, ver: 0 }]));
     const tot = { total: 0, due: 0, done: 0, promise: 0, ver: 0 };
     for (const r of bRows) {
-      const st = byTier[r.tierKey];
-      if (st) {
+      const keys = r.rawDays <= 0 ? ['3-before'] : (r.rawDays === 1 ? ['1-day', '1-44'] : r.rawDays <= 44 ? ['1-44'] : ['45+']);
+      for (const k of keys) {
+        const st = byTier[k];
+        if (!st) continue;
         st.total++; st.due += r.amountDue;
         if (r._fu) st.done++;
         if (r._fu?.promiseDate) st.promise++;
         if (r._fu && r._ver) st.ver++;
       }
-      tot.total++; tot.due += r.amountDue;
-      if (r._fu) tot.done++;
-      if (r._fu?.promiseDate) tot.promise++;
-      if (r._fu && r._ver) tot.ver++;
+      if (r.rawDays >= 1) {
+        tot.total++; tot.due += r.amountDue;
+        if (r._fu) tot.done++;
+        if (r._fu?.promiseDate) tot.promise++;
+        if (r._fu && r._ver) tot.ver++;
+      }
     }
     return `
       <div class="sub-panel" style="padding:10px 12px;">
@@ -9317,7 +9330,10 @@ function renderQuotaCiSummary() {
 
   let filteredAudit = doneRowsAll.filter((r) => {
     if (ciSummaryBranchFilter !== 'ALL' && r.branch_id !== ciSummaryBranchFilter) return false;
-    if (ciSummaryTierFilter !== 'ALL' && r.tierKey !== ciSummaryTierFilter) return false;
+    if (ciSummaryTierFilter !== 'ALL') {
+      if (ciSummaryTierFilter === '1-day') { if (r.rawDays !== 1) return false; }
+      else if (r.tierKey !== ciSummaryTierFilter) return false;
+    }
     if (ciSummaryStatusFilter === 'NEEDS_AUDIT' && r._ver) return false;
     if (ciSummaryStatusFilter === 'VERIFIED' && !r._ver) return false;
     if (ciSummaryStatusFilter === 'PROMISES_DUE' && !(r._fu?.promiseDate && r._fu.promiseDate <= todayStr)) return false;
@@ -9708,48 +9724,40 @@ async function toggleFollowUpMark(acctKey) {
 }
 
 const FOLLOWUP_ACTION_GUIDE = {
-  PRIORITY: {
-    title: 'Quickest To Collect (1–60 Days Past Due)',
-    action: 'Prioritize 1–30d calls/SMS first, then schedule 31–60d barangay field visits to secure immediate cash payments.',
-    markDoneWhen: 'Call/SMS (1–30d) or barangay visit (31–60d) is completed AND Promise Date or outcome Note is logged.',
+  '3-before': {
+    title: '3 Days Before Due — Preventive On-Time Reminder',
+    action: 'Call & SMS 3 days before due date. Remind customer of upcoming due and offer 2.5% On-Time Rebate if paid on or before due date.',
+    markDoneWhen: 'Preventive reminder (Call/SMS) is sent AND customer’s confirmed payment date or Note is logged.',
   },
-  '1-30': {
-    title: '1–30 Days Past Due — SMS / Call Reminder',
-    action: 'Call & SMS today. Remind customer of balance due + est. penalty, and offer 2.5% rebate on current/on-time dues. Lock in exact payment date.',
-    markDoneWhen: 'Customer is called/SMS’d AND Promise Date or call outcome (e.g. "Answered, promised Nov 30" / "No answer, SMS sent") is logged.',
+  '1-day': {
+    title: '1 Day Due — Immediate Follow-Up',
+    action: 'Call & SMS immediately today (1 day overdue). Remind customer of amount due + est. penalty and lock in payment today.',
+    markDoneWhen: 'Customer is contacted today AND Promise Date (today/tomorrow) or call outcome Note is logged.',
   },
-  '31-60': {
-    title: '31–60 Days Past Due — CI Field Visit & Follow-Up',
-    action: 'Conduct barangay CI field visit, verify unit possession & borrower status, and collect partial/full payment with signed commitment.',
-    markDoneWhen: 'Barangay field visit is done, unit possession is verified, AND signed Promise Date or visit result is logged.',
+  '1-44': {
+    title: '1–44 Days Due — Call/SMS & Field Visit',
+    action: 'Call & SMS for 1–30d; conduct barangay CI field visit for 31–44d to verify unit possession and collect payment before Advice to Deposit.',
+    markDoneWhen: 'Call/SMS (1–30d) or field visit (31–44d) is completed AND Promise Date or visit outcome Note is logged.',
   },
-  '61-90': {
-    title: '61–90 Days Past Due — Final Demand Notice',
-    action: 'Serve formal Final Demand Notice in person, warn of unit pull-out/repo, and set strict 7-day settlement deadline.',
-    markDoneWhen: 'Final Demand Notice is personally served (7-day deadline) AND date served + borrower response is logged.',
-  },
-  '91-180': {
-    title: '91–180 Days Past Due — Priority Repo / Unit Pull-Out',
-    action: 'Execute priority unit pull-out / repossession or restructure full settlement with co-maker/guarantor.',
-    markDoneWhen: 'Unit is pulled out (Repo Slip + IMEI submitted) OR co-maker/guarantor settlement Promise Date is logged.',
-  },
-  '180+': {
-    title: '180+ Days Past Due — Write-Off / Legal Recovery',
-    action: 'Escalate for legal demand / small claims recovery or coordinate voluntary unit surrender to recover residual value.',
-    markDoneWhen: 'Legal/small-claims demand is endorsed OR voluntary surrender / whereabouts verification is logged in Note.',
+  '45+': {
+    title: 'Advice to Deposit (45+ Days Due) — Demand / Pull-Out',
+    action: 'Serve Advice to Deposit / Final Demand Notice in person, warn of unit pull-out/repo, or execute priority repo / co-maker settlement.',
+    markDoneWhen: 'Advice to Deposit is served, unit is pulled out (Repo Slip + IMEI), OR co-maker settlement Promise Date is logged.',
   },
   ALL: {
-    title: 'All Past-Due Accounts',
-    action: 'Work from newest (1–30d) to oldest (180+d): Call/SMS → Field Visit → Final Demand → Priority Repo.',
-    markDoneWhen: 'Required action for the account’s aged tier is completed AND Promise Date or Note is logged for Auditor check.',
+    title: 'Overall Past-Due Accounts',
+    action: 'Work in priority order: 3 Days Before Due → 1 Day Due → 1–44 Days Due → Advice to Deposit (45+d).',
+    markDoneWhen: 'Required action for the account’s Web AB category is completed AND Promise Date or Note is logged for Auditor check.',
   },
 };
 
 function fmtDelay(days) {
-  const d = Math.max(0, Math.round(Number(days) || 0));
-  const y = Math.floor(d / 365);
-  const m = Math.floor((d % 365) / 30);
-  const dd = (d % 365) % 30;
+  const raw = Math.round(Number(days) || 0);
+  if (raw < 0) return `${Math.abs(raw)}d before due`;
+  if (raw === 0) return 'Due today';
+  const y = Math.floor(raw / 365);
+  const m = Math.floor((raw % 365) / 30);
+  const dd = (raw % 365) % 30;
   const parts = [];
   if (y) parts.push(y + 'y');
   if (y || m) parts.push(m + 'm');
@@ -9758,18 +9766,21 @@ function fmtDelay(days) {
 }
 
 function enrichPastDueRow(pd) {
-  const effDays = getEffectiveDaysDue(pd);
-  const tier = getAgingTier(effDays);
+  const rawDays = Number(pd?.days_due) || 0;
+  const effDays = rawDays < 0 ? rawDays : getEffectiveDaysDue(pd);
+  const tierKey = rawDays <= 0 ? '3-before' : (rawDays <= 44 ? '1-44' : '45+');
+  const guideKey = rawDays <= 0 ? '3-before' : (rawDays === 1 ? '1-day' : rawDays <= 44 ? '1-44' : '45+');
+  const tierAction = (FOLLOWUP_ACTION_GUIDE[guideKey] || FOLLOWUP_ACTION_GUIDE.ALL).action;
   const bal = Number(pd.balance) || 0;
   // Web AB's months_due column is the loan TERM, not months overdue; its amount_due is what is actually due now.
   const termMonths = Number(pd.months_due) || 0;
-  let monthsDue = effDays > 0 ? Math.max(1, Math.ceil(effDays / 30)) : 0;
+  let monthsDue = rawDays > 0 ? Math.max(1, Math.ceil(effDays / 30)) : 0;
   if (termMonths > 0) monthsDue = Math.min(monthsDue, termMonths);
   const webDue = Number(pd.amount_due) || 0;
   const amountDue = webDue > 0 ? Math.min(bal, webDue) : (Number(pd.amortization) > 0 ? Math.min(bal, Number(pd.amortization) * Math.max(1, monthsDue)) : bal);
-  const estPenalty = effDays > 0 ? Math.round(amountDue * Math.min(0.15, Math.max(0.02, (effDays / 30) * 0.03))) : 0;
+  const estPenalty = rawDays > 0 ? Math.round(amountDue * Math.min(0.15, Math.max(0.02, (effDays / 30) * 0.03))) : 0;
   const onTimeRebate = Math.round(amountDue * 0.025);
-  return { ...pd, effDays, tierKey: tier.key, tierAction: tier.action, bal, monthsDue, amountDue, estPenalty, onTimeRebate };
+  return { ...pd, rawDays, effDays, tierKey, tierAction, bal, monthsDue, amountDue, estPenalty, onTimeRebate };
 }
 
 function renderQuotaFollowUpList() {
@@ -9779,15 +9790,20 @@ function renderQuotaFollowUpList() {
   if (!listEl || !state.quotasData) return;
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
   const q = (document.getElementById('quotaFollowUpSearch')?.value || '').trim().toLowerCase();
-  const tierFilter = activeFollowUpTier || 'PRIORITY';
+  const tierFilter = activeFollowUpTier || '1-44';
   const log = getFollowUpLog();
 
   let rows = (state.quotasData.pastDues || []).filter((pd) => pd.branch_id === activeFollowUpBranchId && Number(pd.balance) > 0);
-  const agingCounts = { '1-30': 0, '31-60': 0, '61-90': 0, '91-180': 0, '180+': 0 };
+  const agingCounts = { '3-before': 0, '1-day': 0, '1-44': 0, '45+': 0 };
   let promisesCount = 0;
   rows = rows.map((pd) => {
     const r = enrichPastDueRow(pd);
-    agingCounts[r.tierKey] = (agingCounts[r.tierKey] || 0) + 1;
+    if (r.rawDays <= 0) agingCounts['3-before']++;
+    else {
+      if (r.rawDays === 1) agingCounts['1-day']++;
+      if (r.rawDays <= 44) agingCounts['1-44']++;
+      else agingCounts['45+']++;
+    }
     const ak = `${r.branch_id}::${r.account_no || r.customer_name}`;
     const ent = getFollowUpEntry(log, ak);
     if (ent?.promiseDate) promisesCount++;
@@ -9796,15 +9812,14 @@ function renderQuotaFollowUpList() {
 
   const pillsEl = document.getElementById('quotaFollowUpAgingPills');
   if (pillsEl) {
+    const overallCount = rows.filter((r) => r.rawDays >= 1).length;
     const pillDefs = [
-      ['PRIORITY', `Quickest (${agingCounts['1-30'] + agingCounts['31-60']})`],
+      ['3-before', `3 Days Before Due (${agingCounts['3-before']})`],
+      ['1-day', `1 Day Due (${agingCounts['1-day']})`],
+      ['1-44', `1–44 Days Due (${agingCounts['1-44']})`],
+      ['45+', `Advice to Deposit (${agingCounts['45+']})`],
       ['PROMISES', `Promises (${promisesCount})`],
-      ['1-30', `1–30d (${agingCounts['1-30']})`],
-      ['31-60', `31–60d (${agingCounts['31-60']})`],
-      ['61-90', `61–90d (${agingCounts['61-90']})`],
-      ['91-180', `91–180d (${agingCounts['91-180']})`],
-      ['180+', `180+d (${agingCounts['180+']})`],
-      ['ALL', `All (${rows.length})`],
+      ['ALL', `Overall (${overallCount})`],
     ];
     pillsEl.innerHTML = pillDefs
       .map(([val, label]) => {
@@ -9814,18 +9829,24 @@ function renderQuotaFollowUpList() {
       .join('');
     pillsEl.querySelectorAll('.q-aging-pill').forEach((btn) => {
       btn.addEventListener('click', () => {
-        activeFollowUpTier = btn.dataset.tier || 'PRIORITY';
+        activeFollowUpTier = btn.dataset.tier || '1-44';
         renderQuotaFollowUpList();
       });
     });
   }
 
-  if (['1-30', '31-60', '61-90', '91-180', '180+'].includes(tierFilter)) {
-    rows = rows.filter((r) => r.tierKey === tierFilter);
-  } else if (tierFilter === 'PRIORITY') {
-    rows = rows.filter((r) => r.tierKey === '1-30' || r.tierKey === '31-60');
+  if (tierFilter === '3-before') {
+    rows = rows.filter((r) => r.rawDays <= 0);
+  } else if (tierFilter === '1-day') {
+    rows = rows.filter((r) => r.rawDays === 1);
+  } else if (tierFilter === '1-44') {
+    rows = rows.filter((r) => r.rawDays >= 1 && r.rawDays <= 44);
+  } else if (tierFilter === '45+') {
+    rows = rows.filter((r) => r.rawDays >= 45);
   } else if (tierFilter === 'PROMISES') {
     rows = rows.filter((r) => Boolean(r._fuEntry?.promiseDate));
+  } else if (tierFilter === 'ALL') {
+    rows = rows.filter((r) => r.rawDays >= 1);
   }
 
   if (q) {
@@ -9837,10 +9858,10 @@ function renderQuotaFollowUpList() {
     );
   }
 
-  const tierOrderMap = { '1-30': 0, '31-60': 1, '61-90': 2, '91-180': 3, '180+': 4 };
+  const tierOrderMap = { '3-before': 0, '1-44': 1, '45+': 2 };
   rows.sort((a, b) =>
     (tierOrderMap[a.tierKey] ?? 9) - (tierOrderMap[b.tierKey] ?? 9) ||
-    String(a.release_date || '').localeCompare(String(b.release_date || ''))
+    a.rawDays - b.rawDays
   );
 
   const totalDueSum = rows.reduce((s, r) => s + r.amountDue, 0);
@@ -10024,7 +10045,7 @@ function exportFollowUpPdf(branchId) {
 
   let yPos = M + 1.08;
   const BOTTOM = PH - 0.7;
-  const tierOrder = ['1-30', '31-60', '61-90', '91-180', '180+'];
+  const tierOrder = ['3-before', '1-44', '45+'];
   for (const tKey of tierOrder) {
     const grp = rawRows
       .filter((r) => r.tierKey === tKey)
