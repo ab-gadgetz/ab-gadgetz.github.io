@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-01T03:10:49.091Z",
+  "updatedAt": "2026-12-01T03:11:07.362Z",
   "followups": {},
   "repoVerified": {
     "": {
@@ -58,6 +58,15 @@
       "smsCount": 0,
       "count": 0,
       "cleared": true
+    },
+    "br-molave::MO-930-12-25": {
+      "phone": "09706037143",
+      "date": "2026-12-01",
+      "at": "2026-12-01T03:11:07.361Z",
+      "byRole": "CI",
+      "callCount": 0,
+      "smsCount": 1,
+      "count": 1
     }
   }
 }
