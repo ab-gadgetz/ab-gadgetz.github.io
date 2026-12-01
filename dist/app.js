@@ -11480,7 +11480,7 @@ function buildCustomerSmsText({ branchName = '', customerName = '', acctNo = '',
   const br = branchName || 'AB Gadgetz';
   const cust = customerName || 'Customer';
   const acct = acctNo || '';
-  const fmtAmt = (n) => `₱${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const fmtAmt = (n) => `PHP ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   if (isPaid && Number(totalDue || 0) <= 0) {
     return encodeURIComponent(`Maayong adlaw ${cust}! Thank you for your payment to AB Gadgetz (${br}) for Acct ${acct}.`);
   }
@@ -11535,10 +11535,18 @@ function bindContactActionListeners(containerEl, onUpdated) {
     const smsCount = channel === 'sms' ? prevSms + 1 : prevSms;
     state.followupsData.callLogs[ck] = { phone, date: todayStr, callCount, smsCount, count: callCount + smsCount };
   };
+  const openUri = (uri) => {
+    const a = document.createElement('a');
+    a.href = uri;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => a.remove(), 250);
+  };
   containerEl.querySelectorAll('.q-contact-call-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const ph = btn.dataset.phone || '', raw = btn.dataset.raw || ph, ck = btn.dataset.ck || '';
-      if (isMob) window.location.href = `tel:${ph}`;
+      if (isMob) openUri(`tel:${ph}`);
       else if (navigator.clipboard?.writeText) navigator.clipboard.writeText(raw).catch(() => {});
       try {
         const res = await api('/api/audits/call-log', { method: 'POST', body: JSON.stringify({ key: ck, phone: raw, channel: 'call' }) });
@@ -11551,8 +11559,11 @@ function bindContactActionListeners(containerEl, onUpdated) {
   containerEl.querySelectorAll('.q-contact-sms-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const ph = btn.dataset.phone || '', raw = btn.dataset.raw || ph, ck = btn.dataset.ck || '', sms = btn.dataset.sms || '';
-      if (isMob) window.location.href = `sms:${ph}?body=${sms}`;
-      else if (navigator.clipboard?.writeText) navigator.clipboard.writeText(decodeURIComponent(sms)).catch(() => {});
+      if (navigator.clipboard?.writeText) navigator.clipboard.writeText(decodeURIComponent(sms)).catch(() => {});
+      if (isMob) {
+        const sep = /iPhone|iPad|iPod/i.test(navigator.userAgent || '') ? '&' : '?';
+        openUri(`sms:${ph}${sep}body=${sms}`);
+      }
       try {
         const res = await api('/api/audits/call-log', { method: 'POST', body: JSON.stringify({ key: ck, phone: raw, channel: 'sms' }) });
         if (res?.callLogs) state.followupsData.callLogs = res.callLogs;
