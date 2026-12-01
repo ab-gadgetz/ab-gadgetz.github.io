@@ -12421,9 +12421,13 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     const dayPays = info.dayPays;
     const contactByAcct = new Map();
     const contactByName = new Map();
+    const daysByAcct = new Map();
     for (const pd of state.quotasData.pastDues || []) {
-      if (pd.branch_id !== branchId || !pd.contact_no) continue;
-      if (pd.account_no) contactByAcct.set(String(pd.account_no).trim().toUpperCase(), pd.contact_no);
+      if (pd.branch_id !== branchId) continue;
+      const ak = String(pd.account_no || '').trim().toUpperCase();
+      if (ak) daysByAcct.set(ak, enrichPastDueRow(pd).effDays);
+      if (!pd.contact_no) continue;
+      if (ak) contactByAcct.set(ak, pd.contact_no);
       if (pd.customer_name) contactByName.set(String(pd.customer_name).trim().toUpperCase(), pd.contact_no);
     }
     const rebMap = buildRebateMap(state.quotasData.payments || []);
@@ -12433,8 +12437,9 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       const acctKey = String(p.account_no || '').trim().toUpperCase();
       const nameKey = String(p.customer_name || '').trim().toUpperCase();
       const phone = p.contact_no || contactByAcct.get(acctKey) || contactByName.get(nameKey) || '';
-      return { ...p, _reb: reb, _pen: pen, _phone: phone };
-    });
+      const d = daysByAcct.has(acctKey) ? daysByAcct.get(acctKey) : (pen > 0 ? 15 : reb > 0 ? -3 : 0);
+      return { ...p, _reb: reb, _pen: pen, _phone: phone, _days: d };
+    }).sort((a, b) => (b._days - a._days) || String(b.payment_date || '').localeCompare(String(a.payment_date || '')));
     const rebCount = enrichedPays.filter((p) => p._reb > 0).length;
     const penCount = enrichedPays.filter((p) => p._pen > 0).length;
     const callLogsMap = state.followupsData?.callLogs || {};
@@ -12520,8 +12525,8 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     const selDay = getQuotaSelectedDay(ym);
     const info = computeDailyTargetAndActual(branchId, selDay);
     const items = info.items;
-    const unpaidItems = items.filter((x) => !x.isPaid).sort((a, b) => a.days - b.days);
-    const paidItems = items.filter((x) => x.isPaid).sort((a, b) => String(b.lastDate).localeCompare(String(a.lastDate)));
+    const unpaidItems = items.filter((x) => !x.isPaid).sort((a, b) => b.days - a.days);
+    const paidItems = items.filter((x) => x.isPaid).sort((a, b) => (b.days - a.days) || String(b.lastDate).localeCompare(String(a.lastDate)));
     const unpaidDueTot = unpaidItems.reduce((s, x) => s + x.dueAmt, 0);
     const paidTot = paidItems.reduce((s, x) => s + x.paidAmt, 0);
     if (titleEl) titleEl.textContent = `${brName} — Daily Due & Paid Status (${selDay})`;
@@ -12595,9 +12600,13 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
   } else if (kind !== 'target') {
     const contactByAcct = new Map();
     const contactByName = new Map();
+    const daysByAcct = new Map();
     for (const pd of state.quotasData.pastDues || []) {
-      if (pd.branch_id !== branchId || !pd.contact_no) continue;
-      if (pd.account_no) contactByAcct.set(String(pd.account_no).trim().toUpperCase(), pd.contact_no);
+      if (pd.branch_id !== branchId) continue;
+      const ak = String(pd.account_no || '').trim().toUpperCase();
+      if (ak) daysByAcct.set(ak, enrichPastDueRow(pd).effDays);
+      if (!pd.contact_no) continue;
+      if (ak) contactByAcct.set(ak, pd.contact_no);
       if (pd.customer_name) contactByName.set(String(pd.customer_name).trim().toUpperCase(), pd.contact_no);
     }
     const rebMap = buildRebateMap(pays);
@@ -12607,8 +12616,9 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       const acctKey = String(p.account_no || '').trim().toUpperCase();
       const nameKey = String(p.customer_name || '').trim().toUpperCase();
       const phone = p.contact_no || contactByAcct.get(acctKey) || contactByName.get(nameKey) || '';
-      return { ...p, _reb: reb, _pen: pen, _phone: phone };
-    });
+      const d = daysByAcct.has(acctKey) ? daysByAcct.get(acctKey) : (pen > 0 ? 15 : reb > 0 ? -3 : 0);
+      return { ...p, _reb: reb, _pen: pen, _phone: phone, _days: d };
+    }).sort((a, b) => (b._days - a._days) || String(b.payment_date || '').localeCompare(String(a.payment_date || '')));
     const rebCount = enrichedPays.filter((p) => p._reb > 0).length;
     const penCount = enrichedPays.filter((p) => p._pen > 0).length;
     const callLogsMap = state.followupsData?.callLogs || {};
@@ -12788,8 +12798,8 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         days: 0,
       });
     }
-    const unpaidItems = items.filter((x) => !x.isPaid).sort((a, b) => a.days - b.days);
-    const paidItems = items.filter((x) => x.isPaid).sort((a, b) => String(b.lastDate).localeCompare(String(a.lastDate)));
+    const unpaidItems = items.filter((x) => !x.isPaid).sort((a, b) => b.days - a.days);
+    const paidItems = items.filter((x) => x.isPaid).sort((a, b) => (b.days - a.days) || String(b.lastDate).localeCompare(String(a.lastDate)));
     const unpaidDueTot = unpaidItems.reduce((s, x) => s + x.dueAmt, 0);
     const paidTot = paidItems.reduce((s, x) => s + x.paidAmt, 0);
     if (titleEl) titleEl.textContent = `${brName} — Monthly Due & Paid Status (${ym})`;
