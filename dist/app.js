@@ -9667,7 +9667,7 @@ function computeDailyTargetAndActual(branchId, dayIso) {
     items.push({
       acct,
       customer: inst.customer_name || '',
-      contactNo: pm?.contact_no || phoneByAcctD.get(acctKey) || '',
+      contactNo: inst.contact_no || pm?.contact_no || phoneByAcctD.get(acctKey) || '',
       dueAmt: mon,
       bal: mon,
       paidAmt: pm?.paid || 0,
@@ -12761,7 +12761,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       items.push({
         acct,
         customer: inst.customer_name || '',
-        contactNo: pm?.contact_no || phoneByAcctM.get(acctKey) || '',
+        contactNo: inst.contact_no || pm?.contact_no || phoneByAcctM.get(acctKey) || '',
         dueAmt: mon,
         bal: mon,
         paidAmt: pm?.paid || 0,
