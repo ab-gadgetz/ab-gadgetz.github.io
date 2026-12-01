@@ -11512,6 +11512,14 @@ function fmtDelay(days) {
   return parts.join(' ');
 }
 
+function computeWebAbPenalty(amountDue, daysOverdue) {
+  const d = Math.round(Number(daysOverdue) || 0);
+  const amt = Number(amountDue) || 0;
+  if (d <= 5 || amt <= 0) return 0;
+  const rate = d <= 10 ? 0.03 : d <= 20 ? 0.05 : d <= 30 ? 0.10 : d <= 45 ? 0.13 : 0.15;
+  return Math.ceil(amt * rate);
+}
+
 function enrichPastDueRow(pd) {
   const rawDays = Number(pd?.days_due) || 0;
   const effDays = rawDays < 0 ? rawDays : getEffectiveDaysDue(pd);
@@ -11527,13 +11535,12 @@ function enrichPastDueRow(pd) {
   const amountDue = rawDays > 0
     ? (Math.min(bal, Math.max(webDue, amort > 0 ? amort * Math.max(1, monthsDue) : 0)) || bal)
     : (webDue > 0 ? Math.min(bal, webDue) : (amort > 0 ? Math.min(bal, amort) : bal));
-  const estPenalty = rawDays > 0 ? Math.round(amountDue * Math.min(0.15, Math.max(0.02, (effDays / 30) * 0.03))) : 0;
+  const estPenalty = computeWebAbPenalty(amountDue, effDays);
   const onTimeRebate = Math.round(amountDue * 0.025);
 
-  // If overdue AND contract still has an upcoming due date in the current month (e.g. Oct+Nov past due + Dec current due), include current month's due + rebate eligibility
+  // Include current-day due ONLY if due today (dueDay === td), never future dues like tomorrow
   let currentAmt = 0;
   let currentDueStr = '';
-  let currentRebate = 0;
   if (rawDays > 0 && amort > 0 && bal > amountDue) {
     const liveTodayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
     const [ty, tm, td] = liveTodayIso.split('-').map(Number);
@@ -11542,19 +11549,18 @@ function enrichPastDueRow(pd) {
     const termOk = !termMonths || (ry && rm && (ry * 12 + (rm - 1) + termMonths) >= curYmIdx);
     const lastDay = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
     const dueDay = Math.min(rd || 1, lastDay);
-    if (termOk && dueDay >= td) {
+    if (termOk && dueDay === td) {
       currentAmt = Math.min(Math.max(0, bal - amountDue), amort);
       if (currentAmt > 0) {
         currentDueStr = new Date(Date.UTC(ty, tm - 1, dueDay)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
-        currentRebate = Math.round(currentAmt * 0.025);
       }
     }
   }
   const totalDueWithCurrent = amountDue + currentAmt;
-  return { ...pd, rawDays, effDays, tierKey, tierAction, bal, monthsDue, amountDue, estPenalty, onTimeRebate, currentAmt, currentDueStr, currentRebate, totalDueWithCurrent };
+  return { ...pd, rawDays, effDays, tierKey, tierAction, bal, monthsDue, amountDue, estPenalty, onTimeRebate, currentAmt, currentDueStr, totalDueWithCurrent };
 }
 
-function buildCustomerSmsText({ branchName = '', customerName = '', acctNo = '', totalDue = 0, daysDue = 0, estPenalty = 0, onTimeRebate = 0, currentAmt = 0, currentDueStr = '', currentRebate = 0, isPaid = false } = {}) {
+function buildCustomerSmsText({ branchName = '', customerName = '', acctNo = '', totalDue = 0, daysDue = 0, estPenalty = 0, currentAmt = 0, currentDueStr = '', isPaid = false } = {}) {
   const br = branchName || 'AB Gadgetz';
   const cust = customerName || 'Customer';
   const acct = acctNo || '';
@@ -11570,21 +11576,14 @@ function buildCustomerSmsText({ branchName = '', customerName = '', acctNo = '',
     const dueStr = d === 0
       ? `today (${dueDt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })})`
       : dueDt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
-    const reb = Number(onTimeRebate) > 0 ? Number(onTimeRebate) : Math.round(Number(totalDue || 0) * 0.025);
-    const rebPart = reb > 0 ? ` Enjoy ${fmtAmt(reb)} (2.5%) rebate when paid on or before due date.` : '';
-    return encodeURIComponent(`Maayong adlaw ${cust}! Gentle reminder from AB Gadgetz (${br}) for Acct ${acct}: Total Amount Due ${fmtAmt(totalDue)} is due on ${dueStr}.${rebPart} Please settle your obligation. Thank you!`);
+    return encodeURIComponent(`Maayong adlaw ${cust}! Gentle reminder from AB Gadgetz (${br}) for Acct ${acct}: Total Amount Due ${fmtAmt(totalDue)} is due on ${dueStr}. Please settle your obligation. Thank you!`);
   }
   const delayTxt = `${fmtDelay(d)} Delayed`;
-  const penPart = Number(estPenalty) > 0 ? `, excl. est. ${fmtAmt(estPenalty)} penalty` : ', excl. penalties';
+  const penAmt = Number(estPenalty) > 0 ? Number(estPenalty) : computeWebAbPenalty(totalDue, d);
   const curA = Number(currentAmt) || 0;
-  if (curA > 0) {
-    const grandTotal = Number(totalDue || 0) + curA;
-    const rebAmt = Number(currentRebate) > 0 ? Number(currentRebate) : Math.round(curA * 0.025);
-    const dueDtPart = currentDueStr ? ` due ${currentDueStr}` : '';
-    const rebPart = rebAmt > 0 ? ` w/ ${fmtAmt(rebAmt)} (2.5%) rebate if paid on/before due date` : '';
-    return encodeURIComponent(`Maayong adlaw ${cust}! Gentle reminder from AB Gadgetz (${br}) for Acct ${acct}: Total Amount Due ${fmtAmt(grandTotal)} (Past due ${fmtAmt(totalDue)} - ${delayTxt}${penPart} + Current ${fmtAmt(curA)}${dueDtPart}${rebPart}). Please settle your obligation. Thank you!`);
-  }
-  return encodeURIComponent(`Maayong adlaw ${cust}! Gentle reminder from AB Gadgetz (${br}) for Acct ${acct}: Total Amount Due ${fmtAmt(totalDue)} (${delayTxt}${penPart}). Please settle your obligation. Thank you!`);
+  const grandTotal = Number(totalDue || 0) + curA + penAmt;
+  const inclPen = penAmt > 0 ? ', incl. penalty' : '';
+  return encodeURIComponent(`Maayong adlaw ${cust}! Gentle reminder from AB Gadgetz (${br}) for Acct ${acct}: Total Amount Due ${fmtAmt(grandTotal)} (${delayTxt}${inclPen}). Please settle your obligation. Thank you!`);
 }
 
 function renderContactActionGroup({ phone = '', ck = '', smsText = '', isAuditor = false, compact = true } = {}) {
@@ -12558,7 +12557,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
                 acctNo: it.acct || '',
                 totalDue: it.isPaid ? 0 : (enrPd ? enrPd.amountDue : it.dueAmt),
                 daysDue: enrPd ? enrPd.effDays : it.days,
-                estPenalty: enrPd ? enrPd.estPenalty : (it.days > 0 ? Math.round(Number(it.dueAmt || 0) * Math.min(0.15, Math.max(0.02, (it.days / 30) * 0.03))) : 0),
+                estPenalty: enrPd ? enrPd.estPenalty : computeWebAbPenalty(it.dueAmt, it.days),
                 onTimeRebate: enrPd ? enrPd.onTimeRebate : Math.round(Number(it.dueAmt || 0) * 0.025),
                 currentAmt: it.isPaid ? 0 : (enrPd?.currentAmt || 0),
                 currentDueStr: enrPd?.currentDueStr || '',
@@ -12817,7 +12816,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
                 acctNo: it.acct || '',
                 totalDue: it.isPaid ? 0 : (enrPd ? enrPd.amountDue : it.dueAmt),
                 daysDue: enrPd ? enrPd.effDays : it.days,
-                estPenalty: enrPd ? enrPd.estPenalty : (it.days > 0 ? Math.round(Number(it.dueAmt || 0) * Math.min(0.15, Math.max(0.02, (it.days / 30) * 0.03))) : 0),
+                estPenalty: enrPd ? enrPd.estPenalty : computeWebAbPenalty(it.dueAmt, it.days),
                 onTimeRebate: enrPd ? enrPd.onTimeRebate : Math.round(Number(it.dueAmt || 0) * 0.025),
                 currentAmt: it.isPaid ? 0 : (enrPd?.currentAmt || 0),
                 currentDueStr: enrPd?.currentDueStr || '',
