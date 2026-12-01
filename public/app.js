@@ -496,16 +496,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -568,16 +570,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -619,16 +623,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -691,16 +697,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -741,16 +749,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -813,16 +823,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -864,16 +876,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -936,16 +950,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -986,16 +1002,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -1058,16 +1076,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -1109,16 +1129,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -1181,16 +1203,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -1232,16 +1256,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -1304,16 +1330,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -1355,16 +1383,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -1427,16 +1457,18 @@ async function staticGhApi(url, opts = {}) {
     if (!cur.callLogs) cur.callLogs = {};
     if (body.action === 'clear') {
       const ch = String(body.channel || 'all');
-      if (ch === 'all' || !cur.callLogs[key]) {
-        delete cur.callLogs[key];
+      const entry = { ...(cur.callLogs[key] || {}) };
+      if (ch === 'all') {
+        entry.callCount = 0;
+        entry.smsCount = 0;
       } else {
-        const entry = { ...cur.callLogs[key] };
         if (ch === 'call') entry.callCount = 0;
         if (ch === 'sms') entry.smsCount = 0;
-        entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-        if (entry.count <= 0) delete cur.callLogs[key];
-        else cur.callLogs[key] = entry;
       }
+      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
+      entry.cleared = entry.count <= 0;
+      entry.at = new Date().toISOString();
+      cur.callLogs[key] = entry;
     } else {
       const ch = body.channel === 'sms' ? 'sms' : 'call';
       const prev = cur.callLogs[key] || {};
@@ -11473,10 +11505,32 @@ function enrichPastDueRow(pd) {
     : (webDue > 0 ? Math.min(bal, webDue) : (amort > 0 ? Math.min(bal, amort) : bal));
   const estPenalty = rawDays > 0 ? Math.round(amountDue * Math.min(0.15, Math.max(0.02, (effDays / 30) * 0.03))) : 0;
   const onTimeRebate = Math.round(amountDue * 0.025);
-  return { ...pd, rawDays, effDays, tierKey, tierAction, bal, monthsDue, amountDue, estPenalty, onTimeRebate };
+
+  // If overdue AND contract still has an upcoming due date in the current month (e.g. Oct+Nov past due + Dec current due), include current month's due + rebate eligibility
+  let currentAmt = 0;
+  let currentDueStr = '';
+  let currentRebate = 0;
+  if (rawDays > 0 && amort > 0 && bal > amountDue) {
+    const liveTodayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
+    const [ty, tm, td] = liveTodayIso.split('-').map(Number);
+    const [ry, rm, rd] = String(pd.release_date || '').slice(0, 10).split('-').map(Number);
+    const curYmIdx = ty * 12 + (tm - 1);
+    const termOk = !termMonths || (ry && rm && (ry * 12 + (rm - 1) + termMonths) >= curYmIdx);
+    const lastDay = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
+    const dueDay = Math.min(rd || 1, lastDay);
+    if (termOk && dueDay >= td) {
+      currentAmt = Math.min(Math.max(0, bal - amountDue), amort);
+      if (currentAmt > 0) {
+        currentDueStr = new Date(Date.UTC(ty, tm - 1, dueDay)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+        currentRebate = Math.round(currentAmt * 0.025);
+      }
+    }
+  }
+  const totalDueWithCurrent = amountDue + currentAmt;
+  return { ...pd, rawDays, effDays, tierKey, tierAction, bal, monthsDue, amountDue, estPenalty, onTimeRebate, currentAmt, currentDueStr, currentRebate, totalDueWithCurrent };
 }
 
-function buildCustomerSmsText({ branchName = '', customerName = '', acctNo = '', totalDue = 0, daysDue = 0, estPenalty = 0, onTimeRebate = 0, isPaid = false } = {}) {
+function buildCustomerSmsText({ branchName = '', customerName = '', acctNo = '', totalDue = 0, daysDue = 0, estPenalty = 0, onTimeRebate = 0, currentAmt = 0, currentDueStr = '', currentRebate = 0, isPaid = false } = {}) {
   const br = branchName || 'AB Gadgetz';
   const cust = customerName || 'Customer';
   const acct = acctNo || '';
@@ -11498,6 +11552,14 @@ function buildCustomerSmsText({ branchName = '', customerName = '', acctNo = '',
   }
   const delayTxt = `${fmtDelay(d)} Delayed`;
   const penPart = Number(estPenalty) > 0 ? `, excl. est. ${fmtAmt(estPenalty)} penalty` : ', excl. penalties';
+  const curA = Number(currentAmt) || 0;
+  if (curA > 0) {
+    const grandTotal = Number(totalDue || 0) + curA;
+    const rebAmt = Number(currentRebate) > 0 ? Number(currentRebate) : Math.round(curA * 0.025);
+    const dueDtPart = currentDueStr ? ` due ${currentDueStr}` : '';
+    const rebPart = rebAmt > 0 ? ` w/ ${fmtAmt(rebAmt)} (2.5%) rebate if paid on/before due date` : '';
+    return encodeURIComponent(`Maayong adlaw ${cust}! Gentle reminder from AB Gadgetz (${br}) for Acct ${acct}: Total Amount Due ${fmtAmt(grandTotal)} (Past due ${fmtAmt(totalDue)} - ${delayTxt}${penPart} + Current ${fmtAmt(curA)}${dueDtPart}${rebPart}). Please settle your obligation. Thank you!`);
+  }
   return encodeURIComponent(`Maayong adlaw ${cust}! Gentle reminder from AB Gadgetz (${br}) for Acct ${acct}: Total Amount Due ${fmtAmt(totalDue)} (${delayTxt}${penPart}). Please settle your obligation. Thank you!`);
 }
 
@@ -11525,7 +11587,7 @@ function bindContactActionListeners(containerEl, onUpdated) {
     if (!state.followupsData) state.followupsData = { followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {}, targetFulfilled: {}, auditFindings: [], callLogs: {} };
     if (!state.followupsData.callLogs) state.followupsData.callLogs = {};
     if (action === 'clear') {
-      delete state.followupsData.callLogs[ck];
+      state.followupsData.callLogs[ck] = { phone, date: todayStr, callCount: 0, smsCount: 0, count: 0, cleared: true };
       return;
     }
     const prev = state.followupsData.callLogs[ck] || {};
@@ -11534,6 +11596,10 @@ function bindContactActionListeners(containerEl, onUpdated) {
     const callCount = channel === 'call' ? prevCalls + 1 : prevCalls;
     const smsCount = channel === 'sms' ? prevSms + 1 : prevSms;
     state.followupsData.callLogs[ck] = { phone, date: todayStr, callCount, smsCount, count: callCount + smsCount };
+  };
+  const mergeCallLogs = (resLogs) => {
+    if (!state.followupsData) state.followupsData = { followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {}, targetFulfilled: {}, auditFindings: [], callLogs: {} };
+    state.followupsData.callLogs = { ...(state.followupsData.callLogs || {}), ...(resLogs || {}) };
   };
   const openUri = (uri) => {
     const a = document.createElement('a');
@@ -11550,7 +11616,7 @@ function bindContactActionListeners(containerEl, onUpdated) {
       else if (navigator.clipboard?.writeText) navigator.clipboard.writeText(raw).catch(() => {});
       try {
         const res = await api('/api/audits/call-log', { method: 'POST', body: JSON.stringify({ key: ck, phone: raw, channel: 'call' }) });
-        if (res?.callLogs) state.followupsData.callLogs = res.callLogs;
+        if (res?.callLogs) mergeCallLogs(res.callLogs);
         else applyLocal(ck, raw, 'call');
       } catch { applyLocal(ck, raw, 'call'); }
       if (typeof onUpdated === 'function') onUpdated();
@@ -11567,7 +11633,7 @@ function bindContactActionListeners(containerEl, onUpdated) {
       }
       try {
         const res = await api('/api/audits/call-log', { method: 'POST', body: JSON.stringify({ key: ck, phone: raw, channel: 'sms' }) });
-        if (res?.callLogs) state.followupsData.callLogs = res.callLogs;
+        if (res?.callLogs) mergeCallLogs(res.callLogs);
         else applyLocal(ck, raw, 'sms');
       } catch { applyLocal(ck, raw, 'sms'); }
       if (typeof onUpdated === 'function') onUpdated();
@@ -11578,7 +11644,7 @@ function bindContactActionListeners(containerEl, onUpdated) {
       const ck = btn.dataset.ck || '';
       try {
         const res = await api('/api/audits/call-log', { method: 'POST', body: JSON.stringify({ key: ck, action: 'clear', channel: 'all' }) });
-        if (res?.callLogs) state.followupsData.callLogs = res.callLogs;
+        if (res?.callLogs) mergeCallLogs(res.callLogs);
         else applyLocal(ck, '', 'all', 'clear');
       } catch { applyLocal(ck, '', 'all', 'clear'); }
       if (typeof onUpdated === 'function') onUpdated();
@@ -11722,6 +11788,9 @@ function renderQuotaFollowUpList() {
           daysDue: r.effDays,
           estPenalty: r.estPenalty,
           onTimeRebate: r.onTimeRebate,
+          currentAmt: r.currentAmt,
+          currentDueStr: r.currentDueStr,
+          currentRebate: r.currentRebate,
         });
         const dayColor = r.effDays <= 30 ? '#dfd09b' : r.effDays <= 60 ? '#d8b47c' : '#e29a9a';
         const safeNoteAttr = String(fuEnt?.note || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -12456,14 +12525,20 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
           <div style="display:grid;gap:6px;">
             ${list.map((it) => {
               const ck = `${branchId}::${it.acct || it.customer}`;
+              const acctUpper = String(it.acct || it.customer || '').trim().toUpperCase();
+              const pdRaw = !it.isPaid ? (state.quotasData.pastDues || []).find((p) => p.branch_id === branchId && String(p.account_no || p.customer_name || '').trim().toUpperCase() === acctUpper) : null;
+              const enrPd = pdRaw ? enrichPastDueRow(pdRaw) : null;
               const smsText = buildCustomerSmsText({
                 branchName: brName,
                 customerName: it.customer || '',
                 acctNo: it.acct || '',
-                totalDue: it.isPaid ? 0 : it.dueAmt,
-                daysDue: it.days,
-                estPenalty: it.estPenalty || (it.days > 0 ? Math.round(Number(it.dueAmt || 0) * Math.min(0.15, Math.max(0.02, (it.days / 30) * 0.03))) : 0),
-                onTimeRebate: it.onTimeRebate || Math.round(Number(it.dueAmt || 0) * 0.025),
+                totalDue: it.isPaid ? 0 : (enrPd ? enrPd.amountDue : it.dueAmt),
+                daysDue: enrPd ? enrPd.effDays : it.days,
+                estPenalty: enrPd ? enrPd.estPenalty : (it.days > 0 ? Math.round(Number(it.dueAmt || 0) * Math.min(0.15, Math.max(0.02, (it.days / 30) * 0.03))) : 0),
+                onTimeRebate: enrPd ? enrPd.onTimeRebate : Math.round(Number(it.dueAmt || 0) * 0.025),
+                currentAmt: it.isPaid ? 0 : (enrPd?.currentAmt || 0),
+                currentDueStr: enrPd?.currentDueStr || '',
+                currentRebate: enrPd?.currentRebate || 0,
                 isPaid: it.isPaid,
               });
               const callBtn = it.contactNo
@@ -12671,14 +12746,20 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
           <div style="display:grid;gap:6px;">
             ${list.map((it) => {
               const ck = `${branchId}::${it.acct || it.customer}`;
+              const acctUpper = String(it.acct || it.customer || '').trim().toUpperCase();
+              const pdRaw = !it.isPaid ? (state.quotasData.pastDues || []).find((p) => p.branch_id === branchId && String(p.account_no || p.customer_name || '').trim().toUpperCase() === acctUpper) : null;
+              const enrPd = pdRaw ? enrichPastDueRow(pdRaw) : null;
               const smsText = buildCustomerSmsText({
                 branchName: brName,
                 customerName: it.customer || '',
                 acctNo: it.acct || '',
-                totalDue: it.isPaid ? 0 : it.dueAmt,
-                daysDue: it.days,
-                estPenalty: it.estPenalty || (it.days > 0 ? Math.round(Number(it.dueAmt || 0) * Math.min(0.15, Math.max(0.02, (it.days / 30) * 0.03))) : 0),
-                onTimeRebate: it.onTimeRebate || Math.round(Number(it.dueAmt || 0) * 0.025),
+                totalDue: it.isPaid ? 0 : (enrPd ? enrPd.amountDue : it.dueAmt),
+                daysDue: enrPd ? enrPd.effDays : it.days,
+                estPenalty: enrPd ? enrPd.estPenalty : (it.days > 0 ? Math.round(Number(it.dueAmt || 0) * Math.min(0.15, Math.max(0.02, (it.days / 30) * 0.03))) : 0),
+                onTimeRebate: enrPd ? enrPd.onTimeRebate : Math.round(Number(it.dueAmt || 0) * 0.025),
+                currentAmt: it.isPaid ? 0 : (enrPd?.currentAmt || 0),
+                currentDueStr: enrPd?.currentDueStr || '',
+                currentRebate: enrPd?.currentRebate || 0,
                 isPaid: it.isPaid,
               });
               const callBtn = it.contactNo
