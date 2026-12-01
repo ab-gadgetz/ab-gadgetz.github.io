@@ -11573,10 +11573,14 @@ function buildCustomerSmsText({ branchName = '', customerName = '', acctNo = '',
     const liveTodayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
     const [y, m, day] = liveTodayIso.split('-').map(Number);
     const dueDt = new Date(Date.UTC(y, m - 1, day + Math.abs(d)));
-    const dueStr = d === 0
-      ? `today (${dueDt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })})`
-      : dueDt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
-    return encodeURIComponent(`Maayong adlaw ${cust}! Gentle reminder from AB Gadgetz (${br}) for Acct ${acct}: Total Amount Due ${fmtAmt(totalDue)} is due on ${dueStr}. Please settle your obligation. Thank you!`);
+    const dateTxt = dueDt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+    const reb = Math.round(Number(totalDue || 0) * 0.025);
+    if (d === 0) {
+      const rebTxt = reb > 0 ? ` Pay today to enjoy ${fmtAmt(reb)} rebates.` : ' Please settle your obligation.';
+      return encodeURIComponent(`Maayong adlaw ${cust}! Gentle reminder from AB Gadgetz (${br}) for Acct ${acct}: Total Amount Due ${fmtAmt(totalDue)} is due today (${dateTxt}).${rebTxt} Thank you!`);
+    }
+    const rebTxt = reb > 0 ? ` Pay before due to enjoy ${fmtAmt(reb)} rebates.` : ' Please settle your obligation.';
+    return encodeURIComponent(`Maayong adlaw ${cust}! Gentle reminder from AB Gadgetz (${br}) for Acct ${acct}: Total Amount Due ${fmtAmt(totalDue)} is due on ${dateTxt}.${rebTxt} Thank you!`);
   }
   const delayTxt = `${fmtDelay(d)} Delayed`;
   const penAmt = Number(estPenalty) > 0 ? Number(estPenalty) : computeWebAbPenalty(totalDue, d);
