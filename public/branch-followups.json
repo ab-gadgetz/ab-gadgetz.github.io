@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-01T01:39:19.009Z",
+  "updatedAt": "2026-12-01T03:10:01.746Z",
   "followups": {},
   "repoVerified": {
     "": {
@@ -26,10 +26,26 @@
     "br-tambulig::TM-26-387-08": {
       "phone": "09262618597",
       "date": "2026-12-01",
-      "at": "2026-12-01T01:39:19.009Z",
+      "at": "2026-11-30T22:23:01.091Z",
       "byRole": "ADMIN",
-      "callCount": 1,
-      "smsCount": 0,
+      "count": 1
+    },
+    "br-molave::MO-554-09-26": {
+      "phone": "09515715491",
+      "date": "2026-12-01",
+      "at": "2026-12-01T00:24:09.409Z",
+      "byRole": "CI",
+      "callCount": 0,
+      "smsCount": 1,
+      "count": 1
+    },
+    "br-molave::MO-672-10-26": {
+      "phone": "09104788779",
+      "date": "2026-12-01",
+      "at": "2026-12-01T03:10:01.745Z",
+      "byRole": "CI",
+      "callCount": 0,
+      "smsCount": 1,
       "count": 1
     }
   }
