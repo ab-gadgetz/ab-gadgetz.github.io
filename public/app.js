@@ -9946,41 +9946,34 @@ function renderQuotas() {
   const totVarPct = totRealQ > 0 && totWebQ > 0 ? (totVar / totRealQ) * 100 : 0;
   const totMtdRealPct = totRealQ > 0 ? (totActColl / totRealQ) * 100 : 0;
 
-  let totArAll = 0, totAgedOverdue = 0, totAgedPastDueAmt = 0, totMaturedExcl = 0, totUnbilledAr = 0;
+  let totArAll = 0, totAgedPastDueAmt = 0, totCurDueRem = 0, totFutureDues = 0;
   const arReconRowsHtml = branchRows.map((r) => {
     const totalAR = (Number(r.ws.bal4to6) || 0) + (Number(r.ws.bal7to12) || 0);
     const brPds = (data.pastDues || []).filter((pd) => pd.branch_id === r.b.id && Number(pd.balance) > 0);
-    let pdBalAll = 0, agedBal = 0, agedDue = 0, maturedBal = 0;
+    let agedDue = 0;
     for (const pd of brPds) {
       const enr = enrichPastDueRow(pd);
-      pdBalAll += enr.bal;
-      if (enr.rawDays >= 1) {
-        agedBal += enr.bal;
-        agedDue += enr.amountDue;
-        const [ry, rm] = String(pd.release_date || '').slice(0, 10).split('-').map(Number);
-        const term = Number(pd.months_due) || 0;
-        if (ry && rm && term > 0 && (ry * 12 + (rm - 1) + term) < targetYmIdx) {
-          maturedBal += enr.bal;
-        }
-      }
+      if (enr.rawDays >= 1) agedDue += enr.amountDue;
     }
-    const unbilledAr = Math.max(0, totalAR - pdBalAll);
-    const agedPct = totalAR > 0 ? (agedBal / totalAR) * 100 : 0;
-    const quotaPct = totalAR > 0 ? (r.effectiveBomQuota / totalAR) * 100 : 0;
+    const remCurrentDue = Math.max(0, r.effectiveBomQuota - r.collForQuota);
+    const futureDues = totalAR > 0 ? Math.max(0, totalAR - agedDue - remCurrentDue) : 0;
+    const pastPct = totalAR > 0 ? (agedDue / totalAR) * 100 : 0;
+    const curPct = totalAR > 0 ? (remCurrentDue / totalAR) * 100 : 0;
+    const futPct = totalAR > 0 ? (futureDues / totalAR) * 100 : 0;
     totArAll += totalAR;
-    totAgedOverdue += agedBal;
     totAgedPastDueAmt += agedDue;
-    totMaturedExcl += maturedBal;
-    totUnbilledAr += unbilledAr;
+    totCurDueRem += remCurrentDue;
+    totFutureDues += futureDues;
     return `
       <tr>
         <td><strong>${r.b.name}</strong></td>
+        <td style="color:#e29a9a;"><strong>${fmtCurrency(agedDue)}</strong> <span class="muted">(${pastPct.toFixed(1)}%)</span></td>
+        <td style="color:#8ecfb0;">
+          <strong>${fmtCurrency(remCurrentDue)}</strong> <span class="muted">(${curPct.toFixed(1)}%)</span>
+          ${r.collForQuota > 0 ? `<div class="muted" style="font-size:10px;">Quota ${fmtWhole(r.effectiveBomQuota)} − MTD ${fmtWhole(r.collForQuota)}</div>` : ''}
+        </td>
+        <td style="color:#dfd09b;"><strong>${totalAR > 0 ? fmtCurrency(futureDues) : '—'}</strong> <span class="muted">${totalAR > 0 ? `(${futPct.toFixed(1)}%)` : ''}</span></td>
         <td style="color:#93c5fd;"><strong>${totalAR > 0 ? fmtCurrency(totalAR) : '—'}</strong></td>
-        <td style="color:#e29a9a;"><strong>${fmtCurrency(agedBal)}</strong> <span class="muted">(${agedPct.toFixed(1)}%)</span></td>
-        <td style="color:#dfd09b;">${fmtCurrency(agedDue)}</td>
-        <td style="color:${maturedBal > 0 ? '#fca5a5' : '#94a3b8'};">${fmtCurrency(maturedBal)}</td>
-        <td style="color:#8ecfb0;"><strong>${fmtCurrency(r.effectiveBomQuota)}</strong> <span class="muted">(${quotaPct.toFixed(1)}%)</span></td>
-        <td>${totalAR > 0 ? fmtCurrency(unbilledAr) : '—'}</td>
       </tr>
     `;
   }).join('');
@@ -10035,39 +10028,34 @@ function renderQuotas() {
     </div>
     <div style="grid-column:1 / -1;background:#151b23;border:1px solid #28313e;border-radius:10px;padding:10px 12px;">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
-        <span style="font-size:11px;font-weight:700;color:#dfd09b;letter-spacing:0.4px;">ADMIN A/R RECONCILIATION — TOTAL A/R VS AGED ACCOUNTS VS QUOTA (${ym})</span>
-        <span class="small muted">Admin Only • Explains gap between Total A/R, Aged Overdue (1+d), Matured Accounts &amp; Monthly Quota</span>
+        <span style="font-size:11px;font-weight:700;color:#dfd09b;letter-spacing:0.4px;">ADMIN A/R RECONCILIATION — PAST DUE + CURRENT QUOTA + FUTURE DUES = TOTAL A/R (${ym})</span>
+        <span class="small muted">Admin Only • 100% of Live Web AB Total A/R broken into 3 parts</span>
       </div>
       <div class="table-wrap">
         <table class="data-table" style="font-size:11.5px;">
           <thead>
             <tr>
               <th>Branch</th>
+              <th>Past Due (Audit / Follow-Up)</th>
+              <th>Current Due (Target Quota)</th>
+              <th>Future Dues (Upcoming Quotas)</th>
               <th>Total A/R (Web AB)</th>
-              <th>Aged Overdue Bal (1+d)</th>
-              <th>Aged Past-Due Amort.</th>
-              <th>Matured (Excl. from Quota)</th>
-              <th>Monthly Quota (${ym})</th>
-              <th>Current / Unbilled A/R</th>
             </tr>
           </thead>
           <tbody>
             ${arReconRowsHtml}
             <tr style="border-top:2px solid #2e3846;">
               <td><strong>Total</strong></td>
+              <td style="color:#e29a9a;"><strong>${fmtCurrency(totAgedPastDueAmt)}</strong> <span class="muted">(${totArAll > 0 ? ((totAgedPastDueAmt / totArAll) * 100).toFixed(1) : '0.0'}%)</span></td>
+              <td style="color:#8ecfb0;"><strong>${fmtCurrency(totCurDueRem)}</strong> <span class="muted">(${totArAll > 0 ? ((totCurDueRem / totArAll) * 100).toFixed(1) : '0.0'}%)</span></td>
+              <td style="color:#dfd09b;"><strong>${totArAll > 0 ? fmtCurrency(totFutureDues) : '—'}</strong> <span class="muted">${totArAll > 0 ? `(${((totFutureDues / totArAll) * 100).toFixed(1)}%)` : ''}</span></td>
               <td style="color:#93c5fd;"><strong>${totArAll > 0 ? fmtCurrency(totArAll) : '—'}</strong></td>
-              <td style="color:#e29a9a;"><strong>${fmtCurrency(totAgedOverdue)}</strong> <span class="muted">(${totArAll > 0 ? ((totAgedOverdue / totArAll) * 100).toFixed(1) : '0.0'}%)</span></td>
-              <td style="color:#dfd09b;"><strong>${fmtCurrency(totAgedPastDueAmt)}</strong></td>
-              <td style="color:${totMaturedExcl > 0 ? '#fca5a5' : '#94a3b8'};"><strong>${fmtCurrency(totMaturedExcl)}</strong></td>
-              <td style="color:#8ecfb0;"><strong>${fmtCurrency(totBomQuota)}</strong> <span class="muted">(${totArAll > 0 ? ((totBomQuota / totArAll) * 100).toFixed(1) : '0.0'}%)</span></td>
-              <td><strong>${totArAll > 0 ? fmtCurrency(totUnbilledAr) : '—'}</strong></td>
             </tr>
           </tbody>
         </table>
       </div>
       <div class="small muted" style="margin-top:6px;line-height:1.45;">
-        • <strong>Why Quota &lt; Total A/R:</strong> Monthly Quota only counts <strong>1 month's amortization</strong> of active contracts (${ym}) minus repos; remaining future installments stay in Current/Unbilled A/R.<br />
-        • <strong>Why Aged Overdue differs from Quota:</strong> <strong>Aged Past-Due Amort.</strong> sums all unpaid prior months (e.g. Oct + Nov), and <strong>Matured</strong> accounts (term ended before ${ym}) remain in Total A/R &amp; Aged Overdue even though excluded from ${ym}'s Quota.
+        • <strong>Past Due + Current Due + Future Dues = Total A/R (100%):</strong> <strong>Past Due</strong> is unpaid prior-month amortizations (subject to audit &amp; follow-up); <strong>Current Due</strong> is this month's remaining target quota (Monthly Quota minus MTD collected); <strong>Future Dues</strong> are remaining upcoming months' quotas.
       </div>
     </div>
   `;
