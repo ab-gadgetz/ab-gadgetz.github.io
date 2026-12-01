@@ -11561,8 +11561,8 @@ function bindContactActionListeners(containerEl, onUpdated) {
       const ph = btn.dataset.phone || '', raw = btn.dataset.raw || ph, ck = btn.dataset.ck || '', sms = btn.dataset.sms || '';
       if (navigator.clipboard?.writeText) navigator.clipboard.writeText(decodeURIComponent(sms)).catch(() => {});
       if (isMob) {
-        const sep = /iPhone|iPad|iPod/i.test(navigator.userAgent || '') ? '&' : '?';
-        openUri(`sms:${ph}${sep}body=${sms}`);
+        // Open sms:<number> without ?body= because some Android OEM Messages apps crash when ?body= is passed; text is already copied to clipboard for 1-tap paste.
+        openUri(`sms:${ph}`);
       }
       try {
         const res = await api('/api/audits/call-log', { method: 'POST', body: JSON.stringify({ key: ck, phone: raw, channel: 'sms' }) });
