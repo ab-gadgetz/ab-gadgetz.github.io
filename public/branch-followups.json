@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-01T00:22:58.528Z",
+  "updatedAt": "2026-12-01T00:23:04.536Z",
   "followups": {},
   "repoVerified": {
     "": {
@@ -22,5 +22,15 @@
   "followupAudits": {},
   "targetFulfilled": {},
   "auditFindings": [],
-  "callLogs": {}
+  "callLogs": {
+    "br-tambulig::TM-26-320-07": {
+      "phone": "09517923256",
+      "date": "2026-12-01",
+      "at": "2026-12-01T00:23:04.535Z",
+      "byRole": "CI",
+      "callCount": 1,
+      "smsCount": 0,
+      "count": 1
+    }
+  }
 }
