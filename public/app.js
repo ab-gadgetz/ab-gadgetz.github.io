@@ -11576,8 +11576,7 @@ function buildCustomerSmsText({ branchName = '', customerName = '', acctNo = '',
     const dateTxt = dueDt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
     const reb = Math.round(Number(totalDue || 0) * 0.025);
     if (d === 0) {
-      const rebTxt = reb > 0 ? ` Pay today to enjoy ${fmtAmt(reb)} rebates.` : ' Please settle your obligation.';
-      return encodeURIComponent(`Maayong adlaw ${cust}! Gentle reminder from AB Gadgetz (${br}) for Acct ${acct}: Total Amount Due ${fmtAmt(totalDue)} is due today (${dateTxt}).${rebTxt} Thank you!`);
+      return encodeURIComponent(`Maayong adlaw ${cust}! Gentle reminder from AB Gadgetz (${br}) for Acct ${acct}: Total Amount Due ${fmtAmt(totalDue)} is due today (${dateTxt}). Please settle your obligation. Thank you!`);
     }
     const rebTxt = reb > 0 ? ` Pay before due to enjoy ${fmtAmt(reb)} rebates.` : ' Please settle your obligation.';
     return encodeURIComponent(`Maayong adlaw ${cust}! Gentle reminder from AB Gadgetz (${br}) for Acct ${acct}: Total Amount Due ${fmtAmt(totalDue)} is due on ${dateTxt}.${rebTxt} Thank you!`);
