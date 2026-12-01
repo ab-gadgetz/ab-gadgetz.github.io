@@ -211,20 +211,102 @@ let ghBundleCache = null;
 let ghBundleFetchedAt = 0;
 let ghBundlePromise = null;
 
+const ghChunkCache = new Map();
+const ghChunkPromises = new Map();
+
+async function fetchJsonWithCache(pathUrl, force = false) {
+  const bucket = Math.floor(Date.now() / 300000);
+  const netUrl = `${pathUrl}?v=${force ? Date.now() : bucket}`;
+  const cacheKey = new Request(pathUrl);
+  const hasCaches = typeof caches !== 'undefined' && typeof caches.open === 'function';
+
+  if (!force && hasCaches) {
+    try {
+      const cache = await caches.open('ab-portal-v1');
+      const cachedRes = await cache.match(cacheKey);
+      if (cachedRes) {
+        const cachedData = await cachedRes.json();
+        const cachedAt = Number(cachedRes.headers.get('x-ab-cached-at')) || 0;
+        if (Date.now() - cachedAt > 180000) {
+          fetch(netUrl, { cache: 'no-store' })
+            .then(async (r) => {
+              if (!r.ok) return;
+              const txt = await r.text();
+              await cache.put(cacheKey, new Response(txt, { headers: { 'Content-Type': 'application/json', 'x-ab-cached-at': String(Date.now()) } }));
+            })
+            .catch(() => {});
+        }
+        return cachedData;
+      }
+    } catch {}
+  }
+
+  const res = await fetch(netUrl, { cache: force ? 'no-store' : 'default' });
+  if (!res.ok) throw new Error(`Failed to load cloud data (${res.status})`);
+  const txt = await res.text();
+  if (hasCaches) {
+    caches.open('ab-portal-v1').then((cache) => cache.put(cacheKey, new Response(txt, { headers: { 'Content-Type': 'application/json', 'x-ab-cached-at': String(Date.now()) } }))).catch(() => {});
+  }
+  return JSON.parse(txt);
+}
+
 async function getGhBundle(force = false) {
   if (!force && ghBundleCache && Date.now() - ghBundleFetchedAt < 300000) return ghBundleCache;
   if (!force && ghBundlePromise) return ghBundlePromise;
-  ghBundlePromise = fetch(`../data/admin-bundle.json?v=${force ? Date.now() : Math.floor(Date.now() / 300000)}`)
-    .then(async (res) => {
-      if (!res.ok) throw new Error(`Failed to load cloud bundle (HTTP ${res.status})`);
-      ghBundleCache = await res.json();
+  const isStaffPortal = window.AB_PORTAL_MODE === 'staff' || (state.userRole && state.userRole !== 'ADMIN');
+  const primaryUrl = isStaffPortal ? '../data/staff-bundle.json' : '../data/core-bundle.json';
+  ghBundlePromise = fetchJsonWithCache(primaryUrl, force)
+    .catch(() => fetchJsonWithCache('../data/admin-bundle.json', force))
+    .then((data) => {
+      ghBundleCache = data;
       ghBundleFetchedAt = Date.now();
+      if (force) ghChunkCache.clear();
       return ghBundleCache;
     })
     .finally(() => {
       ghBundlePromise = null;
     });
   return ghBundlePromise;
+}
+
+async function getGhChunk(name, force = false) {
+  if (!force && ghChunkCache.has(name)) return ghChunkCache.get(name);
+  if (!force && ghChunkPromises.has(name)) return ghChunkPromises.get(name);
+  const p = fetchJsonWithCache(`../data/${name}.json`, force)
+    .then((data) => {
+      ghChunkCache.set(name, data);
+      return data;
+    })
+    .finally(() => {
+      ghChunkPromises.delete(name);
+    });
+  ghChunkPromises.set(name, p);
+  return p;
+}
+
+async function ensureGhChunk(bundle, kind) {
+  if (!bundle) return;
+  if (kind === 'inventory' && !(bundle.inventory?.items?.length)) {
+    const d = await getGhChunk('inventory-bundle').catch(() => null);
+    if (d?.inventory) bundle.inventory = d.inventory;
+    if (d?.catalogRules) bundle.catalogRules = d.catalogRules;
+  } else if (kind === 'movements' && !(bundle.allMovements?.length)) {
+    const d = await getGhChunk('movements-bundle').catch(() => null);
+    if (d?.allMovements) bundle.allMovements = d.allMovements;
+  } else if (kind === 'transactions' && !(bundle.portal_transactions?.length)) {
+    const d = await getGhChunk('transactions-bundle').catch(() => null);
+    if (d?.portal_transactions) bundle.portal_transactions = d.portal_transactions;
+    if (d?.portal_online_payments) bundle.portal_online_payments = d.portal_online_payments;
+  } else if (kind === 'expenses' && !(bundle.allExpenses?.length)) {
+    const d = await getGhChunk('expenses-bundle').catch(() => null);
+    if (d?.allExpenses) bundle.allExpenses = d.allExpenses;
+  } else if (kind === 'history-installments' && !bundle._historyInstLoaded) {
+    bundle._historyInstLoaded = true;
+    const d = await getGhChunk('history-installments').catch(() => null);
+    if (d?.historyInstallments?.length) {
+      bundle.allInstallments = [...(bundle.allInstallments || []), ...d.historyInstallments];
+    }
+  }
 }
 
 async function verifyGhOwnerPin(pin) {
@@ -1551,7 +1633,10 @@ async function staticGhApi(url, opts = {}) {
       repos: bundle.allRepos || [],
     };
   }
-  if (pathname === '/api/inventory') return bundle.inventory;
+  if (pathname === '/api/inventory') {
+    await ensureGhChunk(bundle, 'inventory');
+    return bundle.inventory;
+  }
   if (pathname === '/api/sync/status') {
     return {
       state: {
@@ -1573,6 +1658,7 @@ async function staticGhApi(url, opts = {}) {
     };
   }
   if (pathname === '/api/planning') {
+    await ensureGhChunk(bundle, 'inventory');
     const reorderSuggestions = [];
     for (const item of bundle.inventory.items) {
       if (item.lifecycle_status !== 'Active') continue;
@@ -1612,6 +1698,7 @@ async function staticGhApi(url, opts = {}) {
   }
   const catMatch = pathname.match(/^\/api\/catalog\/branch\/([^/]+)$/);
   if (catMatch) {
+    await ensureGhChunk(bundle, 'inventory');
     const branchId = catMatch[1];
     const isAll = branchId === 'ALL';
     const branch = isAll ? { id: 'ALL', name: 'All Branches', cash_discount_pct: 5 } : bundle.inventory.branches.find((b) => b.id === branchId);
@@ -1639,6 +1726,7 @@ async function staticGhApi(url, opts = {}) {
     return { branch, catalog, installmentRates: bundle.installmentRates || [] };
   }
   if (pathname === '/api/activity') {
+    await ensureGhChunk(bundle, 'movements');
     const start = u.searchParams.get('start') || '';
     const end = u.searchParams.get('end') || '9999-99-99';
     const branchId = u.searchParams.get('branchId') || '';
@@ -1665,6 +1753,7 @@ async function staticGhApi(url, opts = {}) {
     };
   }
   if (pathname === '/api/sales/summary') {
+    await ensureGhChunk(bundle, 'transactions');
     const start = u.searchParams.get('start') || '';
     const end = u.searchParams.get('end') || '9999-99-99';
     const transactions = (bundle.portal_transactions || []).filter((t) => {
@@ -1678,6 +1767,7 @@ async function staticGhApi(url, opts = {}) {
     return { start, end, transactions, onlinePayments };
   }
   if (pathname === '/api/finance/summary') {
+    await Promise.all([ensureGhChunk(bundle, 'transactions'), ensureGhChunk(bundle, 'expenses')]);
     const start = u.searchParams.get('start') || '';
     const end = u.searchParams.get('end') || '9999-99-99';
     const branchId = u.searchParams.get('branchId') || '';
@@ -9740,6 +9830,18 @@ function renderQuotas() {
   const visWrap = document.getElementById('quotaMonthVisibleWrap');
   const visChk = document.getElementById('quotaMonthVisibleChk');
   let ym = mEl?.value || todayStr.slice(0, 7);
+  if (IS_STATIC_GH && isAdmin && !state._histInstLoaded) {
+    const cutoffYm = new Date(Date.now() - 400 * 86400000).toISOString().slice(0, 7);
+    if (ym < cutoffYm) {
+      state._histInstLoaded = true;
+      getGhChunk('history-installments').then((d) => {
+        if (d?.historyInstallments?.length && state.quotasData?.installments) {
+          state.quotasData.installments = [...state.quotasData.installments, ...d.historyInstallments];
+          renderQuotas();
+        }
+      }).catch(() => {});
+    }
+  }
   if (!isAdmin) {
     const openMonths = Array.from(new Set([
       QUOTA_STAFF_MIN_MONTH,

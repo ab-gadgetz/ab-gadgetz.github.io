@@ -1327,6 +1327,52 @@ async function main() {
     liveSyncNote,
   };
   fs.writeFileSync(path.join(distDir, 'data', 'admin-bundle.json'), JSON.stringify(adminBundle));
+
+  // Split bundles for fast mobile & desktop loading
+  const cutoff14Mo = new Date(Date.now() - 430 * 86400000).toISOString().slice(0, 10);
+  const recentInstallments = (adminBundle.allInstallments || []).filter((i) => String(i.sale_date || '') >= cutoff14Mo);
+  const historyInstallments = (adminBundle.allInstallments || []).filter((i) => String(i.sale_date || '') < cutoff14Mo);
+  const staffBundle = {
+    inventory: { branches: adminBundle.inventory?.branches || [], items: [] },
+    staffPinHashes: adminBundle.staffPinHashes || null,
+    allInstallments: recentInstallments,
+    allPayments: adminBundle.allPayments || [],
+    allPastDues: adminBundle.allPastDues || [],
+    allRepos: adminBundle.allRepos || [],
+    branchFollowups: adminBundle.branchFollowups || { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {} },
+    branchWebSummaries: adminBundle.branchWebSummaries || {},
+    branchQuotas: adminBundle.branchQuotas || { updatedAt: null, months: {} },
+    syncedAt: adminBundle.syncedAt,
+    liveSynced: adminBundle.liveSynced,
+    liveSyncNote: adminBundle.liveSyncNote,
+  };
+  const coreBundle = {
+    ...adminBundle,
+    allInstallments: recentInstallments,
+    allMovements: [],
+    portal_transactions: [],
+    portal_online_payments: [],
+    allExpenses: [],
+  };
+  fs.writeFileSync(path.join(distDir, 'data', 'staff-bundle.json'), JSON.stringify(staffBundle));
+  fs.writeFileSync(path.join(distDir, 'data', 'core-bundle.json'), JSON.stringify(coreBundle));
+  fs.writeFileSync(path.join(distDir, 'data', 'movements-bundle.json'), JSON.stringify({ allMovements: adminBundle.allMovements || [] }));
+  fs.writeFileSync(path.join(distDir, 'data', 'transactions-bundle.json'), JSON.stringify({ portal_transactions: adminBundle.portal_transactions || [], portal_online_payments: adminBundle.portal_online_payments || [] }));
+  fs.writeFileSync(path.join(distDir, 'data', 'expenses-bundle.json'), JSON.stringify({ allExpenses: adminBundle.allExpenses || [] }));
+  fs.writeFileSync(path.join(distDir, 'data', 'inventory-bundle.json'), JSON.stringify({ inventory: adminBundle.inventory, catalogRules: adminBundle.catalogRules || [] }));
+  fs.writeFileSync(path.join(distDir, 'data', 'history-installments.json'), JSON.stringify({ historyInstallments }));
+  console.log(`Split bundles: staff=${Math.round(Buffer.byteLength(JSON.stringify(staffBundle)) / 1024)}KB, core=${Math.round(Buffer.byteLength(JSON.stringify(coreBundle)) / 1024)}KB`);
+
+  // Minify dist/styles.css safely
+  const distCssPath = path.join(distDir, 'styles.css');
+  if (fs.existsSync(distCssPath)) {
+    const minCss = fs.readFileSync(distCssPath, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\s+/g, ' ')
+      .replace(/\s*([{}:;,>~+])\s*/g, '$1')
+      .replace(/;}/g, '}');
+    fs.writeFileSync(distCssPath, minCss);
+  }
   const staffPinsJsonPath = path.join(publicDir, 'staff-pins.json');
   if (fs.existsSync(staffPinsJsonPath)) {
     fs.copyFileSync(staffPinsJsonPath, path.join(distDir, 'data', 'staff-pins.json'));
@@ -1374,13 +1420,15 @@ async function main() {
       .replace(/src="\/ab-logo-square\.png"/g, 'src="../ab-logo-square.png"')
       .replace(/src="\/ab-logo\.png"/g, 'src="../ab-logo.png"')
       .replace(/src="\/app\.js"/g, `src="../app.js?v=${cacheBust}"`);
+    const adminHtmlWithMode = adminHtml.replace('<script src="../app.js', '<script>window.AB_PORTAL_MODE="admin";</script><script src="../app.js');
     const staffHtml = adminHtml
+      .replace('<script src="../app.js', '<script>window.AB_PORTAL_MODE="staff";</script><script src="../app.js')
       .replace('<title>Owner Admin Portal</title>', '<title>Staff Portal — AB Gadgetz</title>')
       .replace('OWNER ADMIN PORTAL • REALTIME SYNC', 'STAFF PORTAL • VIEW & PDF ONLY')
       .replace('id="loginRoleSelect" value="ADMIN"', 'id="loginRoleSelect" value="CASHIER"')
       .replace('id="loginRoleWrap" class="hidden"', 'id="loginRoleWrap"')
       .replace('id="loginBranchWrap" class="hidden"', 'id="loginBranchWrap"');
-    fs.writeFileSync(path.join(distDir, 'admin', 'index.html'), adminHtml);
+    fs.writeFileSync(path.join(distDir, 'admin', 'index.html'), adminHtmlWithMode);
     fs.writeFileSync(path.join(distDir, 'staff', 'index.html'), staffHtml);
     console.log(`Built Full Admin & Staff Portals: ${inventoryItems.length} products, ${adminBundle.allPayments.length} payments, ${adminBundle.allInstallments.length} installments`);
   }
