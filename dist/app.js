@@ -9641,6 +9641,42 @@ function computeDailyTargetAndActual(branchId, dayIso) {
       isRepo, isPaid, days: r.effDays,
     });
   }
+  const phoneByAcctD = new Map();
+  for (const p of allPays) {
+    if (p.branch_id === branchId && p.account_no && p.contact_no) phoneByAcctD.set(String(p.account_no).trim().toUpperCase(), p.contact_no);
+  }
+  for (const inst of data.installments || []) {
+    if (inst.branch_id !== branchId) continue;
+    if (/^(paid|fully paid|closed|cancelled|void|repo)/i.test(String(inst.status || '').trim())) continue;
+    const relYm = String(inst.sale_date || '').slice(0, 7);
+    const [ry, rm, rd] = String(inst.sale_date || '').slice(0, 10).split('-').map(Number);
+    const term = Number(inst.term) || 0;
+    const mon = Number(inst.monthly) || 0;
+    if (!ry || !rm || term <= 0 || mon <= 0 || !relYm || relYm >= dayYm || (ry * 12 + (rm - 1) + term) < targetIdx) continue;
+    const dueDay = Math.min(rd || 1, lastDayOfMo);
+    if (dueDay !== dD) continue;
+    const acct = String(inst.account_no || inst.customer_name || '').trim();
+    const acctKey = acct.toUpperCase();
+    if (!acctKey || seen.has(acctKey)) continue;
+    seen.add(acctKey);
+    const pm = paidByAcct.get(acctKey);
+    const paidPlusReb = (pm?.paid || 0) + (pm?.rebates || 0);
+    const isRepo = repoAccts.has(acctKey);
+    const isPaid = isRepo || Boolean(pm && paidPlusReb >= mon - 1);
+    const daysDiff = Math.round((Date.parse(liveTodayIso) - Date.parse(dayIso)) / 86400000);
+    items.push({
+      acct,
+      customer: inst.customer_name || '',
+      contactNo: pm?.contact_no || phoneByAcctD.get(acctKey) || '',
+      dueAmt: mon,
+      bal: mon,
+      paidAmt: pm?.paid || 0,
+      lastDate: pm?.lastDate || '',
+      isRepo,
+      isPaid,
+      days: daysDiff,
+    });
+  }
   for (const p of dayPays) {
     const acct = String(p.account_no || p.customer_name || '').trim();
     const acctKey = acct.toUpperCase();
@@ -12696,6 +12732,44 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         isRepo,
         isPaid,
         days: r.effDays,
+      });
+    }
+    const phoneByAcctM = new Map();
+    for (const p of state.quotasData.payments || []) {
+      if (p.branch_id === branchId && p.account_no && p.contact_no) phoneByAcctM.set(String(p.account_no).trim().toUpperCase(), p.contact_no);
+    }
+    const liveTodayIsoM = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
+    const lastDayM = new Date(Date.UTC(tY || 2026, tM || 1, 0)).getUTCDate();
+    for (const inst of state.quotasData.installments || []) {
+      if (inst.branch_id !== branchId) continue;
+      if (/^(paid|fully paid|closed|cancelled|void|repo)/i.test(String(inst.status || '').trim())) continue;
+      const relYm = String(inst.sale_date || '').slice(0, 7);
+      const [ry, rm, rd] = String(inst.sale_date || '').slice(0, 10).split('-').map(Number);
+      const term = Number(inst.term) || 0;
+      const mon = Number(inst.monthly) || 0;
+      if (!ry || !rm || term <= 0 || mon <= 0 || !relYm || relYm >= ym || (ry * 12 + (rm - 1) + term) < targetIdx) continue;
+      const acct = String(inst.account_no || inst.customer_name || '').trim();
+      const acctKey = acct.toUpperCase();
+      if (!acctKey || seen.has(acctKey)) continue;
+      seen.add(acctKey);
+      const pm = paidByAcct.get(acctKey);
+      const paidPlusReb = (pm?.paid || 0) + (pm?.rebates || 0);
+      const isRepo = repoAccts.has(acctKey);
+      const isPaid = isRepo || Boolean(pm && paidPlusReb >= mon - 1);
+      const dueDay = Math.min(rd || 1, lastDayM);
+      const dueIso = `${ym}-${String(dueDay).padStart(2, '0')}`;
+      const daysDiff = Math.round((Date.parse(liveTodayIsoM) - Date.parse(dueIso)) / 86400000);
+      items.push({
+        acct,
+        customer: inst.customer_name || '',
+        contactNo: pm?.contact_no || phoneByAcctM.get(acctKey) || '',
+        dueAmt: mon,
+        bal: mon,
+        paidAmt: pm?.paid || 0,
+        lastDate: pm?.lastDate || '',
+        isRepo,
+        isPaid,
+        days: daysDiff,
       });
     }
     for (const [acctKey, pm] of paidByAcct.entries()) {
