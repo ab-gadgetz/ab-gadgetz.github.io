@@ -11062,7 +11062,7 @@ function renderQuotaCiSummary() {
     const bRows = allPds.filter((r) => r.branch_id === b.id);
     const byTier = Object.fromEntries(tierDefs.map((t) => [t.key, { total: 0, due: 0, done: 0, promise: 0, ver: 0 }]));
     const tot = { total: 0, due: 0, done: 0, promise: 0, ver: 0, duePromises: 0, keptPromises: 0 };
-    const brPays = (data.payments || []).filter((p) => p.branch_id === b.id);
+    const brPays = (state.quotasData.payments || []).filter((p) => p.branch_id === b.id);
     for (const r of bRows) {
       const keys = r.rawDays <= 0 ? ['3-before'] : (r.rawDays === 1 ? ['1-day', '1-44'] : r.rawDays <= 44 ? ['1-44'] : ['45+']);
       for (const k of keys) {
