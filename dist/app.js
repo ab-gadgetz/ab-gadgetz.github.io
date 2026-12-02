@@ -9538,6 +9538,7 @@ async function pushBranchQuotasToGh(quotasObj, token) {
       }),
     });
     if (putRes.ok) {
+      clearOfflineSyncPending('quotas');
       fetch(`https://api.github.com/repos/${repo}/actions/workflows/deploy-catalog.yml/dispatches`, {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
@@ -9547,6 +9548,7 @@ async function pushBranchQuotasToGh(quotasObj, token) {
     }
     const errData = await putRes.json().catch(() => ({}));
     if (putRes.status === 409 && attempt < 2) continue;
+    markOfflineSyncPending('quotas');
     throw new Error(errData.message || `GitHub quota sync failed (${putRes.status})`);
   }
 }
@@ -9575,54 +9577,106 @@ function saveLocalBranchFollowups(fObj) {
   } catch {}
 }
 
+function markOfflineSyncPending(kind) {
+  try {
+    const q = JSON.parse(localStorage.getItem('ab_pending_sync_v1') || '{}');
+    q[kind] = Date.now();
+    localStorage.setItem('ab_pending_sync_v1', JSON.stringify(q));
+  } catch {}
+}
+
+function clearOfflineSyncPending(kind) {
+  try {
+    const q = JSON.parse(localStorage.getItem('ab_pending_sync_v1') || '{}');
+    delete q[kind];
+    localStorage.setItem('ab_pending_sync_v1', JSON.stringify(q));
+  } catch {}
+}
+
+async function flushOfflineSyncQueue() {
+  if (!IS_STATIC_GH || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+  const token = localStorage.getItem('bs_gh_pub_token');
+  if (!token) return;
+  let pending = {};
+  try { pending = JSON.parse(localStorage.getItem('ab_pending_sync_v1') || '{}'); } catch {}
+  if (pending.followups) {
+    try {
+      await pushBranchFollowupsToGh(getLocalBranchFollowups(), token);
+      clearOfflineSyncPending('followups');
+    } catch {}
+  }
+  if (pending.quotas) {
+    try {
+      await pushBranchQuotasToGh(getLocalBranchQuotas(), token);
+      clearOfflineSyncPending('quotas');
+    } catch {}
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => { flushOfflineSyncQueue().catch(() => {}); });
+}
+
 async function pushBranchFollowupsToGh(fObj, token) {
   const repo = 'ab-gadgetz/ab-gadgetz.github.io';
   const apiUrl = `https://api.github.com/repos/${repo}/contents/public/branch-followups.json`;
   const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' };
-  let sha;
-  const merged = {
-    updatedAt: new Date().toISOString(),
-    followups: { ...(fObj.followups || {}) },
-    repoVerified: { ...(fObj.repoVerified || {}) },
-    paymentAudits: { ...(fObj.paymentAudits || {}) },
-    followupAudits: { ...(fObj.followupAudits || {}) },
-    targetFulfilled: { ...(fObj.targetFulfilled || {}) },
-    auditFindings: Array.isArray(fObj.auditFindings) ? fObj.auditFindings : [],
-    callLogs: { ...(fObj.callLogs || {}) },
-  };
-  const getRes = await fetch(apiUrl, { headers });
-  if (getRes.ok) {
-    const info = await getRes.json();
-    sha = info.sha;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let sha;
+    const merged = {
+      updatedAt: new Date().toISOString(),
+      followups: { ...(fObj.followups || {}) },
+      repoVerified: { ...(fObj.repoVerified || {}) },
+      paymentAudits: { ...(fObj.paymentAudits || {}) },
+      followupAudits: { ...(fObj.followupAudits || {}) },
+      targetFulfilled: { ...(fObj.targetFulfilled || {}) },
+      auditFindings: Array.isArray(fObj.auditFindings) ? fObj.auditFindings : [],
+      callLogs: { ...(fObj.callLogs || {}) },
+    };
     try {
-      const decoded = decodeURIComponent(escape(atob(String(info.content || '').replace(/\n/g, ''))));
-      const existing = JSON.parse(decoded);
-      if (existing?.followups) merged.followups = { ...existing.followups, ...merged.followups };
-      if (existing?.repoVerified) merged.repoVerified = { ...existing.repoVerified, ...merged.repoVerified };
-      if (existing?.paymentAudits) merged.paymentAudits = { ...existing.paymentAudits, ...merged.paymentAudits };
-      if (existing?.followupAudits) merged.followupAudits = { ...existing.followupAudits, ...merged.followupAudits };
-      if (existing?.targetFulfilled) merged.targetFulfilled = { ...existing.targetFulfilled, ...merged.targetFulfilled };
-    } catch {}
+      const getRes = await fetch(`${apiUrl}?ref=main&_=${Date.now()}`, { headers, cache: 'no-store' });
+      if (getRes.ok) {
+        const info = await getRes.json();
+        sha = info.sha;
+        try {
+          const decoded = decodeURIComponent(escape(atob(String(info.content || '').replace(/\n/g, ''))));
+          const existing = JSON.parse(decoded);
+          if (existing?.followups) merged.followups = { ...existing.followups, ...merged.followups };
+          if (existing?.repoVerified) merged.repoVerified = { ...existing.repoVerified, ...merged.repoVerified };
+          if (existing?.paymentAudits) merged.paymentAudits = { ...existing.paymentAudits, ...merged.paymentAudits };
+          if (existing?.followupAudits) merged.followupAudits = { ...existing.followupAudits, ...merged.followupAudits };
+          if (existing?.targetFulfilled) merged.targetFulfilled = { ...existing.targetFulfilled, ...merged.targetFulfilled };
+          if (existing?.callLogs) merged.callLogs = { ...existing.callLogs, ...merged.callLogs };
+        } catch {}
+      }
+      const putRes = await fetch(apiUrl, {
+        method: 'PUT',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: 'Update CI follow-ups and audit verifications',
+          content: btoa(unescape(encodeURIComponent(JSON.stringify(merged, null, 2)))),
+          ...(sha ? { sha } : {}),
+        }),
+      });
+      if (putRes.ok) {
+        clearOfflineSyncPending('followups');
+        fetch(`https://api.github.com/repos/${repo}/actions/workflows/deploy-catalog.yml/dispatches`, {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ref: 'main' }),
+        }).catch(() => {});
+        return true;
+      }
+      const errData = await putRes.json().catch(() => ({}));
+      if (putRes.status === 409 && attempt < 2) continue;
+      markOfflineSyncPending('followups');
+      throw new Error(errData.message || `GitHub follow-up sync failed (${putRes.status})`);
+    } catch (err) {
+      if (attempt < 2) continue;
+      markOfflineSyncPending('followups');
+      throw err;
+    }
   }
-  const putRes = await fetch(apiUrl, {
-    method: 'PUT',
-    headers: { ...headers, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      message: 'Update CI follow-ups and audit verifications',
-      content: btoa(unescape(encodeURIComponent(JSON.stringify(merged, null, 2)))),
-      ...(sha ? { sha } : {}),
-    }),
-  });
-  if (!putRes.ok) {
-    const errData = await putRes.json().catch(() => ({}));
-    throw new Error(errData.message || `GitHub follow-up sync failed (${putRes.status})`);
-  }
-  fetch(`https://api.github.com/repos/${repo}/actions/workflows/deploy-catalog.yml/dispatches`, {
-    method: 'POST',
-    headers: { ...headers, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ref: 'main' }),
-  }).catch(() => {});
-  return true;
 }
 
 async function loadQuotas(forceRefresh = false) {
@@ -11007,7 +11061,8 @@ function renderQuotaCiSummary() {
   const branchCardsHtml = branchList.map((b) => {
     const bRows = allPds.filter((r) => r.branch_id === b.id);
     const byTier = Object.fromEntries(tierDefs.map((t) => [t.key, { total: 0, due: 0, done: 0, promise: 0, ver: 0 }]));
-    const tot = { total: 0, due: 0, done: 0, promise: 0, ver: 0 };
+    const tot = { total: 0, due: 0, done: 0, promise: 0, ver: 0, duePromises: 0, keptPromises: 0 };
+    const brPays = (data.payments || []).filter((p) => p.branch_id === b.id);
     for (const r of bRows) {
       const keys = r.rawDays <= 0 ? ['3-before'] : (r.rawDays === 1 ? ['1-day', '1-44'] : r.rawDays <= 44 ? ['1-44'] : ['45+']);
       for (const k of keys) {
@@ -11024,12 +11079,20 @@ function renderQuotaCiSummary() {
         if (r._fu?.promiseDate) tot.promise++;
         if (r._fu && r._ver) tot.ver++;
       }
+      if (r._fu?.promiseDate && r._fu.promiseDate <= todayStr) {
+        tot.duePromises++;
+        const acctU = String(r.account_no || '').trim().toUpperCase();
+        const fuDate = r._fu.date || '';
+        const paidAfter = brPays.some((p) => String(p.account_no || '').trim().toUpperCase() === acctU && (!fuDate || String(p.payment_date || '') >= fuDate));
+        if (paidAfter) tot.keptPromises++;
+      }
     }
+    const keepPct = tot.duePromises > 0 ? Math.round((tot.keptPromises / tot.duePromises) * 100) : null;
     return `
       <div class="sub-panel" style="padding:10px 12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
           <strong style="font-size:13.5px;color:var(--gold-bright);">${b.name} Branch</strong>
-          <span class="small muted">${tot.done}/${tot.total} done • <strong style="color:#8ecfb0;">${tot.ver} verified</strong></span>
+          <span class="small muted">${tot.done}/${tot.total} done • <strong style="color:#8ecfb0;">${tot.ver} verified</strong>${keepPct !== null ? ` • Promise-Keep: <strong style="color:${keepPct >= 60 ? '#8ecfb0' : '#dfd09b'};">${tot.keptPromises}/${tot.duePromises} (${keepPct}%)</strong>` : ''}</span>
         </div>
         <div style="overflow-x:auto;">
           <table class="data-table" style="font-size:11.5px;width:100%;">
@@ -11808,9 +11871,12 @@ function renderQuotaFollowUpList() {
   });
 
   const pillsEl = document.getElementById('quotaFollowUpAgingPills');
+  const priorityCount = rows.filter((r) => (r._fuEntry?.promiseDate && r._fuEntry.promiseDate <= todayStr) || (r.rawDays >= 0 && r.rawDays <= 44)).length;
+  const contactedTodayCount = rows.filter((r) => r._fuEntry?.date === todayStr).length;
   if (pillsEl) {
     const overallCount = rows.filter((r) => r.rawDays >= 1).length;
     const pillDefs = [
+      ['PRIORITY', `🎯 Priority Today (${priorityCount})`],
       ['3-before', `3 Days Before Due (${agingCounts['3-before']})`],
       ['1-day', `1 Day Due (${agingCounts['1-day']})`],
       ['1-44', `1–44 Days Due (${agingCounts['1-44']})`],
@@ -11823,7 +11889,7 @@ function renderQuotaFollowUpList() {
         const active = tierFilter === val;
         return `<button type="button" class="secondary q-aging-pill" data-tier="${val}" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;cursor:pointer;${active ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">${label}</button>`;
       })
-      .join('');
+      .join('') + `<span style="margin-left:auto;font-size:11px;color:#8ecfb0;font-weight:700;padding:3px 6px;">Today: ${contactedTodayCount} / ${priorityCount || rows.length} contacted</span>`;
     pillsEl.querySelectorAll('.q-aging-pill').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeFollowUpTier = btn.dataset.tier || '1-44';
@@ -11832,7 +11898,16 @@ function renderQuotaFollowUpList() {
     });
   }
 
-  if (tierFilter === '3-before') {
+  if (tierFilter === 'PRIORITY') {
+    rows = rows
+      .filter((r) => (r._fuEntry?.promiseDate && r._fuEntry.promiseDate <= todayStr) || (r.rawDays >= 0 && r.rawDays <= 44))
+      .sort((a, b) => {
+        const ap = a._fuEntry?.promiseDate && a._fuEntry.promiseDate <= todayStr ? 1 : 0;
+        const bp = b._fuEntry?.promiseDate && b._fuEntry.promiseDate <= todayStr ? 1 : 0;
+        if (ap !== bp) return bp - ap;
+        return b.effDays - a.effDays;
+      });
+  } else if (tierFilter === '3-before') {
     rows = rows.filter((r) => r.rawDays <= 0);
   } else if (tierFilter === '1-day') {
     rows = rows.filter((r) => r.rawDays === 1);

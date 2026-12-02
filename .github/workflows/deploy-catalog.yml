@@ -32,7 +32,9 @@ jobs:
         env:
           PORTAL_USERNAME: ${{ secrets.PORTAL_USERNAME }}
           PORTAL_PASSWORD: ${{ secrets.PORTAL_PASSWORD }}
-        run: node scripts/build-catalog.mjs
+        run: |
+          node scripts/build-catalog.mjs
+          npx --yes esbuild dist/app.js --minify --outfile=dist/app.js --allow-overwrite
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
