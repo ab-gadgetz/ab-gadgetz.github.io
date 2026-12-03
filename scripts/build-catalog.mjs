@@ -301,10 +301,12 @@ async function loginAndFetchPortal(username, password) {
         for (const tr of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
           const t = extractCells(tr[1]);
           if (t.length < 5 || !/^\d{4}-\d{2}-\d{2}/.test(t[0])) continue;
+          const status = String(t[7] || '').trim().toLowerCase();
+          if (status.includes('cancel')) continue;
           const vid = tr[1].match(/payments\/view\/(\d+)/)?.[1];
           if (vid) byId.set(vid, { reb: parseNum(t[3]), pen: parseNum(t[4]) });
           const mode = String(t[5] || '').trim().toUpperCase();
-          if (mode && mode !== 'CASH') onlineAmt += parseNum(t[2]);
+          if (mode && mode !== 'CASH') onlineAmt += parseNum(t[2]) + parseNum(t[4]);
           const k = String(t[1]).trim().toUpperCase() + '|' + parseNum(t[2]);
           if (!pool.has(k)) pool.set(k, []);
           pool.get(k).push({ reb: parseNum(t[3]), pen: parseNum(t[4]) });
