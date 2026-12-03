@@ -507,20 +507,48 @@ async function staticGhApi(url, opts = {}) {
     return { byBranch, total, allTimeTotal, start: sDate, end: eDate };
   }
   if (pathname === '/api/sync/now') {
-    await getGhBundle(true);
-    window.open('https://github.com/ab-gadgetz/ab-gadgetz.github.io/actions/workflows/deploy-catalog.yml', '_blank');
-    return { ok: true };
+    const b = await getGhBundle(true);
+    state.salesFullCache = null;
+    updateSyncPill({
+      running: false, paused: false, lastSyncAt: b?.syncedAt,
+      lastStatus: b?.liveSynced ? 'OK' : 'WARN', adapterMode: 'ABGADGETZ_LIVE (GITHUB)',
+    });
+    await refreshActiveTab().catch(() => {});
+    return { ok: true, state: state.syncState };
   }
   if (pathname === '/api/catalog/publish-github' && method === 'POST') {
-    if (localStorage.getItem('bs_gh_pub_token')) {
-      const ok = await pushPhoneOrdersToGh();
-      if (ok) {
-        return {
-          ok: true,
-          message: 'Phone saved plans synced to GitHub for PC import ✓ (Full catalog publish runs from PC localhost:3456).',
-        };
+    let token = localStorage.getItem('bs_gh_pub_token') || '';
+    if (!token) {
+      const entered = window.prompt('Enter your GitHub Token once to sync phone plans & trigger a live rebuild on mobile:');
+      if (entered && entered.trim()) {
+        token = entered.trim();
+        localStorage.setItem('bs_gh_pub_token', token);
+        const tokenInput = document.getElementById('ghTokenInput');
+        if (tokenInput) tokenInput.value = token;
       }
     }
+    if (!token) {
+      throw new Error('GitHub token required on mobile. Tap ☁️ again and paste your token (or save it in Staff PINs tab).');
+    }
+    await pushPhoneOrdersToGh().catch(() => false);
+    const repo = 'ab-gadgetz/ab-gadgetz.github.io';
+    const dispRes = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/deploy-catalog.yml/dispatches`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ ref: 'main' }),
+    });
+    if (!dispRes.ok) {
+      const errBody = await dispRes.json().catch(() => ({}));
+      throw new Error(errBody.message || `GitHub rebuild trigger failed (${dispRes.status}). Check your token permissions.`);
+    }
+    return {
+      ok: true,
+      message: 'Live rebuild triggered on GitHub! New data will be ready in ~1 min. ✓',
+    };
   }
   if (pathname === '/api/products/photos' && method === 'PATCH') {
     const body = JSON.parse(opts.body || '{}');
@@ -9155,19 +9183,37 @@ document.querySelectorAll('.act-mode-btn').forEach((btn) => {
   });
 });
 
+function fmtSyncAge(iso) {
+  if (!iso) return '';
+  const ms = Date.now() - new Date(iso).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const mins = Math.floor(ms / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h ago`;
+}
+
 function updateSyncPill(s) {
   if (!s) return;
   state.syncState = s;
   const dot = document.getElementById('syncDot');
   const txt = document.getElementById('syncStatusText');
   const toggleBtn = document.getElementById('toggleSyncBtn');
+  const age = fmtSyncAge(s.lastSyncAt);
+  const timeWithAge = age ? `${fmtTime(s.lastSyncAt)} (${age})` : fmtTime(s.lastSyncAt);
 
   dot.className = 'dot' + (s.paused ? ' paused' : s.lastStatus === 'ERROR' ? ' error' : '');
   if (s.isSyncing) txt.textContent = 'Syncing...';
-  else if (s.paused) txt.textContent = `Paused • ${fmtTime(s.lastSyncAt)}`;
-  else txt.textContent = fmtTime(s.lastSyncAt);
+  else if (s.paused) txt.textContent = `Paused • ${timeWithAge}`;
+  else txt.textContent = timeWithAge;
   toggleBtn.textContent = s.paused ? '▶️' : '⏸️';
   toggleBtn.title = s.paused ? 'Resume Auto-Sync' : 'Pause Auto-Sync';
+  if (IS_STATIC_GH && !state.syncAgeTimer) {
+    state.syncAgeTimer = setInterval(() => {
+      if (state.syncState) updateSyncPill(state.syncState);
+    }, 30000);
+  }
 }
 
 // Event bindings
@@ -13676,6 +13722,15 @@ function buildCashFlowEntries() {
       if (!dt || !bNames[o.branch_id] || amt <= 0) continue;
       entries.push({ date: dt, branchId: o.branch_id, kind: 'online_out', label: 'Online Payments (GCash / Bank — Not Cash on Hand)', amount: amt });
     }
+    try {
+      const adjMap = JSON.parse(localStorage.getItem('ab_cf_online_adj_v1') || '{}');
+      for (const [k, v] of Object.entries(adjMap || {})) {
+        const [dt, bid] = k.split('|');
+        const amt = Number(v) || 0;
+        if (!dt || !bNames[bid] || amt === 0) continue;
+        entries.push({ date: dt, branchId: bid, kind: 'online_out', label: 'Online Adjustment (Manual — e.g. Online Downpayment)', amount: amt });
+      }
+    } catch {}
   }
   if (includeStock) {
     for (const o of state.savedOrders || []) {
@@ -13946,6 +14001,31 @@ const onCfDatePick = () => {
   el.addEventListener('change', onCfDatePick);
 });
 document.getElementById('cfRefreshBtn')?.addEventListener('click', () => loadCashFlow(true));
+document.getElementById('cfOnlineAdjBtn')?.addEventListener('click', () => {
+  const bMap = { molave: 'br-molave', tambulig: 'br-tambulig', bonifacio: 'br-bonifacio' };
+  const bLabels = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  let branchId = document.getElementById('globalBranch')?.value || 'ALL';
+  if (!bLabels[branchId]) {
+    const bAns = (window.prompt('Which branch? Type molave, tambulig, or bonifacio:', 'tambulig') || '').trim().toLowerCase();
+    branchId = bMap[bAns] || '';
+    if (!branchId) return;
+  }
+  const defaultDate = document.getElementById('cfEnd')?.value || todayStr;
+  const dateStr = (window.prompt(`Date for ${bLabels[branchId]} Online Adjustment (YYYY-MM-DD):`, defaultDate) || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return;
+  let adjMap = {};
+  try { adjMap = JSON.parse(localStorage.getItem('ab_cf_online_adj_v1') || '{}') || {}; } catch {}
+  const key = `${dateStr}|${branchId}`;
+  const curVal = Number(adjMap[key]) || 0;
+  const raw = window.prompt(`Online Adjustment ₱ for ${bLabels[branchId]} on ${dateStr} (e.g. 1000 for GCash downpayment, 0 to clear):`, String(curVal));
+  if (raw === null) return;
+  const amt = Number(String(raw).replace(/[^0-9.-]/g, ''));
+  if (!Number.isFinite(amt)) return;
+  if (amt === 0) delete adjMap[key];
+  else adjMap[key] = Number(amt.toFixed(2));
+  localStorage.setItem('ab_cf_online_adj_v1', JSON.stringify(adjMap));
+  renderCashFlow();
+});
 document.getElementById('cfBranchFilter')?.addEventListener('change', renderCashFlow);
 document.getElementById('cfIncludeStockChk')?.addEventListener('change', () => {
   if (document.getElementById('cfIncludeStockChk')?.checked && !state.savedOrders) {
