@@ -432,6 +432,44 @@ async function loginAndFetchPortal(username, password) {
     } catch {}
   }
 
+  // Optional: if branch cashier credentials are provided, fetch exact Online Payments
+  // (including online downpayments) from /panel/reports/sales and override partial totals.
+  try {
+    let cashierCreds = null;
+    const localCashierPath = path.resolve(SYNC_HUB_DATA_DIR, '.cashier_credentials.json');
+    if (process.env.CASHIER_CREDENTIALS_JSON) {
+      cashierCreds = JSON.parse(process.env.CASHIER_CREDENTIALS_JSON);
+    } else if (fs.existsSync(localCashierPath)) {
+      cashierCreds = JSON.parse(fs.readFileSync(localCashierPath, 'utf8'));
+    }
+    if (cashierCreds && typeof cashierCreds === 'object') {
+      const onlineMap = new Map(liveOnlinePayments.map((r) => [`${r.branch_id}|${r.pay_date}`, r]));
+      for (const [branchId, cred] of Object.entries(cashierCreds)) {
+        if (!cred?.username || !cred?.password) continue;
+        try {
+          const cJar = new Map();
+          await portalLogin(cred.username, cred.password, cJar);
+          const sRes = await fetchWithRetry(`${PORTAL_BASE}/panel/reports/sales`, { headers: { Cookie: cookieHeader(cJar) } });
+          if (!sRes.ok) continue;
+          const sHtml = await sRes.text();
+          for (const tr of sHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+            const tds = extractCells(tr[1]);
+            if (tds.length < 7 || !/^\d{4}-\d{2}-\d{2}$/.test(tds[0])) continue;
+            const payDate = tds[0].slice(0, 10);
+            const onlineAmt = Number(parseNum(tds[5]).toFixed(2));
+            const key = `${branchId}|${payDate}`;
+            if (onlineMap.has(key)) onlineMap.get(key).online_amount = onlineAmt;
+            else {
+              const row = { branch_id: branchId, pay_date: payDate, online_amount: onlineAmt };
+              onlineMap.set(key, row);
+              liveOnlinePayments.push(row);
+            }
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+
   // Scrape live Web AB Installment Balance Summary & Collection Quota for each branch
   const liveBranchWebSummaries = {};
   for (const b of BRANCHES) {

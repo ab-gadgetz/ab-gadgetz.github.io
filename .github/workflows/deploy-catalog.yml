@@ -32,6 +32,7 @@ jobs:
         env:
           PORTAL_USERNAME: ${{ secrets.PORTAL_USERNAME }}
           PORTAL_PASSWORD: ${{ secrets.PORTAL_PASSWORD }}
+          CASHIER_CREDENTIALS_JSON: ${{ secrets.CASHIER_CREDENTIALS_JSON }}
         run: |
           node scripts/build-catalog.mjs
           npx --yes esbuild dist/app.js --minify --outfile=dist/app.js --allow-overwrite
