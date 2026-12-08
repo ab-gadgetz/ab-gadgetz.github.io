@@ -15556,6 +15556,97 @@ document.getElementById('copyRepoListBtn')?.addEventListener('click', async () =
   } catch {}
 });
 
+document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
+  const jspdfNs = window.jspdf;
+  if (!jspdfNs || typeof jspdfNs.jsPDF !== 'function') {
+    alert('PDF generator library is still loading. Please try again.');
+    return;
+  }
+  if (!lastRepoPricingRows.length) {
+    alert('No repo units in the current list to export.');
+    return;
+  }
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const branchFilter = document.getElementById('globalBranch')?.value || 'ALL';
+  const scope = document.getElementById('repoScopeFilter')?.value || 'ALL_ACTIVE';
+  const monthVal = document.getElementById('repoMonthInput')?.value || todayStr.slice(0, 7);
+  const scopeLabel = scope === 'THIS_MONTH' ? `Month: ${todayStr.slice(0, 7)}` : scope === 'MONTH' ? `Month: ${monthVal}` : 'All Active Repos';
+  const branchLabel = branchFilter === 'ALL' ? 'All Branches' : (branchNames[branchFilter] || branchFilter);
+
+  const doc = new jspdfNs.jsPDF({ orientation: 'landscape', unit: 'in', format: 'letter', compress: true });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 24 / 72;
+  const php = (n) => `PHP ${fmtNum(Math.round(Number(n) || 0))}`;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.setTextColor(27, 25, 19);
+  doc.text('AB-GADGETZ · REPO UNITS & RESALE PRICE LIST', pageWidth / 2, 30 / 72, { align: 'center' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(79, 73, 58);
+  doc.text(`${branchLabel} · ${scopeLabel} · ${lastRepoPricingRows.length} unit(s) · Generated ${todayStr}`, pageWidth / 2, 43 / 72, { align: 'center' });
+
+  const head = [[
+    '#',
+    'Branch',
+    'Repo Date',
+    'Unit / Model',
+    'Account #',
+    'Web AB Amt',
+    'Current New SRP',
+    'Old Rule Price',
+    'Suggested Repo SRP',
+    'Cash Price',
+    'Stage / Action',
+  ]];
+
+  const body = lastRepoPricingRows.map((r, idx) => [
+    String(idx + 1),
+    branchNames[r.branch_id] || r.branch_id,
+    r.repo_date || '',
+    r.cleanModel || '',
+    r.account_no || '',
+    php(r.amount),
+    r.currentNewSrp > 0 ? php(r.currentNewSrp) : 'N/A',
+    php(r.oldPrice),
+    php(r.suggestedSrp),
+    php(r.cashPrice),
+    r.needsCashierFinal
+      ? `3+ mos (${r.daysOnDisplay}d) - Cashier Final`
+      : r.monthsElapsed === 0
+        ? 'New Repo (Mo 0)'
+        : `Month ${r.monthsElapsed} (${r.daysOnDisplay}d)`,
+  ]);
+
+  doc.autoTable({
+    startY: 54 / 72,
+    margin: { left: margin, right: margin, bottom: margin },
+    head,
+    body,
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 7.5,
+      cellPadding: 3.5 / 72,
+      textColor: [27, 25, 19],
+      lineColor: [75, 70, 58],
+      lineWidth: 0.65 / 72,
+    },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 0.28 },
+      5: { halign: 'right' },
+      6: { halign: 'right' },
+      7: { halign: 'right' },
+      8: { halign: 'right', fontStyle: 'bold' },
+      9: { halign: 'right', fontStyle: 'bold' },
+    },
+    headStyles: { fillColor: [235, 226, 190], textColor: [30, 30, 30], fontStyle: 'bold' },
+  });
+
+  doc.save(`AB_Gadgetz_Repo_List_${todayStr}.pdf`);
+});
+
 function setSalesMonthRange(ym) {
   if (!/^\d{4}-\d{2}$/.test(ym)) return;
   const [y, m] = ym.split('-').map(Number);
