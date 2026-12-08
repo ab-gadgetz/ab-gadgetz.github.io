@@ -10309,15 +10309,20 @@ function renderQuotas() {
     a.rebatesAmount += expReb;
     a.detectedRebateCredit += rebMap.get(p) || 0;
   }
+  const quotaInstByAcct = new Map();
+  for (const inst of data.installments || []) {
+    const k = `${inst.branch_id || ''}::${String(inst.account_no || '').trim().toUpperCase()}`;
+    if (inst.account_no && !quotaInstByAcct.has(k)) quotaInstByAcct.set(k, inst);
+  }
+  const quotaAmortOverrides = getRepoAmortOverrides();
   for (const r of data.repos || []) {
     const dt = String(r.repo_date || '').slice(0, 7);
     if (dt !== ym || !actuals[r.branch_id]) continue;
     const a = actuals[r.branch_id];
     a.repoCount++;
     a.repoAmount += Number(r.amount) || 0;
-    const matchedPd = pdByAcct.get(`${r.branch_id}::${String(r.account_no || '').trim()}`);
-    const moDue = Number(matchedPd?.amortization) || (Number(r.amount) > 0 ? Math.round(Number(r.amount) / 6) : 0);
-    a.repoMonthlyDed += moDue;
+    const { ciAmort } = resolveRepoCiAmortization(r, pdByAcct, quotaInstByAcct, quotaAmortOverrides);
+    a.repoMonthlyDed += ciAmort;
   }
 
   let totMinRel = 0, totMaxRel = 0, totActRel = 0, totRelPrincipal = 0;
@@ -12805,23 +12810,37 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
   }
 
   if (kind === 'repos') {
+    const pdByAcct = new Map();
+    for (const pd of state.quotasData?.pastDues || []) {
+      const k = `${pd.branch_id || ''}::${String(pd.account_no || '').trim().toUpperCase()}`;
+      if (pd.account_no && !pdByAcct.has(k)) pdByAcct.set(k, pd);
+    }
+    const instByAcct = new Map();
+    for (const inst of state.quotasData?.installments || []) {
+      const k = `${inst.branch_id || ''}::${String(inst.account_no || '').trim().toUpperCase()}`;
+      if (inst.account_no && !instByAcct.has(k)) instByAcct.set(k, inst);
+    }
+    const amortOverrides = getRepoAmortOverrides();
     if (titleEl) titleEl.textContent = `${brName} — Repos (${ym})`;
-    if (subEl) subEl.textContent = `${repos.length} unit(s) • Total Repo Balance: ${fmtCurrency(row.repoDed)}`;
+    if (subEl) subEl.textContent = `${repos.length} unit(s) • Total 1-Mo. CI Amortization Ded.: ${fmtCurrency(row.repoDed)}`;
     if (formulaEl) {
       formulaEl.innerHTML = `<strong>Final Target Quota Formula:</strong> Initial Quota (<code>${fmtCurrency(row.rawBomQuota)}</code>) − 1-Mo. Repo Deduction (<code>${fmtCurrency(row.repoDed)}</code> across ${repos.length} units, ${fmtCurrency(row.a.repoAmount)} total unit value) = <strong style="color:#8ecfb0;">${fmtCurrency(row.effectiveBomQuota)}</strong>`;
     }
+    let totAmort = 0;
     bodyEl.innerHTML = repos.length
-      ? `<table class="data-table drill-table"><thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Unit</th><th>Balance</th><th>Slip &amp; IMEI</th></tr></thead><tbody>${
+      ? `<table class="data-table drill-table"><thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Unit</th><th>Balance</th><th>1-Mo. Amort. (CI Ded.)</th><th>Slip &amp; IMEI</th></tr></thead><tbody>${
           repos.map((r) => {
             const rk = `${branchId}::${r.account_no || r.customer_name}::${r.repo_date || ''}`;
             const isVer = Boolean(repoVerifiedMap[rk]?.verified);
             const cleanItem = String(r.item || '').replace(/\s*ACCT\s*#:\s*\S+/gi, '').trim();
+            const { ciAmort, amortSource } = resolveRepoCiAmortization(r, pdByAcct, instByAcct, amortOverrides);
+            totAmort += ciAmort;
             const verCell = canVerify
               ? `<button type="button" class="secondary q-verify-repo-btn" data-key="${rk}" data-ver="${isVer ? '1' : '0'}" style="padding:3px 8px;font-size:11px;min-height:0;${isVer ? 'border-color:rgba(77,158,122,0.55);color:#8ecfb0;' : ''}">${isVer ? '✓ Verified' : 'Verify'}</button>`
               : `<span style="font-size:10px;color:${isVer ? '#8ecfb0' : '#94a3b8'};">${isVer ? '✓ Verified' : 'Pending'}</span>`;
-            return `<tr><td class="drill-date">${String(r.repo_date || '').slice(5)}</td><td class="drill-cust"><strong>${r.customer_name || ''}</strong></td><td class="drill-acct">${r.account_no || ''}</td><td class="drill-unit">${cleanItem}</td><td class="drill-money" style="color:#dfd09b;"><strong>${fmtCurrency(r.amount)}</strong></td><td class="drill-act">${verCell}</td></tr>`;
+            return `<tr><td class="drill-date">${String(r.repo_date || '').slice(5)}</td><td class="drill-cust"><strong>${r.customer_name || ''}</strong></td><td class="drill-acct">${r.account_no || ''}</td><td class="drill-unit">${cleanItem}</td><td class="drill-money" style="color:#dfd09b;"><strong>${fmtCurrency(r.amount)}</strong></td><td class="drill-money" style="color:#93c5fd;"><strong>${fmtCurrency(ciAmort)}</strong><div style="font-size:9.5px;color:#94a3b8;">${amortSource}</div></td><td class="drill-act">${verCell}</td></tr>`;
           }).join('')
-        }</tbody></table>`
+        }</tbody><tfoot><tr style="background:#151b23;font-weight:700;"><td colspan="4">TOTAL (${repos.length} units)</td><td class="drill-money">${fmtCurrency(row.a.repoAmount)}</td><td class="drill-money" style="color:#93c5fd;">${fmtCurrency(totAmort)}</td><td></td></tr></tfoot></table>`
       : '<div class="muted small" style="padding:12px;">No repos recorded for this month.</div>';
     if (canVerify) {
       bodyEl.querySelectorAll('.q-verify-repo-btn').forEach((btn) => {
@@ -15421,12 +15440,39 @@ function matchNewProductForRepo(itemText) {
   return bestScore >= 0.5 ? best : null;
 }
 
-function computeRepoPricingRow(r) {
+function getRepoAmortOverrides() {
+  try {
+    return JSON.parse(localStorage.getItem('ab_repo_amort_adj_v1') || '{}') || {};
+  } catch {
+    return {};
+  }
+}
+
+function resolveRepoCiAmortization(r, pdByAcct, instByAcct, overrides) {
+  const acctKey = `${r.branch_id || ''}::${String(r.account_no || '').trim().toUpperCase()}`;
+  const ovKey = `${r.branch_id || ''}|${String(r.account_no || r.item || '').trim().toUpperCase()}|${String(r.repo_date || '').slice(0, 10)}`;
+  if (overrides && Object.prototype.hasOwnProperty.call(overrides, ovKey) && Number(overrides[ovKey]) >= 0) {
+    return { ciAmort: Number(overrides[ovKey]) || 0, amortSource: 'Reconciled', ovKey };
+  }
+  const pd = pdByAcct?.get(acctKey);
+  if (Number(pd?.amortization) > 0) {
+    return { ciAmort: Number(pd.amortization), amortSource: 'Past Due', ovKey };
+  }
+  const inst = instByAcct?.get(acctKey);
+  if (Number(inst?.monthly) > 0) {
+    return { ciAmort: Number(inst.monthly), amortSource: 'Installment', ovKey };
+  }
+  const webAmt = Number(r.amount) || 0;
+  return { ciAmort: webAmt > 0 ? Math.round(webAmt / 6) : 0, amortSource: 'Est. ÷6', ovKey };
+}
+
+function computeRepoPricingRow(r, pdByAcct = null, instByAcct = null, overrides = null) {
   const webAmt = Number(r.amount) || 0;
   const matched = matchNewProductForRepo(r.item);
   const currentNewSrp = Number(matched?.base_price) || 0;
   const refSrp = currentNewSrp > 0 ? currentNewSrp : webAmt;
   const unitCost = Number(matched?.cost_ab || matched?.cost_ak || matched?.cost_online || 0) || 0;
+  const { ciAmort, amortSource, ovKey } = resolveRepoCiAmortization(r, pdByAcct, instByAcct, overrides);
 
   const repoDate = String(r.repo_date || '').slice(0, 10);
   const dRepo = repoDate ? new Date(`${repoDate}T00:00:00Z`) : new Date();
@@ -15456,6 +15502,9 @@ function computeRepoPricingRow(r) {
     cleanModel: String(r.item || '').replace(/ACCT\s*#.*$/i, '').trim(),
     currentNewSrp,
     refSrp,
+    ciAmort,
+    amortSource,
+    amortOvKey: ovKey,
     daysOnDisplay,
     monthsElapsed,
     cappedMonths,
@@ -15491,6 +15540,17 @@ async function renderRepoPricingTool() {
     } catch {}
   }
   const allRepos = state.quotasData?.repos || [];
+  const pdByAcct = new Map();
+  for (const pd of state.quotasData?.pastDues || []) {
+    const k = `${pd.branch_id || ''}::${String(pd.account_no || '').trim().toUpperCase()}`;
+    if (pd.account_no && !pdByAcct.has(k)) pdByAcct.set(k, pd);
+  }
+  const instByAcct = new Map();
+  for (const inst of state.quotasData?.installments || []) {
+    const k = `${inst.branch_id || ''}::${String(inst.account_no || '').trim().toUpperCase()}`;
+    if (inst.account_no && !instByAcct.has(k)) instByAcct.set(k, inst);
+  }
+  const amortOverrides = getRepoAmortOverrides();
   const scope = document.getElementById('repoScopeFilter')?.value || 'ALL_ACTIVE';
   const monthInp = document.getElementById('repoMonthInput');
   if (monthInp) {
@@ -15518,7 +15578,7 @@ async function renderRepoPricingTool() {
       return true;
     })
     .map((r) => {
-      const row = computeRepoPricingRow(r);
+      const row = computeRepoPricingRow(r, pdByAcct, instByAcct, amortOverrides);
       const confirmKey = getRepoConfirmKey(row, confirmTargetMonth);
       const isConfirmed = Boolean(confirms[confirmKey]);
       return { ...row, confirmKey, isConfirmed };
@@ -15535,11 +15595,15 @@ async function renderRepoPricingTool() {
   const finalCount = filtered.filter((x) => x.needsCashierFinal).length;
   const confirmedCount = filtered.filter((x) => x.isConfirmed).length;
   const unconfirmedCount = filtered.length - confirmedCount;
+  const totalCiAmort = filtered.reduce((s, x) => s + (Number(x.ciAmort) || 0), 0);
+  const confirmedCiAmort = filtered.filter((x) => x.isConfirmed).reduce((s, x) => s + (Number(x.ciAmort) || 0), 0);
 
   if (sumEl) {
     sumEl.innerHTML = `Showing <strong>${filtered.length}</strong> repo unit(s)`
       + ` • <strong style="color:var(--green);">${confirmedCount} confirmed (${confirmTargetMonth})</strong>`
       + ` • <span style="color:var(--muted);">${unconfirmedCount} unconfirmed/other</span>`
+      + ` • <strong>CI Target Amort.: ${fmtCurrency(totalCiAmort)}</strong>`
+      + (confirmedCount > 0 ? ` (<span style="color:var(--green);">Confirmed: ${fmtCurrency(confirmedCiAmort)}</span>)` : '')
       + (scope === 'THIS_MONTH' && filtered.length === 0 ? ` (switch filter to <strong>All Active Repos</strong> to see prior months)` : '')
       + (finalCount > 0 ? ` • <strong style="color:#fbbf24;">${finalCount} at 3+ mos → Cashier Final</strong>` : '');
   }
@@ -15561,6 +15625,7 @@ async function renderRepoPricingTool() {
             <td>${r.repo_date || ''}</td>
             <td><strong>${r.cleanModel}</strong><div class="small muted">${r.account_no || ''} • ${r.customer_name || ''}</div></td>
             <td>${fmtCurrency(r.amount)}</td>
+            <td class="repo-amort-cell" data-ov-key="${r.amortOvKey}" data-cur-amort="${r.ciAmort}" data-label="${r.cleanModel.replace(/"/g, '&quot;')}" style="cursor:pointer;text-decoration:underline dotted;color:#93c5fd;" title="Click to reconcile 1-month amortization included in CI Target"><strong>${fmtCurrency(r.ciAmort)}</strong><div class="small muted">${r.amortSource}</div></td>
             <td>${r.currentNewSrp > 0 ? fmtCurrency(r.currentNewSrp) : '<span class="muted">Not matched</span>'}</td>
             <td style="color:var(--muted);text-decoration:line-through;">${fmtCurrency(r.oldPrice)}</td>
             <td style="color:var(--green);"><strong>${fmtCurrency(r.suggestedSrp)}</strong></td>
@@ -15569,7 +15634,29 @@ async function renderRepoPricingTool() {
           </tr>
         `;
       }).join('')
-    : '<tr><td colspan="10" class="muted">No repo units found for this filter.</td></tr>';
+    : '<tr><td colspan="11" class="muted">No repo units found for this filter.</td></tr>';
+
+  tbody.querySelectorAll('.repo-amort-cell').forEach((cell) => {
+    cell.addEventListener('click', () => {
+      const ovKey = cell.dataset.ovKey;
+      const curVal = Number(cell.dataset.curAmort) || 0;
+      const label = cell.dataset.label || 'Repo Unit';
+      const raw = window.prompt(`Reconcile 1-Month Amortization ₱ for "${label}" (included in Credit Investigator Target).\nLeave blank to reset to auto:`, String(curVal));
+      if (raw === null) return;
+      const map = getRepoAmortOverrides();
+      if (raw.trim() === '') {
+        delete map[ovKey];
+      } else {
+        const val = Number(String(raw).replace(/[^0-9.-]/g, ''));
+        if (!Number.isFinite(val) || val < 0) return;
+        map[ovKey] = Number(val.toFixed(2));
+      }
+      try {
+        localStorage.setItem('ab_repo_amort_adj_v1', JSON.stringify(map));
+      } catch {}
+      renderRepoPricingTool();
+    });
+  });
 
   tbody.querySelectorAll('.repo-confirm-chk').forEach((chk) => {
     chk.addEventListener('change', () => {
@@ -15655,6 +15742,7 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
     'Unit / Model',
     'Account #',
     'Web AB Amt',
+    'Amort. (CI Ded.)',
     'Current New SRP',
     'Old Rule Price',
     'Suggested Repo SRP',
@@ -15670,6 +15758,7 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
     r.cleanModel || '',
     r.account_no || '',
     php(r.amount),
+    php(r.ciAmort),
     r.currentNewSrp > 0 ? php(r.currentNewSrp) : 'N/A',
     php(r.oldPrice),
     php(r.suggestedSrp),
@@ -15689,20 +15778,21 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
     theme: 'grid',
     styles: {
       font: 'helvetica',
-      fontSize: 7.2,
+      fontSize: 7.0,
       cellPadding: 3 / 72,
       textColor: [27, 25, 19],
       lineColor: [75, 70, 58],
       lineWidth: 0.65 / 72,
     },
     columnStyles: {
-      0: { halign: 'center', cellWidth: 0.26 },
-      1: { halign: 'center', cellWidth: 0.62 },
+      0: { halign: 'center', cellWidth: 0.25 },
+      1: { halign: 'center', cellWidth: 0.58 },
       6: { halign: 'right' },
-      7: { halign: 'right' },
+      7: { halign: 'right', fontStyle: 'bold' },
       8: { halign: 'right' },
-      9: { halign: 'right', fontStyle: 'bold' },
+      9: { halign: 'right' },
       10: { halign: 'right', fontStyle: 'bold' },
+      11: { halign: 'right', fontStyle: 'bold' },
     },
     headStyles: { fillColor: [235, 226, 190], textColor: [30, 30, 30], fontStyle: 'bold' },
   });
