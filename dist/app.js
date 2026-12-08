@@ -180,12 +180,13 @@ document.querySelectorAll('.inv-tool-btn').forEach((btn) => {
     document.querySelectorAll('.inv-tool-btn').forEach((b) => {
       b.setAttribute('aria-expanded', String(b.dataset.tool === state.activeInvTool));
     });
-    ['filters', 'stockswap', 'restock', 'costcompare', 'health', 'lifecycle'].forEach((t) => {
+    ['filters', 'stockswap', 'restock', 'costcompare', 'health', 'lifecycle', 'repo'].forEach((t) => {
       document.getElementById(`tool-${t}`)?.classList.toggle('hidden', t !== state.activeInvTool);
     });
     setInvToolsMenuOpen(false);
     if (state.activeInvTool === 'restock' && !state.planning) loadPlanning();
     if (state.activeInvTool === 'stockswap') renderStockSwapTool();
+    if (state.activeInvTool === 'repo') renderRepoPricingTool();
     if (state.activeInvTool === 'costcompare') {
       renderCostCompareTool();
       loadSupplierCatalog().then(() => {
@@ -9462,6 +9463,7 @@ document.getElementById('globalBranch').addEventListener('change', () => {
     renderInventory();
     renderHealth();
     if (state.activeInvTool === 'restock') renderPlanning();
+    if (state.activeInvTool === 'repo') renderRepoPricingTool();
   } else if (state.activeTab === 'cashflow') {
     renderCashFlow();
   } else if (state.activeTab === 'sales') {
@@ -15378,6 +15380,179 @@ document.getElementById('consFullYearBtn')?.addEventListener('click', () => {
   }
 });
 document.getElementById('annualConsBranchFilter')?.addEventListener('change', renderAnnualConsolidatedPnl);
+
+function roundToNearest50(val) {
+  return Math.max(0, Math.round((Number(val) || 0) / 50) * 50);
+}
+
+function matchNewProductForRepo(itemText) {
+  const clean = String(itemText || '')
+    .replace(/ACCT\s*#.*$/i, '')
+    .replace(/\(REPO\)|REPO\b|REPAIRED\s*UNIT/gi, '')
+    .replace(/[^A-Za-z0-9/ ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  const items = state.inventory?.items || [];
+  const norm = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const target = norm(clean);
+  if (!target) return null;
+  let best = null;
+  let bestScore = 0;
+  const tTokens = target.split(' ').filter((x) => x.length >= 2);
+  for (const p of items) {
+    const pn = String(p.name || '').toUpperCase();
+    if (/REPO|LDU|REPAIRED/i.test(pn)) continue;
+    if (!(Number(p.base_price) > 0)) continue;
+    const pNorm = norm(pn);
+    if (pNorm === target) return p;
+    let hits = 0;
+    for (const tok of tTokens) {
+      if (pNorm.includes(tok)) hits++;
+    }
+    const score = hits / Math.max(tTokens.length, pNorm.split(' ').length);
+    if (hits >= Math.min(2, tTokens.length) && score > bestScore) {
+      bestScore = score;
+      best = p;
+    }
+  }
+  return bestScore >= 0.5 ? best : null;
+}
+
+function computeRepoPricingRow(r) {
+  const webAmt = Number(r.amount) || 0;
+  const matched = matchNewProductForRepo(r.item);
+  const currentNewSrp = Number(matched?.base_price) || 0;
+  const refSrp = currentNewSrp > 0 ? currentNewSrp : webAmt;
+  const unitCost = Number(matched?.cost_ab || matched?.cost_ak || matched?.cost_online || 0) || 0;
+
+  const repoDate = String(r.repo_date || '').slice(0, 10);
+  const dRepo = repoDate ? new Date(`${repoDate}T00:00:00Z`) : new Date();
+  const dNow = new Date(`${todayStr}T00:00:00Z`);
+  const daysOnDisplay = Math.max(0, Math.round((dNow - dRepo) / 86400000));
+  const monthsElapsed = Math.floor(daysOnDisplay / 30);
+  const cappedMonths = Math.min(3, monthsElapsed);
+
+  // Old Aug 10, 2026 rule
+  const oldBaseDed = webAmt < 5000 ? 500
+    : webAmt < 7000 ? 1000
+    : webAmt < 9000 ? 1500
+    : webAmt < 11000 ? 2000
+    : 2500;
+  const oldPrice = Math.max(500, webAmt - oldBaseDed - (500 * cappedMonths));
+
+  // Improved resale pricing: smooth 20% initial markdown off Current SRP + proportional 5%/mo aging (min ₱250, max ₱1,000/mo, max 3 mos) + 50% SRP floor
+  const baseRepoSrp = roundToNearest50(Math.max(500, refSrp - Math.max(500, refSrp * 0.20)));
+  const monthlyStep = roundToNearest50(Math.min(1000, Math.max(250, baseRepoSrp * 0.05)));
+  const floorSrp = roundToNearest50(Math.max(refSrp * 0.50, unitCost > 0 ? unitCost * 0.65 : 0));
+  const suggestedSrp = Math.max(floorSrp, baseRepoSrp - (monthlyStep * cappedMonths));
+  const cashPct = r.branch_id === 'br-bonifacio' ? 0.03 : 0.05;
+  const cashPrice = roundToNearest50(suggestedSrp * (1 - cashPct));
+
+  return {
+    ...r,
+    cleanModel: String(r.item || '').replace(/ACCT\s*#.*$/i, '').trim(),
+    currentNewSrp,
+    refSrp,
+    daysOnDisplay,
+    monthsElapsed,
+    cappedMonths,
+    oldPrice,
+    suggestedSrp,
+    cashPrice,
+    needsCashierFinal: monthsElapsed >= 3,
+  };
+}
+
+let lastRepoPricingRows = [];
+
+async function renderRepoPricingTool() {
+  const tbody = document.querySelector('#repoPricingTable tbody');
+  const sumEl = document.getElementById('repoPricingSummary');
+  if (!tbody) return;
+
+  if (!state.quotasData) {
+    try {
+      state.quotasData = await api('/api/quotas');
+    } catch {}
+  }
+  const allRepos = state.quotasData?.repos || [];
+  const scope = document.getElementById('repoScopeFilter')?.value || 'ALL_ACTIVE';
+  const monthInp = document.getElementById('repoMonthInput');
+  if (monthInp) {
+    monthInp.classList.toggle('hidden', scope !== 'MONTH');
+    if (!monthInp.value) monthInp.value = todayStr.slice(0, 7);
+  }
+  const branchFilter = document.getElementById('globalBranch')?.value || 'ALL';
+  const thisMonth = todayStr.slice(0, 7);
+  const pickedMonth = monthInp?.value || thisMonth;
+
+  const filtered = allRepos
+    .filter((r) => {
+      if (branchFilter !== 'ALL' && r.branch_id !== branchFilter) return false;
+      const dt = String(r.repo_date || '').slice(0, 10);
+      if (scope === 'THIS_MONTH') return dt.startsWith(thisMonth);
+      if (scope === 'MONTH') return dt.startsWith(pickedMonth);
+      return true;
+    })
+    .map(computeRepoPricingRow)
+    .sort((a, b) => String(b.repo_date || '').localeCompare(String(a.repo_date || '')));
+
+  lastRepoPricingRows = filtered;
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const finalCount = filtered.filter((x) => x.needsCashierFinal).length;
+
+  if (sumEl) {
+    sumEl.innerHTML = `Showing <strong>${filtered.length}</strong> repo unit(s)`
+      + (scope === 'THIS_MONTH' && filtered.length === 0 ? ` for ${thisMonth} (switch filter to <strong>All Active Repos</strong> to see prior months)` : '')
+      + (finalCount > 0 ? ` • <strong style="color:#fbbf24;">${finalCount} unit(s) at 3+ months → Cashier Final Pricing</strong>` : '');
+  }
+
+  tbody.innerHTML = filtered.length
+    ? filtered.map((r) => {
+        const stageBadge = r.needsCashierFinal
+          ? `<span class="badge" style="background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid #f59e0b;">3+ mos • Cashier Final</span>`
+          : r.monthsElapsed === 0
+            ? `<span class="badge badge-ok">New Repo (Mo 0)</span>`
+            : `<span class="badge" style="background:rgba(96,165,250,0.18);color:#93c5fd;">Month ${r.monthsElapsed} (${r.daysOnDisplay}d)</span>`;
+        return `
+          <tr>
+            <td>${branchNames[r.branch_id] || r.branch_id}</td>
+            <td>${r.repo_date || ''}</td>
+            <td><strong>${r.cleanModel}</strong><div class="small muted">${r.account_no || ''} • ${r.customer_name || ''}</div></td>
+            <td>${fmtCurrency(r.amount)}</td>
+            <td>${r.currentNewSrp > 0 ? fmtCurrency(r.currentNewSrp) : '<span class="muted">Not matched</span>'}</td>
+            <td style="color:var(--muted);text-decoration:line-through;">${fmtCurrency(r.oldPrice)}</td>
+            <td style="color:var(--green);"><strong>${fmtCurrency(r.suggestedSrp)}</strong></td>
+            <td style="color:var(--gold-bright);"><strong>${fmtCurrency(r.cashPrice)}</strong></td>
+            <td>${stageBadge}</td>
+          </tr>
+        `;
+      }).join('')
+    : '<tr><td colspan="9" class="muted">No repo units found for this filter.</td></tr>';
+}
+
+document.getElementById('repoScopeFilter')?.addEventListener('change', renderRepoPricingTool);
+document.getElementById('repoMonthInput')?.addEventListener('change', renderRepoPricingTool);
+document.getElementById('copyRepoListBtn')?.addEventListener('click', async () => {
+  if (!lastRepoPricingRows.length) return;
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const lines = [
+    `AB-GADGETZ REPO RESALE PRICE LIST (${todayStr})`,
+    ...lastRepoPricingRows.map((r, idx) =>
+      `${idx + 1}. [${branchNames[r.branch_id] || r.branch_id}] ${r.cleanModel} (${r.account_no}) | Repo: ${r.repo_date} | SRP: ${fmtCurrency(r.suggestedSrp)} | Cash: ${fmtCurrency(r.cashPrice)}${r.needsCashierFinal ? ' [3+ MOS CASHIER FINAL]' : ''}`
+    ),
+  ];
+  try {
+    await navigator.clipboard.writeText(lines.join('\n'));
+    const btn = document.getElementById('copyRepoListBtn');
+    if (btn) {
+      const orig = btn.textContent;
+      btn.textContent = '✓ Copied!';
+      setTimeout(() => { btn.textContent = orig; }, 2000);
+    }
+  } catch {}
+});
 
 function setSalesMonthRange(ym) {
   if (!/^\d{4}-\d{2}$/.test(ym)) return;
