@@ -14529,14 +14529,9 @@ function renderSalesSummary() {
   }
 }
 
-function renderSalesCashPnlTool() {
-  const sd = state.salesData;
-  const tbody = document.querySelector('#salesCashPnlTable tbody');
-  const banner = document.getElementById('cashPnlAuditBanner');
-  if (!sd || !tbody) return;
-
+function computeSalesCashStats(sd, start, end, finance) {
   const branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio'];
-  const finByBranch = new Map((sd.finance?.byBranch || []).map((b) => [b.branchId, b]));
+  const finByBranch = new Map((finance?.byBranch || []).map((b) => [b.branchId, b]));
   const stats = {};
   for (const bid of branchIds) {
     stats[bid] = {
@@ -14552,7 +14547,7 @@ function renderSalesCashPnlTool() {
 
   for (const tx of sd.transactions || []) {
     const dt = String(tx.tx_date || '').slice(0, 10);
-    if (dt < sd.start || dt > sd.end || !stats[tx.branch_id]) continue;
+    if (dt < start || dt > end || !stats[tx.branch_id]) continue;
     const net = Number(tx.amount) || 0;
     const disc = Number(tx.discount) || 0;
     const gross = Number(tx.srp) || net + disc;
@@ -14577,6 +14572,16 @@ function renderSalesCashPnlTool() {
     tot.expenses += s.expenses;
     tot.netIncome += s.netIncome;
   }
+  return { stats, tot };
+}
+
+function renderSalesCashPnlTool() {
+  const sd = state.salesData;
+  const tbody = document.querySelector('#salesCashPnlTable tbody');
+  const banner = document.getElementById('cashPnlAuditBanner');
+  if (!sd || !tbody) return;
+
+  const { stats, tot } = computeSalesCashStats(sd, sd.start, sd.end, sd.finance);
 
   const colBranches = ['br-molave', 'br-tambulig', 'br-bonifacio', 'ALL'];
   const cols = [stats['br-molave'], stats['br-tambulig'], stats['br-bonifacio'], tot];
@@ -14636,22 +14641,14 @@ function estimateProductCostByName(unitName) {
   return 0;
 }
 
-function renderSalesInstallmentAccrualTool() {
-  const sd = state.salesData;
-  const tbody = document.querySelector('#salesInstallmentAccrualTable tbody');
-  const guide = document.getElementById('installmentAccrualGuide');
-  if (!sd || !tbody) return;
-
-  const rawBd = document.getElementById('accrualBadDebtPct')?.value;
-  const badDebtPct = Math.max(0, Math.min(30, rawBd === '' || rawBd == null ? 5 : Number(rawBd))) / 100;
+function computeSalesInstStats(sd, start, end, finance, badDebtPct) {
   const branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio'];
-  const finByBranch = new Map((sd.finance?.byBranch || []).map((b) => [b.branchId, b]));
+  const finByBranch = new Map((finance?.byBranch || []).map((b) => [b.branchId, b]));
   const allInst = sd.receivables?.installments || [];
   const allPastDues = sd.receivables?.pastDues || [];
 
-  // Period length in months (for pro-rating monthly accrued interest)
-  const d1 = new Date(`${sd.start}T00:00:00Z`);
-  const d2 = new Date(`${sd.end}T00:00:00Z`);
+  const d1 = new Date(`${start}T00:00:00Z`);
+  const d2 = new Date(`${end}T00:00:00Z`);
   const periodDays = Math.max(1, Math.round((d2 - d1) / 86400000) + 1);
   const periodMonths = Math.max(0.1, periodDays / 30);
 
@@ -14690,8 +14687,7 @@ function renderSalesInstallmentAccrualTool() {
     const deposit = Number(inst.deposit) || 0;
     const cashEquivSrp = deposit + principal > 0 ? deposit + principal : Number(inst.amount) || 0;
 
-    // 1. Merchandising Revenue & Gross Profit recognized at Point of Sale (in selected range)
-    if (saleDate >= sd.start && saleDate <= sd.end) {
+    if (saleDate >= start && saleDate <= end) {
       s.newCount++;
       s.newPrincipal += principal;
       s.contractSales += cashEquivSrp;
@@ -14701,14 +14697,23 @@ function renderSalesInstallmentAccrualTool() {
       s.merchGp += Math.max(0, cashEquivSrp - unitCogs);
     }
 
-    // 2. Accrual Financing Interest earned during the selected period on active contracts
-    if (saleDate <= sd.end) {
+    if (saleDate <= end) {
       const startObj = new Date(`${saleDate}T00:00:00Z`);
-      const monthsElapsed = (d2 - startObj) / (86400000 * 30);
-      if (monthsElapsed >= 0 && monthsElapsed <= term + 0.5) {
-        const totalFinanceCharge = Math.max(0, monthly * term - principal);
-        const monthlyEarnedInt = totalFinanceCharge / term;
-        s.accruedInterest += monthlyEarnedInt * Math.min(periodMonths, 1);
+      const totalFinanceCharge = Math.max(0, monthly * term - principal);
+      const monthlyEarnedInt = totalFinanceCharge / term;
+      if (periodMonths <= 1.5) {
+        const monthsElapsed = (d2 - startObj) / (86400000 * 30);
+        if (monthsElapsed >= 0 && monthsElapsed <= term + 0.5) {
+          s.accruedInterest += monthlyEarnedInt * Math.min(periodMonths, 1);
+        }
+      } else {
+        const contractEndMs = startObj.getTime() + term * 30 * 86400000;
+        const overlapStart = Math.max(d1.getTime(), startObj.getTime());
+        const overlapEnd = Math.min(d2.getTime() + 86400000, contractEndMs);
+        if (overlapEnd > overlapStart) {
+          const monthsEarned = Math.min(term, (overlapEnd - overlapStart) / (86400000 * 30));
+          s.accruedInterest += monthlyEarnedInt * monthsEarned;
+        }
       }
     }
   }
@@ -14720,11 +14725,22 @@ function renderSalesInstallmentAccrualTool() {
   };
   for (const bid of branchIds) {
     const s = stats[bid];
-    // Prospective Monthly Bad Debt Expense = % of New Installment Principal
     s.badDebtProvision = s.newPrincipal * badDebtPct;
     s.accrualNetIncome = s.merchGp + s.accruedInterest + s.penalties - s.detectedRebates - s.badDebtProvision - s.expenses;
     for (const k of Object.keys(tot)) tot[k] += s[k];
   }
+  return { stats, tot, badDebtPct };
+}
+
+function renderSalesInstallmentAccrualTool() {
+  const sd = state.salesData;
+  const tbody = document.querySelector('#salesInstallmentAccrualTable tbody');
+  const guide = document.getElementById('installmentAccrualGuide');
+  if (!sd || !tbody) return;
+
+  const rawBd = document.getElementById('accrualBadDebtPct')?.value;
+  const badDebtPct = Math.max(0, Math.min(30, rawBd === '' || rawBd == null ? 5 : Number(rawBd))) / 100;
+  const { stats, tot } = computeSalesInstStats(sd, sd.start, sd.end, sd.finance, badDebtPct);
 
   const colBranches = ['br-molave', 'br-tambulig', 'br-bonifacio', 'ALL'];
   const cols = [stats['br-molave'], stats['br-tambulig'], stats['br-bonifacio'], tot];
@@ -14861,7 +14877,90 @@ function renderSalesConsolidatedTool() {
   if (banner) {
     banner.innerHTML = `<strong>Consolidated Branch P&amp;L (${sd.start} → ${sd.end}):</strong> Combines Cash GP (<strong>${fmtCurrency(totCol.cashGp)}</strong>) + Installment &amp; Financing Contribution (<strong>${fmtCurrency(totCol.instContrib)}</strong>, incl. <strong style="color:var(--green);">+${fmtCurrency(totCol.penalties)}</strong> penalties &amp; <strong style="color:#f59e0b;">−${fmtCurrency(totCol.detectedRebates)}</strong> detected 2.5% rebates), less Shared OpEx (<strong>${fmtCurrency(totCol.expenses)}</strong>) <strong>once</strong> → Real Accrual Net Income: <strong style="color:${totCol.realAccrualNet >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(totCol.realAccrualNet)}</strong> (Cash-Collected basis: <strong style="color:var(--gold-bright);">${fmtCurrency(totCol.realCashInterestNet)}</strong> after <strong>−${fmtCurrency(totCol.unrecordedPrincipalLoss)}</strong> hidden Principal rebate adj.).`;
   }
+  const fullYearBtn = document.getElementById('consFullYearBtn');
+  if (fullYearBtn) {
+    const isFullYear = sd.start.endsWith('-01-01') && (sd.end.endsWith('-12-31') || sd.end === todayStr);
+    fullYearBtn.classList.toggle('active', isFullYear);
+    fullYearBtn.textContent = isFullYear ? `📆 Full Year (${sd.start.slice(0, 4)}) ✓` : '📆 Full Year';
+  }
+  renderAnnualConsolidatedPnl();
   renderHistoricalRestatedNetIncome();
+}
+
+function renderAnnualConsolidatedPnl() {
+  const sd = state.salesData;
+  const tbody = document.querySelector('#salesAnnualConsolidatedTable tbody');
+  if (!sd || !tbody) return;
+
+  const branchFilter = document.getElementById('annualConsBranchFilter')?.value || 'ALL';
+  const rawBd = document.getElementById('accrualBadDebtPct')?.value;
+  const badDebtPct = Math.max(0, Math.min(30, rawBd === '' || rawBd == null ? 5 : Number(rawBd))) / 100;
+
+  const yearsSet = new Set();
+  for (const tx of sd.transactions || []) {
+    const y = String(tx.tx_date || '').slice(0, 4);
+    if (/^\d{4}$/.test(y)) yearsSet.add(y);
+  }
+  for (const inst of sd.receivables?.installments || []) {
+    const y = String(inst.sale_date || '').slice(0, 4);
+    if (/^\d{4}$/.test(y)) yearsSet.add(y);
+  }
+  for (const p of sd.histFinance?.recentPayments || []) {
+    const y = String(p.payment_date || '').slice(0, 4);
+    if (/^\d{4}$/.test(y)) yearsSet.add(y);
+  }
+  for (const e of sd.histFinance?.recentExpenses || []) {
+    const y = String(e.expense_date || '').slice(0, 4);
+    if (/^\d{4}$/.test(y)) yearsSet.add(y);
+  }
+
+  const years = [...yearsSet].sort((a, b) => b.localeCompare(a));
+  if (!years.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="muted">No annual records available.</td></tr>';
+    return;
+  }
+
+  const activeYear = (sd.start.endsWith('-01-01') && (sd.end.endsWith('-12-31') || sd.end === todayStr))
+    ? sd.start.slice(0, 4)
+    : '';
+
+  tbody.innerHTML = years.map((y) => {
+    const yStart = `${y}-01-01`;
+    const yEnd = y === todayStr.slice(0, 4) ? todayStr : `${y}-12-31`;
+    const yFin = buildScopedFinanceFromCache(sd.histFinance, yStart, yEnd);
+    const yCash = computeSalesCashStats(sd, yStart, yEnd, yFin);
+    const yInst = computeSalesInstStats(sd, yStart, yEnd, yFin, badDebtPct);
+    const c = branchFilter === 'ALL' ? yCash.tot : (yCash.stats[branchFilter] || yCash.tot);
+    const i = branchFilter === 'ALL' ? yInst.tot : (yInst.stats[branchFilter] || yInst.tot);
+    const finRec = branchFilter === 'ALL' ? null : (yFin?.byBranch || []).find((b) => b.branchId === branchFilter);
+    const exp = branchFilter === 'ALL'
+      ? (yCash.tot.expenses || 0)
+      : (Number(finRec?.expenses) || 0);
+    const instContrib = i.merchGp + i.accruedInterest + (i.penalties || 0) - (i.detectedRebates || 0) - i.badDebtProvision;
+    const totalGrossContrib = c.gp + instContrib;
+    const realAccrualNet = totalGrossContrib - exp;
+    const cashCollectedNet = c.gp + i.merchGp + i.abWebCashInterest - exp;
+    const isSel = y === activeYear;
+    const labelSuffix = y === todayStr.slice(0, 4) ? ' (YTD)' : '';
+    return `
+      <tr class="annual-cons-row" data-year="${y}" style="cursor:pointer;${isSel ? 'background:rgba(212,175,55,0.12);' : ''}" title="Click to load full year ${y} in Consolidated Income Statement above">
+        <td><strong>${y}${labelSuffix}</strong></td>
+        <td style="color:var(--green);">${fmtCurrency(c.gp)}</td>
+        <td style="color:var(--green);">${fmtCurrency(instContrib)}</td>
+        <td><strong>${fmtCurrency(totalGrossContrib)}</strong></td>
+        <td style="color:var(--danger);">${fmtCurrency(-exp)}</td>
+        <td style="color:${realAccrualNet >= 0 ? 'var(--green)' : 'var(--danger)'};"><strong>${fmtCurrency(realAccrualNet)}</strong></td>
+        <td style="color:var(--gold-bright);"><strong>${fmtCurrency(cashCollectedNet)}</strong></td>
+      </tr>
+    `;
+  }).join('');
+
+  tbody.querySelectorAll('.annual-cons-row[data-year]').forEach((tr) => {
+    tr.addEventListener('click', () => {
+      setSalesYearRange(Number(tr.dataset.year));
+      document.getElementById('salesConsolidatedTable')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
 }
 
 function renderHistoricalRestatedNetIncome() {
@@ -15266,6 +15365,19 @@ function renderSalesChartsTool() {
 document.getElementById('salesChartPeriod')?.addEventListener('change', renderSalesChartsTool);
 document.getElementById('salesChartMetric')?.addEventListener('change', renderSalesChartsTool);
 document.getElementById('salesChartBranch')?.addEventListener('change', renderSalesChartsTool);
+
+document.getElementById('consFullYearBtn')?.addEventListener('click', () => {
+  const sd = state.salesData;
+  const isFullYear = sd && sd.start.endsWith('-01-01') && (sd.end.endsWith('-12-31') || sd.end === todayStr);
+  if (isFullYear) {
+    const ym = document.getElementById('salesMonthInput')?.value || todayStr.slice(0, 7);
+    setSalesMonthRange(ym);
+  } else {
+    const yr = Number(document.getElementById('salesYearBtn')?.dataset.year || todayStr.slice(0, 4));
+    setSalesYearRange(yr);
+  }
+});
+document.getElementById('annualConsBranchFilter')?.addEventListener('change', renderAnnualConsolidatedPnl);
 
 function setSalesMonthRange(ym) {
   if (!/^\d{4}-\d{2}$/.test(ym)) return;
