@@ -766,12 +766,21 @@
             <p class="muted small" style="margin:2px 0 0;">Web AB repo units with Current SRP matching, smooth 20% base markdown (no bracket cliffs), proportional monthly aging (max 3 mos), and Cashier Final Pricing flags.</p>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <div style="display:flex;gap:4px;align-items:center;">
+              <input type="search" id="repoSearchInput" placeholder="Search model, acct #, customer..." style="width:185px;padding:5px 8px;font-size:12px;" />
+              <button type="button" id="repoSearchBtn" class="secondary" style="padding:5px 9px;font-size:12px;" title="Search Repo Units">🔍 Search</button>
+            </div>
             <select id="repoScopeFilter" style="width:auto;padding:5px 9px;font-size:12px;">
               <option value="THIS_MONTH">This Month</option>
               <option value="ALL_ACTIVE" selected>All Active Repos</option>
               <option value="MONTH">Pick Month...</option>
             </select>
             <input type="month" id="repoMonthInput" class="hidden" style="width:auto;padding:4px 7px;font-size:12px;" />
+            <select id="repoConfirmFilter" style="width:auto;padding:5px 9px;font-size:12px;" title="Filter by This-Month Confirmation">
+              <option value="ALL">All Status</option>
+              <option value="CONFIRMED">✓ Confirmed This Month</option>
+              <option value="UNCONFIRMED">Unconfirmed / Other</option>
+            </select>
             <button type="button" id="copyRepoListBtn" class="secondary" style="padding:5px 10px;font-size:12px;">📋 Copy List</button>
             <button type="button" id="downloadRepoPdfBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:var(--gold);color:var(--gold-bright);">📄 Download PDF</button>
           </div>
@@ -781,6 +790,7 @@
           <table class="data-table" id="repoPricingTable">
             <thead>
               <tr>
+                <th title="Confirm this unit is a repo for this month">Confirm</th>
                 <th>Branch</th>
                 <th>Repo Date</th>
                 <th>Unit &amp; Account</th>

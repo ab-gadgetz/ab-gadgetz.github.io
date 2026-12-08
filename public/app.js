@@ -15468,6 +15468,18 @@ function computeRepoPricingRow(r) {
 
 let lastRepoPricingRows = [];
 
+function getRepoMonthConfirms() {
+  try {
+    return JSON.parse(localStorage.getItem('ab_repo_month_confirm_v1') || '{}') || {};
+  } catch {
+    return {};
+  }
+}
+
+function getRepoConfirmKey(r, targetMonth) {
+  return `${targetMonth}|${r.branch_id || ''}|${String(r.account_no || r.cleanModel || r.item || '').trim().toUpperCase()}`;
+}
+
 async function renderRepoPricingTool() {
   const tbody = document.querySelector('#repoPricingTable tbody');
   const sumEl = document.getElementById('repoPricingSummary');
@@ -15488,26 +15500,48 @@ async function renderRepoPricingTool() {
   const branchFilter = document.getElementById('globalBranch')?.value || 'ALL';
   const thisMonth = todayStr.slice(0, 7);
   const pickedMonth = monthInp?.value || thisMonth;
+  const confirmTargetMonth = scope === 'MONTH' ? pickedMonth : thisMonth;
+  const searchQ = String(document.getElementById('repoSearchInput')?.value || '').trim().toLowerCase();
+  const confirmFilter = document.getElementById('repoConfirmFilter')?.value || 'ALL';
+  const confirms = getRepoMonthConfirms();
 
   const filtered = allRepos
     .filter((r) => {
       if (branchFilter !== 'ALL' && r.branch_id !== branchFilter) return false;
       const dt = String(r.repo_date || '').slice(0, 10);
-      if (scope === 'THIS_MONTH') return dt.startsWith(thisMonth);
-      if (scope === 'MONTH') return dt.startsWith(pickedMonth);
+      if (scope === 'THIS_MONTH' && !dt.startsWith(thisMonth)) return false;
+      if (scope === 'MONTH' && !dt.startsWith(pickedMonth)) return false;
+      if (searchQ) {
+        const hay = `${r.item || ''} ${r.account_no || ''} ${r.customer_name || ''} ${r.repo_date || ''}`.toLowerCase();
+        if (!hay.includes(searchQ)) return false;
+      }
       return true;
     })
-    .map(computeRepoPricingRow)
-    .sort((a, b) => String(b.repo_date || '').localeCompare(String(a.repo_date || '')));
+    .map((r) => {
+      const row = computeRepoPricingRow(r);
+      const confirmKey = getRepoConfirmKey(row, confirmTargetMonth);
+      const isConfirmed = Boolean(confirms[confirmKey]);
+      return { ...row, confirmKey, isConfirmed };
+    })
+    .filter((r) => {
+      if (confirmFilter === 'CONFIRMED') return r.isConfirmed;
+      if (confirmFilter === 'UNCONFIRMED') return !r.isConfirmed;
+      return true;
+    })
+    .sort((a, b) => Number(b.isConfirmed) - Number(a.isConfirmed) || String(b.repo_date || '').localeCompare(String(a.repo_date || '')));
 
   lastRepoPricingRows = filtered;
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
   const finalCount = filtered.filter((x) => x.needsCashierFinal).length;
+  const confirmedCount = filtered.filter((x) => x.isConfirmed).length;
+  const unconfirmedCount = filtered.length - confirmedCount;
 
   if (sumEl) {
     sumEl.innerHTML = `Showing <strong>${filtered.length}</strong> repo unit(s)`
-      + (scope === 'THIS_MONTH' && filtered.length === 0 ? ` for ${thisMonth} (switch filter to <strong>All Active Repos</strong> to see prior months)` : '')
-      + (finalCount > 0 ? ` • <strong style="color:#fbbf24;">${finalCount} unit(s) at 3+ months → Cashier Final Pricing</strong>` : '');
+      + ` • <strong style="color:var(--green);">${confirmedCount} confirmed (${confirmTargetMonth})</strong>`
+      + ` • <span style="color:var(--muted);">${unconfirmedCount} unconfirmed/other</span>`
+      + (scope === 'THIS_MONTH' && filtered.length === 0 ? ` (switch filter to <strong>All Active Repos</strong> to see prior months)` : '')
+      + (finalCount > 0 ? ` • <strong style="color:#fbbf24;">${finalCount} at 3+ mos → Cashier Final</strong>` : '');
   }
 
   tbody.innerHTML = filtered.length
@@ -15517,8 +15551,12 @@ async function renderRepoPricingTool() {
           : r.monthsElapsed === 0
             ? `<span class="badge badge-ok">New Repo (Mo 0)</span>`
             : `<span class="badge" style="background:rgba(96,165,250,0.18);color:#93c5fd;">Month ${r.monthsElapsed} (${r.daysOnDisplay}d)</span>`;
+        const rowBg = r.isConfirmed ? 'background:rgba(34,197,94,0.08);' : '';
         return `
-          <tr>
+          <tr style="${rowBg}">
+            <td style="text-align:center;">
+              <input type="checkbox" class="repo-confirm-chk" data-confirm-key="${r.confirmKey}" ${r.isConfirmed ? 'checked' : ''} style="width:16px;height:16px;cursor:pointer;accent-color:var(--green);" title="Confirm this unit is a repo for ${confirmTargetMonth}" />
+            </td>
             <td>${branchNames[r.branch_id] || r.branch_id}</td>
             <td>${r.repo_date || ''}</td>
             <td><strong>${r.cleanModel}</strong><div class="small muted">${r.account_no || ''} • ${r.customer_name || ''}</div></td>
@@ -15531,11 +15569,33 @@ async function renderRepoPricingTool() {
           </tr>
         `;
       }).join('')
-    : '<tr><td colspan="9" class="muted">No repo units found for this filter.</td></tr>';
+    : '<tr><td colspan="10" class="muted">No repo units found for this filter.</td></tr>';
+
+  tbody.querySelectorAll('.repo-confirm-chk').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      const map = getRepoMonthConfirms();
+      const k = chk.dataset.confirmKey;
+      if (chk.checked) map[k] = new Date().toISOString();
+      else delete map[k];
+      try {
+        localStorage.setItem('ab_repo_month_confirm_v1', JSON.stringify(map));
+      } catch {}
+      renderRepoPricingTool();
+    });
+  });
 }
 
 document.getElementById('repoScopeFilter')?.addEventListener('change', renderRepoPricingTool);
 document.getElementById('repoMonthInput')?.addEventListener('change', renderRepoPricingTool);
+document.getElementById('repoConfirmFilter')?.addEventListener('change', renderRepoPricingTool);
+document.getElementById('repoSearchBtn')?.addEventListener('click', renderRepoPricingTool);
+document.getElementById('repoSearchInput')?.addEventListener('input', renderRepoPricingTool);
+document.getElementById('repoSearchInput')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    renderRepoPricingTool();
+  }
+});
 document.getElementById('copyRepoListBtn')?.addEventListener('click', async () => {
   if (!lastRepoPricingRows.length) return;
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
@@ -15589,6 +15649,7 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
 
   const head = [[
     '#',
+    'Confirmed',
     'Branch',
     'Repo Date',
     'Unit / Model',
@@ -15603,6 +15664,7 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
 
   const body = lastRepoPricingRows.map((r, idx) => [
     String(idx + 1),
+    r.isConfirmed ? 'YES' : 'NO',
     branchNames[r.branch_id] || r.branch_id,
     r.repo_date || '',
     r.cleanModel || '',
@@ -15627,19 +15689,20 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
     theme: 'grid',
     styles: {
       font: 'helvetica',
-      fontSize: 7.5,
-      cellPadding: 3.5 / 72,
+      fontSize: 7.2,
+      cellPadding: 3 / 72,
       textColor: [27, 25, 19],
       lineColor: [75, 70, 58],
       lineWidth: 0.65 / 72,
     },
     columnStyles: {
-      0: { halign: 'center', cellWidth: 0.28 },
-      5: { halign: 'right' },
+      0: { halign: 'center', cellWidth: 0.26 },
+      1: { halign: 'center', cellWidth: 0.62 },
       6: { halign: 'right' },
       7: { halign: 'right' },
-      8: { halign: 'right', fontStyle: 'bold' },
+      8: { halign: 'right' },
       9: { halign: 'right', fontStyle: 'bold' },
+      10: { halign: 'right', fontStyle: 'bold' },
     },
     headStyles: { fillColor: [235, 226, 190], textColor: [30, 30, 30], fontStyle: 'bold' },
   });
