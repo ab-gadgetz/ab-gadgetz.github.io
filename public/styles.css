@@ -253,7 +253,8 @@ button.danger { background: #a33a35; color: #fff; }
   top: 44px;
   z-index: 90;
   width: 240px;
-  max-width: 100%;
+  min-width: 220px;
+  max-width: calc(100vw - 32px);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -272,6 +273,7 @@ button.danger { background: #a33a35; color: #fff; }
   border: 1px solid #c3a342;
   font-size: 11px;
   font-weight: 800;
+  white-space: nowrap;
 }
 .inventory-tool-tabs button[aria-expanded="true"] {
   border-color: #ffe27a;
