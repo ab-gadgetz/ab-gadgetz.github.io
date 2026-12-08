@@ -11,7 +11,7 @@
   <link rel="icon" href="../ab-logo-square.png" type="image/png" />
   <link rel="apple-touch-icon" href="../ab-logo-square.png" />
   <title>Staff Portal — AB Gadgetz</title>
-  <link rel="stylesheet" href="../styles.css?v=1796731206734" />
+  <link rel="stylesheet" href="../styles.css?v=1796731473710" />
   <script defer fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script defer fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.4/jspdf.plugin.autotable.min.js"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
@@ -889,6 +889,7 @@
                 <span aria-hidden="true">🗓️</span>
               </label>
               <button type="button" id="consInfoToggleBtn" class="secondary cf-apply-icon-btn" title="Show/Hide P&amp;L Details" aria-label="Show/Hide P&amp;L Details" aria-expanded="false">ℹ️</button>
+              <button type="button" id="consFullYearBtn" class="secondary" style="padding:4px 9px;font-size:11.5px;min-height:0;" title="Toggle Consolidated P&amp;L between Month and Full Year">📆 Full Year</button>
             </div>
             <span id="consModeHint" class="small muted hidden">Showing Consolidated P&amp;L (Cash + Installment)</span>
           </div>
@@ -957,6 +958,37 @@
                 <tbody></tbody>
               </table>
             </div>
+
+          <div class="sub-panel" style="padding:12px;margin-bottom:16px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <div>
+                <h4 style="margin:0;color:var(--gold-bright);">Annual Consolidated P&amp;L (By Year)</h4>
+                <p class="muted small" style="margin:2px 0 0;">Full-year Cash GP + Installment &amp; Financing Contribution less Shared OpEx. Click any year to view its full breakdown above.</p>
+              </div>
+              <select id="annualConsBranchFilter" style="width:auto;padding:5px 9px;font-size:12px;">
+                <option value="ALL">All Branches</option>
+                <option value="br-molave">Molave</option>
+                <option value="br-tambulig">Tambulig</option>
+                <option value="br-bonifacio">Bonifacio</option>
+              </select>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" id="salesAnnualConsolidatedTable">
+                <thead>
+                  <tr>
+                    <th>Year</th>
+                    <th>Cash GP</th>
+                    <th>Installment Contrib.</th>
+                    <th>Total Gross Contrib.</th>
+                    <th>Shared OpEx</th>
+                    <th>Real Net Income (Accrual)</th>
+                    <th>Cash-Collected Net (Ref)</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
 
           <div class="sub-panel" style="padding:12px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
@@ -2040,6 +2072,6 @@
     </div>
   </div>
 
-  <script>window.AB_PORTAL_MODE="staff";</script><script src="../app.js?v=1796731206734"></script>
+  <script>window.AB_PORTAL_MODE="staff";</script><script src="../app.js?v=1796731473710"></script>
 </body>
 </html>
