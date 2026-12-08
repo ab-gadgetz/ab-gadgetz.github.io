@@ -2265,6 +2265,53 @@ async function pushProductPhotosToGh(productId, imageUrls, token) {
   return true;
 }
 
+function getLocalPreOrderUnits() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('ab_preorder_units_v1') || 'null');
+    return Array.isArray(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLocalPreOrderUnits(units) {
+  try {
+    localStorage.setItem('ab_preorder_units_v1', JSON.stringify(units || []));
+  } catch {}
+}
+
+async function pushPreOrderUnitsToGh(units, token) {
+  const repo = 'ab-gadgetz/ab-gadgetz.github.io';
+  const apiUrl = `https://api.github.com/repos/${repo}/contents/public/preorder-units.json`;
+  const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' };
+  let sha;
+  const getRes = await fetch(apiUrl, { headers });
+  if (getRes.ok) {
+    const info = await getRes.json();
+    sha = info.sha;
+  }
+  const payload = JSON.stringify({ updatedAt: new Date().toISOString(), units }, null, 2);
+  const putRes = await fetch(apiUrl, {
+    method: 'PUT',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message: `Update pre-order units (${units.length}) from web portal`,
+      content: btoa(unescape(encodeURIComponent(payload))),
+      ...(sha ? { sha } : {}),
+    }),
+  });
+  if (!putRes.ok) {
+    const errData = await putRes.json().catch(() => ({}));
+    throw new Error(errData.message || `GitHub pre-order sync failed (${putRes.status})`);
+  }
+  fetch(`https://api.github.com/repos/${repo}/actions/workflows/deploy-catalog.yml/dispatches`, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ref: 'main' }),
+  }).catch(() => {});
+  return true;
+}
+
 async function compressImageFileToBase64(file, maxDim = 1200, quality = 0.85) {
   const dataUrl = await new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -8149,7 +8196,200 @@ function extractRamRom(modelStr, brandStr) {
   return '';
 }
 
+function getPreOrderUnitsList() {
+  const local = getLocalPreOrderUnits();
+  if (local) return local;
+  const bundled = ghBundleCache?.preOrderUnits;
+  return Array.isArray(bundled) ? bundled : [];
+}
+
+const poModalState = { editId: null, photos: [] };
+
+function renderPreOrderPhotoPreviews() {
+  const list = document.getElementById('poPhotoPreviewList');
+  if (!list) return;
+  list.innerHTML = poModalState.photos.length
+    ? poModalState.photos.map((url, idx) => `
+      <div style="position:relative;width:64px;height:64px;border-radius:8px;overflow:hidden;border:1px solid var(--border-soft);background:#0b0f14;">
+        <img src="${url}" alt="Pre-order photo" style="width:100%;height:100%;object-fit:cover;" />
+        <button type="button" class="po-rm-photo-btn" data-idx="${idx}" style="position:absolute;top:2px;right:2px;padding:1px 5px;font-size:10px;border-radius:99px;background:rgba(0,0,0,0.75);color:#fff;border:none;cursor:pointer;">✕</button>
+      </div>
+    `).join('')
+    : '<span class="small muted">No pictures added yet.</span>';
+  list.querySelectorAll('.po-rm-photo-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      poModalState.photos.splice(Number(btn.dataset.idx), 1);
+      renderPreOrderPhotoPreviews();
+    });
+  });
+}
+
+function openPreOrderModal(unit = null) {
+  const modal = document.getElementById('preOrderModal');
+  if (!modal) return;
+  poModalState.editId = unit ? unit.id : null;
+  poModalState.photos = unit && Array.isArray(unit.imageUrls) ? [...unit.imageUrls] : [];
+  document.getElementById('preOrderModalTitle').textContent = unit ? 'Edit Pre-Order Unit' : 'Add Pre-Order Unit';
+  document.getElementById('poBrandInput').value = unit?.brand || '';
+  document.getElementById('poModelInput').value = unit?.model || '';
+  document.getElementById('poTypeSelect').value = unit?.productType || 'Cellphones';
+  document.getElementById('poPriceInput').value = unit?.basePrice > 0 ? String(unit.basePrice) : '';
+  document.getElementById('poPhotoUrlInput').value = '';
+  document.getElementById('poModalMsg').textContent = '';
+  renderPreOrderPhotoPreviews();
+  modal.classList.remove('hidden');
+}
+
+function renderPreOrderUnitsPanel() {
+  const panel = document.getElementById('preOrderUnitsPanel');
+  if (!panel) return;
+  const units = getPreOrderUnitsList();
+  if (!units.length) {
+    panel.classList.add('hidden');
+    panel.innerHTML = '';
+    return;
+  }
+  panel.classList.remove('hidden');
+  panel.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+      <strong style="color:#e9d5ff;font-size:12.5px;">🟣 Pre-Order Units in Customer Catalogs (${units.length})</strong>
+      <span class="small muted">Shown in Molave, Tambulig &amp; Bonifacio catalogs</span>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px;">
+      ${units.map((u) => {
+        const thumb = (u.imageUrls && u.imageUrls[0])
+          ? `<img src="${u.imageUrls[0]}" alt="${u.model}" style="width:46px;height:46px;object-fit:cover;border-radius:7px;flex-shrink:0;" />`
+          : `<div style="width:46px;height:46px;border-radius:7px;background:#1c212b;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">📱</div>`;
+        const priceTxt = u.basePrice > 0 ? fmtCurrency(u.basePrice) : 'Price TBA';
+        const picCount = Array.isArray(u.imageUrls) ? u.imageUrls.length : 0;
+        return `
+          <div style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:8px;background:rgba(59,7,100,0.22);border:1px solid rgba(168,85,247,0.35);">
+            ${thumb}
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:700;font-size:12px;color:#f3e8ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${u.brand} ${u.model}</div>
+              <div class="small muted">${priceTxt} • ${picCount} pic${picCount === 1 ? '' : 's'}</div>
+              <div style="display:flex;gap:4px;margin-top:4px;">
+                <button type="button" class="secondary po-edit-btn" data-id="${u.id}" style="padding:2px 7px;font-size:10.5px;">Edit</button>
+                <button type="button" class="secondary po-del-btn" data-id="${u.id}" style="padding:2px 7px;font-size:10.5px;color:#fca5a5;">Delete</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+  panel.querySelectorAll('.po-edit-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const u = getPreOrderUnitsList().find((x) => x.id === btn.dataset.id);
+      if (u) openPreOrderModal(u);
+    });
+  });
+  panel.querySelectorAll('.po-del-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('Remove this Pre-Order unit from customer catalogs?')) return;
+      const next = getPreOrderUnitsList().filter((x) => x.id !== btn.dataset.id);
+      saveLocalPreOrderUnits(next);
+      if (ghBundleCache) ghBundleCache.preOrderUnits = next;
+      renderPreOrderUnitsPanel();
+      let token = localStorage.getItem('bs_gh_pub_token') || '';
+      if (!token && IS_STATIC_GH) {
+        const entered = window.prompt('Enter your GitHub Token once to remove this pre-order unit online:');
+        if (entered && entered.trim()) { token = entered.trim(); localStorage.setItem('bs_gh_pub_token', token); }
+      }
+      if (token) {
+        try {
+          await pushPreOrderUnitsToGh(next, token);
+          const msg = document.getElementById('publishCatalogMsg');
+          if (msg) msg.textContent = 'Pre-Order unit removed & catalog rebuild triggered ✓';
+        } catch (err) {
+          alert(err.message);
+        }
+      }
+    });
+  });
+}
+
+document.getElementById('addPreOrderBtn')?.addEventListener('click', () => openPreOrderModal(null));
+document.getElementById('closePreOrderModalBtn')?.addEventListener('click', () => document.getElementById('preOrderModal')?.classList.add('hidden'));
+document.getElementById('cancelPreOrderBtn')?.addEventListener('click', () => document.getElementById('preOrderModal')?.classList.add('hidden'));
+document.getElementById('poAddPhotoUrlBtn')?.addEventListener('click', () => {
+  const inp = document.getElementById('poPhotoUrlInput');
+  const url = String(inp?.value || '').trim();
+  if (!url) return;
+  poModalState.photos.push(url);
+  inp.value = '';
+  renderPreOrderPhotoPreviews();
+});
+document.getElementById('poPhotoFileInput')?.addEventListener('change', async (e) => {
+  const files = [...(e.target.files || [])];
+  const msg = document.getElementById('poModalMsg');
+  if (!files.length) return;
+  if (msg) msg.textContent = `Compressing ${files.length} photo(s)...`;
+  for (const f of files) {
+    try {
+      const b64 = await compressImageFileToBase64(f, 900, 0.82);
+      poModalState.photos.push(b64);
+    } catch {}
+  }
+  e.target.value = '';
+  if (msg) msg.textContent = '';
+  renderPreOrderPhotoPreviews();
+});
+document.getElementById('savePreOrderBtn')?.addEventListener('click', async () => {
+  const brand = String(document.getElementById('poBrandInput')?.value || '').trim();
+  const model = String(document.getElementById('poModelInput')?.value || '').trim();
+  const productType = String(document.getElementById('poTypeSelect')?.value || 'Cellphones');
+  const basePrice = Math.max(0, Number(document.getElementById('poPriceInput')?.value || 0) || 0);
+  const msg = document.getElementById('poModalMsg');
+  if (!brand || !model) {
+    if (msg) { msg.textContent = 'Please enter both Brand and Model.'; msg.style.color = '#fca5a5'; }
+    return;
+  }
+  const units = [...getPreOrderUnitsList()];
+  const entry = {
+    id: poModalState.editId || `po-${Date.now().toString(36)}`,
+    brand,
+    model,
+    productType,
+    basePrice,
+    imageUrls: [...poModalState.photos],
+  };
+  const idx = units.findIndex((u) => u.id === entry.id);
+  if (idx >= 0) units[idx] = entry;
+  else units.unshift(entry);
+  saveLocalPreOrderUnits(units);
+  if (ghBundleCache) ghBundleCache.preOrderUnits = units;
+  renderPreOrderUnitsPanel();
+
+  let token = localStorage.getItem('bs_gh_pub_token') || '';
+  if (!token) {
+    const entered = window.prompt('Enter your GitHub Token once to publish this Pre-Order unit to your online catalogs:');
+    if (entered && entered.trim()) {
+      token = entered.trim();
+      localStorage.setItem('bs_gh_pub_token', token);
+    }
+  }
+  if (!token) {
+    if (msg) { msg.textContent = 'Saved locally. Add GitHub Token to publish online.'; msg.style.color = '#fbbf24'; }
+    return;
+  }
+  const btn = document.getElementById('savePreOrderBtn');
+  if (btn) btn.disabled = true;
+  if (msg) { msg.textContent = 'Publishing to GitHub...'; msg.style.color = '#cbd5e1'; }
+  try {
+    await pushPreOrderUnitsToGh(units, token);
+    document.getElementById('preOrderModal')?.classList.add('hidden');
+    const pubMsg = document.getElementById('publishCatalogMsg');
+    if (pubMsg) pubMsg.textContent = `Pre-Order "${brand} ${model}" published! Customer catalogs will update in ~1 min. ✓`;
+  } catch (err) {
+    if (msg) { msg.textContent = `Publish failed: ${err.message}`; msg.style.color = '#fca5a5'; }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
 function renderBranchCatalog() {
+  renderPreOrderUnitsPanel();
   const data = state.catalogData;
   if (!data) return;
   const { branch, catalog, installmentRates } = data;

@@ -959,6 +959,10 @@ async function main() {
   const photoOverrides = fs.existsSync(photoOverridesPath)
     ? (JSON.parse(fs.readFileSync(photoOverridesPath, 'utf8'))?.photos || {})
     : {};
+  const preOrderPath = path.join(publicDir, 'preorder-units.json');
+  const preOrderUnits = fs.existsSync(preOrderPath)
+    ? (JSON.parse(fs.readFileSync(preOrderPath, 'utf8'))?.units || [])
+    : [];
   const pcCatalogPath = path.join(publicDir, 'branch-catalogs.json');
   const pcCatalogSnapshot = fs.existsSync(pcCatalogPath) ? JSON.parse(fs.readFileSync(pcCatalogPath, 'utf8')) : null;
   for (const b of BRANCHES) {
@@ -1020,6 +1024,26 @@ async function main() {
         imageUrls,
         branchAvailable,
         otherBranches,
+      });
+    }
+
+    for (const u of preOrderUnits) {
+      if (!u?.brand || !u?.model) continue;
+      const imgs = Array.isArray(u.imageUrls) ? u.imageUrls.filter(Boolean) : [];
+      const price = Math.max(0, Number(u.basePrice) || 0);
+      catalog.push({
+        productId: String(u.id || `po-${u.brand}-${u.model}`),
+        brand: String(u.brand).trim(),
+        model: String(u.model).trim(),
+        name: `${String(u.brand).trim()} ${String(u.model).trim()}`,
+        productType: u.productType || 'Cellphones',
+        basePrice: price,
+        cashPrice: price > 0 ? Math.round(price * (1 - discountRate)) : 0,
+        imageUrl: imgs[0] || '',
+        imageUrls: imgs,
+        branchAvailable: 0,
+        otherBranches: [],
+        isPreOrder: true,
       });
     }
 
@@ -1226,6 +1250,7 @@ async function main() {
     },
     planning: planningSummary,
     catalogRules: seedSnapshot.customer_catalog_rules || [],
+    preOrderUnits,
     installmentRates: seedSnapshot.installment_settings || [],
     orderBudgetItems: seedSnapshot.order_budget_items || [],
     staffPinHashes: seedSnapshot.staff_pin_hashes || null,
