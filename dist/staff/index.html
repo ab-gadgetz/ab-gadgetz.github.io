@@ -11,7 +11,7 @@
   <link rel="icon" href="../ab-logo-square.png" type="image/png" />
   <link rel="apple-touch-icon" href="../ab-logo-square.png" />
   <title>Staff Portal — AB Gadgetz</title>
-  <link rel="stylesheet" href="../styles.css?v=1796731917089" />
+  <link rel="stylesheet" href="../styles.css?v=1796732772869" />
   <script defer fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script defer fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.4/jspdf.plugin.autotable.min.js"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
@@ -850,6 +850,7 @@
           <button type="button" class="secondary sales-tool-btn" data-salestool="summary">DAILY &amp; MONTHLY CASH</button>
           <button type="button" class="secondary sales-tool-btn" data-salestool="rebates">REBATES &amp; PENALTIES</button>
           <button type="button" class="secondary sales-tool-btn" data-salestool="charts">CHARTS (MONTHLY &amp; YEARLY)</button>
+          <button type="button" class="secondary sales-tool-btn" data-salestool="abcompare">AB WEB VS APP NET INCOME</button>
         </div>
 
         <div id="salesTool-summary" class="hidden">
@@ -1147,6 +1148,50 @@
                     <th>Operating Expenses</th>
                     <th>Expense Offset %</th>
                     <th>True Fin. Income</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- SALES TOOL 7: AB WEB VS APP NET INCOME COMPARISON (ALL-TIME MONTHLY & ANNUAL) -->
+        <div id="salesTool-abcompare" class="hidden">
+          <div class="sub-panel" style="padding:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <div>
+                <h4 style="margin:0;color:var(--gold-bright);">AB Web vs. App Computed Net Income (All-Time)</h4>
+                <p class="muted small" style="margin:2px 0 0;">Side-by-side comparison of AB Web&apos;s reported Net Income (which double-subtracts cash discounts &amp; misses hidden 2.5% principal rebates) vs. App Computed Net Income (Accrual &amp; Cash-Collected).</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <select id="abCmpGroupMode" style="width:auto;padding:5px 9px;font-size:12px;">
+                  <option value="MONTHLY">Monthly (All Time)</option>
+                  <option value="ANNUAL">Annual (By Year)</option>
+                </select>
+                <select id="abCmpYearFilter" style="width:auto;padding:5px 9px;font-size:12px;">
+                  <option value="ALL">All Years</option>
+                </select>
+                <select id="abCmpBranchFilter" style="width:auto;padding:5px 9px;font-size:12px;">
+                  <option value="ALL">All Branches</option>
+                  <option value="br-molave">Molave</option>
+                  <option value="br-tambulig">Tambulig</option>
+                  <option value="br-bonifacio">Bonifacio</option>
+                </select>
+              </div>
+            </div>
+            <div class="summary-grid" id="abCmpKpiGrid" style="margin-bottom:12px;"></div>
+            <div class="table-wrap">
+              <table class="data-table" id="salesAbCompareTable">
+                <thead>
+                  <tr>
+                    <th>Period</th>
+                    <th>AB Web Net Income</th>
+                    <th>App Net (Accrual)</th>
+                    <th>Diff (Accrual − AB)</th>
+                    <th>App Net (Cash Basis)</th>
+                    <th>Diff (Cash − AB)</th>
+                    <th>Variance Drivers</th>
                   </tr>
                 </thead>
                 <tbody></tbody>
@@ -2110,6 +2155,6 @@
     </div>
   </div>
 
-  <script>window.AB_PORTAL_MODE="staff";</script><script src="../app.js?v=1796731917089"></script>
+  <script>window.AB_PORTAL_MODE="staff";</script><script src="../app.js?v=1796732772869"></script>
 </body>
 </html>

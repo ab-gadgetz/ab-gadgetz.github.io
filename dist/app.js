@@ -13898,6 +13898,7 @@ async function loadSalesSummary(forceRefresh = false) {
     renderSalesInstallmentAccrualTool();
     renderSalesChartsTool();
     renderSalesRebatesTool();
+    renderSalesAbCompareTool();
   }
 }
 
@@ -15798,12 +15799,166 @@ document.querySelectorAll('.sales-tool-btn').forEach((btn) => {
       b.classList.toggle('active', isAct);
       b.classList.toggle('secondary', !isAct);
     });
-    ['consolidated', 'summary', 'rebates', 'charts'].forEach((t) => {
+    ['consolidated', 'summary', 'rebates', 'charts', 'abcompare'].forEach((t) => {
       document.getElementById(`salesTool-${t}`)?.classList.toggle('hidden', t !== target);
     });
     if (target === 'charts') renderSalesChartsTool();
     if (target === 'rebates') renderSalesRebatesTool();
+    if (target === 'abcompare') renderSalesAbCompareTool();
   });
+});
+
+function renderSalesAbCompareTool() {
+  const sd = state.salesData;
+  const tbody = document.querySelector('#salesAbCompareTable tbody');
+  const kpiGrid = document.getElementById('abCmpKpiGrid');
+  if (!sd || !tbody) return;
+
+  const groupMode = document.getElementById('abCmpGroupMode')?.value || 'MONTHLY';
+  const branchFilter = document.getElementById('abCmpBranchFilter')?.value || 'ALL';
+  const yearSel = document.getElementById('abCmpYearFilter');
+  const rawBd = document.getElementById('accrualBadDebtPct')?.value;
+  const badDebtPct = Math.max(0, Math.min(30, rawBd === '' || rawBd == null ? 5 : Number(rawBd))) / 100;
+
+  const monthsSet = new Set();
+  const yearsSet = new Set();
+  const addDate = (dt) => {
+    const s = String(dt || '').slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(s)) {
+      monthsSet.add(s);
+      yearsSet.add(s.slice(0, 4));
+    }
+  };
+  for (const tx of sd.transactions || []) addDate(tx.tx_date);
+  for (const inst of sd.receivables?.installments || []) addDate(inst.sale_date);
+  for (const p of sd.histFinance?.recentPayments || []) addDate(p.payment_date);
+  for (const e of sd.histFinance?.recentExpenses || []) addDate(e.expense_date);
+
+  const years = [...yearsSet].sort((a, b) => b.localeCompare(a));
+  if (yearSel) {
+    const prevYear = yearSel.value || 'ALL';
+    yearSel.innerHTML = ['<option value="ALL">All Years</option>', ...years.map((y) => `<option value="${y}">${y}</option>`)].join('');
+    yearSel.value = years.includes(prevYear) ? prevYear : 'ALL';
+    yearSel.classList.toggle('hidden', groupMode === 'ANNUAL');
+  }
+  const yearFilter = yearSel?.value || 'ALL';
+
+  const periods = groupMode === 'ANNUAL'
+    ? years.map((y) => ({
+        key: y,
+        label: y === todayStr.slice(0, 4) ? `${y} (YTD)` : y,
+        start: `${y}-01-01`,
+        end: y === todayStr.slice(0, 4) ? todayStr : `${y}-12-31`,
+      }))
+    : [...monthsSet]
+        .filter((ym) => yearFilter === 'ALL' || ym.startsWith(yearFilter))
+        .sort((a, b) => b.localeCompare(a))
+        .map((ym) => {
+          const [y, m] = ym.split('-').map(Number);
+          const lastD = new Date(y, m, 0).getDate();
+          const fullEnd = `${ym}-${String(lastD).padStart(2, '0')}`;
+          return {
+            key: ym,
+            label: ym,
+            start: `${ym}-01`,
+            end: ym === todayStr.slice(0, 7) ? todayStr : fullEnd,
+          };
+        });
+
+  if (!periods.length) {
+    if (kpiGrid) kpiGrid.innerHTML = '';
+    tbody.innerHTML = '<tr><td colspan="7" class="muted">No historical periods found.</td></tr>';
+    return;
+  }
+
+  const rows = periods.map((p) => {
+    const fin = buildScopedFinanceFromCache(sd.histFinance, p.start, p.end);
+    const cash = computeSalesCashStats(sd, p.start, p.end, fin);
+    const inst = computeSalesInstStats(sd, p.start, p.end, fin, badDebtPct);
+    const c = branchFilter === 'ALL' ? cash.tot : (cash.stats[branchFilter] || cash.tot);
+    const i = branchFilter === 'ALL' ? inst.tot : (inst.stats[branchFilter] || inst.tot);
+    const finList = fin?.byBranch || [];
+    const rawFin = branchFilter === 'ALL'
+      ? finList.reduce((s, b) => s + (Number(b.rawFinancingIncome) || 0), 0)
+      : (Number(finList.find((b) => b.branchId === branchFilter)?.rawFinancingIncome) || 0);
+    const unrecLoss = branchFilter === 'ALL'
+      ? finList.reduce((s, b) => s + (Number(b.unrecordedPrincipalLoss) || 0), 0)
+      : (Number(finList.find((b) => b.branchId === branchFilter)?.unrecordedPrincipalLoss) || 0);
+    const exp = c.expenses || 0;
+
+    const abWebNet = (c.gp - c.disc) + i.merchGp + rawFin - exp;
+    const instContrib = i.merchGp + i.accruedInterest + (i.penalties || 0) - (i.detectedRebates || 0) - i.badDebtProvision;
+    const appAccrualNet = c.gp + instContrib - exp;
+    const appCashNet = c.gp + i.merchGp + i.abWebCashInterest - exp;
+    const diffAccrual = appAccrualNet - abWebNet;
+    const diffCash = appCashNet - abWebNet;
+    const timingAdj = appAccrualNet - appCashNet;
+
+    return {
+      ...p,
+      abWebNet,
+      appAccrualNet,
+      appCashNet,
+      diffAccrual,
+      diffCash,
+      disc: c.disc,
+      unrecLoss,
+      timingAdj,
+    };
+  });
+
+  const tot = rows.reduce((a, r) => ({
+    abWebNet: a.abWebNet + r.abWebNet,
+    appAccrualNet: a.appAccrualNet + r.appAccrualNet,
+    appCashNet: a.appCashNet + r.appCashNet,
+    diffAccrual: a.diffAccrual + r.diffAccrual,
+    diffCash: a.diffCash + r.diffCash,
+    disc: a.disc + r.disc,
+    unrecLoss: a.unrecLoss + r.unrecLoss,
+    timingAdj: a.timingAdj + r.timingAdj,
+  }), { abWebNet: 0, appAccrualNet: 0, appCashNet: 0, diffAccrual: 0, diffCash: 0, disc: 0, unrecLoss: 0, timingAdj: 0 });
+
+  const fmtDiff = (v) => `${v >= 0 ? '+' : '−'}${fmtCurrency(Math.abs(v))}`;
+  const diffColor = (v) => (v >= 0 ? 'var(--green)' : 'var(--danger)');
+
+  if (kpiGrid) {
+    kpiGrid.innerHTML = `
+      <div class="summary-card"><div class="label">AB Web Net Income</div><div class="value">${fmtCurrency(tot.abWebNet)}</div></div>
+      <div class="summary-card"><div class="label">App Net (Accrual)</div><div class="value" style="color:${diffColor(tot.appAccrualNet)};">${fmtCurrency(tot.appAccrualNet)}</div></div>
+      <div class="summary-card"><div class="label">Diff (Accrual − AB Web)</div><div class="value" style="color:${diffColor(tot.diffAccrual)};">${fmtDiff(tot.diffAccrual)}</div></div>
+      <div class="summary-card"><div class="label">App Net (Cash Basis)</div><div class="value" style="color:var(--gold-bright);">${fmtCurrency(tot.appCashNet)}</div></div>
+      <div class="summary-card"><div class="label">Diff (Cash − AB Web)</div><div class="value" style="color:${diffColor(tot.diffCash)};">${fmtDiff(tot.diffCash)}</div></div>
+    `;
+  }
+
+  const renderRow = (r, isTotal = false) => {
+    const drivers = [
+      r.disc > 0 ? `<span style="color:var(--green);">+${fmtCurrency(r.disc)} disc</span>` : '',
+      r.unrecLoss > 0 ? `<span style="color:#f59e0b;">−${fmtCurrency(r.unrecLoss)} rebate</span>` : '',
+      Math.abs(r.timingAdj) >= 1 ? `<span style="color:var(--muted);">${fmtDiff(r.timingAdj)} accrual</span>` : '',
+    ].filter(Boolean).join(' • ') || '<span class="muted">—</span>';
+    const bg = isTotal ? 'background:rgba(212,175,55,0.12);font-weight:700;' : '';
+    return `
+      <tr style="${bg}">
+        <td><strong>${r.label}</strong></td>
+        <td>${fmtCurrency(r.abWebNet)}</td>
+        <td style="color:${diffColor(r.appAccrualNet)};"><strong>${fmtCurrency(r.appAccrualNet)}</strong></td>
+        <td style="color:${diffColor(r.diffAccrual)};"><strong>${fmtDiff(r.diffAccrual)}</strong></td>
+        <td style="color:var(--gold-bright);"><strong>${fmtCurrency(r.appCashNet)}</strong></td>
+        <td style="color:${diffColor(r.diffCash)};"><strong>${fmtDiff(r.diffCash)}</strong></td>
+        <td class="small">${drivers}</td>
+      </tr>
+    `;
+  };
+
+  tbody.innerHTML = [
+    ...rows.map((r) => renderRow(r, false)),
+    renderRow({ label: `TOTAL (${rows.length} ${groupMode === 'ANNUAL' ? 'yr' : 'mo'}${rows.length === 1 ? '' : 's'})`, ...tot }, true),
+  ].join('');
+}
+
+['abCmpGroupMode', 'abCmpYearFilter', 'abCmpBranchFilter'].forEach((id) => {
+  document.getElementById(id)?.addEventListener('change', renderSalesAbCompareTool);
 });
 
 function updateConsolidatedViewMode(changedEl) {
