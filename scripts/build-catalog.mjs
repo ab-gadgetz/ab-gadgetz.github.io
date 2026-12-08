@@ -432,6 +432,58 @@ async function loginAndFetchPortal(username, password) {
     } catch {}
   }
 
+  // Include online Cash Sales (GCash / Bank Transfer / Palawan Pay) from /panel/orders/view/<id>
+  try {
+    const orderCutoff = new Date(now.getTime() - 62 * 86400000).toISOString().slice(0, 10);
+    const branchIdByName = { MOLAVE: 'br-molave', TAMBULIG: 'br-tambulig', BONIFACIO: 'br-bonifacio' };
+    const recentOrders = [];
+    for (let page = 1; page <= 20; page++) {
+      const oRes = await fetchWithRetry(`${PORTAL_BASE}/panel/orders?page=${page}`, { headers: { Cookie: cookieHeader(jar) } });
+      if (!oRes.ok) break;
+      const oHtml = await oRes.text();
+      let minDate = '9999-99-99';
+      let found = 0;
+      for (const tr of oHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+        const t = extractCells(tr[1]);
+        if (t.length < 7 || !/^\d{4}-\d{2}-\d{2}/.test(t[0])) continue;
+        found++;
+        const dt = t[0].slice(0, 10);
+        if (dt < minDate) minDate = dt;
+        if (dt < orderCutoff) continue;
+        const status = String(t[6] || '').trim().toLowerCase();
+        if (status.includes('cancel')) continue;
+        const oid = tr[1].match(/\/panel\/orders\/view\/(\d+)/i)?.[1];
+        const branchId = branchIdByName[String(t[5] || '').trim().toUpperCase()] || '';
+        const amt = parseNum(t[2]);
+        if (oid && branchId && amt > 0) recentOrders.push({ id: oid, dt, branchId, amt });
+      }
+      if (found === 0 || minDate < orderCutoff) break;
+    }
+    const onlineByKey = new Map(liveOnlinePayments.map((r) => [`${r.branch_id}|${r.pay_date}`, r]));
+    for (let i = 0; i < recentOrders.length; i += 5) {
+      await Promise.all(recentOrders.slice(i, i + 5).map(async (o) => {
+        try {
+          const dRes = await fetchWithRetry(`${PORTAL_BASE}/panel/orders/view/${o.id}`, { headers: { Cookie: cookieHeader(jar) } });
+          if (!dRes.ok) return;
+          const dHtml = await dRes.text();
+          const plain = dHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+          const m = plain.match(/Change\s+(?:&#8369;|₱)\s*[\d,.]+\s+Payment\s+([A-Z0-9 _-]+?)\s+ACKNOWLEDGEMENT/i)
+            || plain.match(/Amount Paid\s+(?:&#8369;|₱)\s*[\d,.]+[\s\S]{0,60}?Payment\s+([A-Z0-9 _-]+?)\s+ACKNOWLEDGEMENT/i);
+          const mode = (m ? m[1] : '').trim().toUpperCase();
+          if (!mode || mode === 'CASH') return;
+          const key = `${o.branchId}|${o.dt}`;
+          if (onlineByKey.has(key)) {
+            onlineByKey.get(key).online_amount = Number((onlineByKey.get(key).online_amount + o.amt).toFixed(2));
+          } else {
+            const row = { branch_id: o.branchId, pay_date: o.dt, online_amount: Number(o.amt.toFixed(2)) };
+            onlineByKey.set(key, row);
+            liveOnlinePayments.push(row);
+          }
+        } catch {}
+      }));
+    }
+  } catch {}
+
   // Optional: if branch cashier credentials are provided, fetch exact Online Payments
   // (including online downpayments) from /panel/reports/sales and override partial totals.
   try {
