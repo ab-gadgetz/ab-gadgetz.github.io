@@ -1793,7 +1793,7 @@ async function staticGhApi(url, opts = {}) {
       const d = String(o.pay_date || '').slice(0, 10);
       return (!start || d >= start) && (!end || d <= end);
     });
-    return { start, end, transactions, onlinePayments };
+    return { start, end, transactions, onlinePayments, abWebMonthlySummary: bundle.abWebMonthlySummary || {} };
   }
   if (pathname === '/api/finance/summary') {
     await Promise.all([ensureGhChunk(bundle, 'transactions'), ensureGhChunk(bundle, 'expenses')]);
@@ -13872,6 +13872,7 @@ async function loadSalesSummary(forceRefresh = false) {
       ts: Date.now(),
       transactions: txRes?.transactions || [],
       onlinePayments: txRes?.onlinePayments || [],
+      abWebMonthlySummary: txRes?.abWebMonthlySummary || {},
       allMovements: actRes?.allMovements || [],
       histFinance: histFinRes,
       receivables: recRes,
@@ -15834,6 +15835,9 @@ function renderSalesAbCompareTool() {
   for (const p of sd.histFinance?.recentPayments || []) addDate(p.payment_date);
   for (const e of sd.histFinance?.recentExpenses || []) addDate(e.expense_date);
 
+  const abSummaryAll = state.salesFullCache?.abWebMonthlySummary || {};
+  for (const ym of Object.keys(abSummaryAll)) addDate(ym);
+
   const years = [...yearsSet].sort((a, b) => b.localeCompare(a));
   if (yearSel) {
     const prevYear = yearSel.value || 'ALL';
@@ -15843,38 +15847,35 @@ function renderSalesAbCompareTool() {
   }
   const yearFilter = yearSel?.value || 'ALL';
 
-  const periods = groupMode === 'ANNUAL'
-    ? years.map((y) => ({
-        key: y,
-        label: y === todayStr.slice(0, 4) ? `${y} (YTD)` : y,
-        start: `${y}-01-01`,
-        end: y === todayStr.slice(0, 4) ? todayStr : `${y}-12-31`,
-      }))
-    : [...monthsSet]
-        .filter((ym) => yearFilter === 'ALL' || ym.startsWith(yearFilter))
-        .sort((a, b) => b.localeCompare(a))
-        .map((ym) => {
-          const [y, m] = ym.split('-').map(Number);
-          const lastD = new Date(y, m, 0).getDate();
-          const fullEnd = `${ym}-${String(lastD).padStart(2, '0')}`;
-          return {
-            key: ym,
-            label: ym,
-            start: `${ym}-01`,
-            end: ym === todayStr.slice(0, 7) ? todayStr : fullEnd,
-          };
-        });
+  const getAbMonthStats = (ym) => {
+    const mData = abSummaryAll[ym];
+    if (!mData) return null;
+    const list = branchFilter === 'ALL' ? ['br-molave', 'br-tambulig', 'br-bonifacio'] : [branchFilter];
+    let netProfit = 0, interestIncome = 0, salesIncome = 0, insUnitProfit = 0, expenses = 0, otherIncome = 0;
+    let hasAny = false;
+    for (const bid of list) {
+      const b = mData[bid];
+      if (!b) continue;
+      hasAny = true;
+      netProfit += Number(b.netProfit) || 0;
+      interestIncome += Number(b.interestIncome) || 0;
+      salesIncome += Number(b.salesIncome) || 0;
+      insUnitProfit += Number(b.insUnitProfit) || 0;
+      expenses += Number(b.expenses) || 0;
+      otherIncome += Number(b.otherIncome) || 0;
+    }
+    return hasAny ? { netProfit, interestIncome, salesIncome, insUnitProfit, expenses, otherIncome } : null;
+  };
 
-  if (!periods.length) {
-    if (kpiGrid) kpiGrid.innerHTML = '';
-    tbody.innerHTML = '<tr><td colspan="7" class="muted">No historical periods found.</td></tr>';
-    return;
-  }
-
-  const rows = periods.map((p) => {
-    const fin = buildScopedFinanceFromCache(sd.histFinance, p.start, p.end);
-    const cash = computeSalesCashStats(sd, p.start, p.end, fin);
-    const inst = computeSalesInstStats(sd, p.start, p.end, fin, badDebtPct);
+  const computeMonthRow = (ym) => {
+    const [y, m] = ym.split('-').map(Number);
+    const lastD = new Date(y, m, 0).getDate();
+    const fullEnd = `${ym}-${String(lastD).padStart(2, '0')}`;
+    const pStart = `${ym}-01`;
+    const pEnd = ym === todayStr.slice(0, 7) ? todayStr : fullEnd;
+    const fin = buildScopedFinanceFromCache(sd.histFinance, pStart, pEnd);
+    const cash = computeSalesCashStats(sd, pStart, pEnd, fin);
+    const inst = computeSalesInstStats(sd, pStart, pEnd, fin, badDebtPct);
     const c = branchFilter === 'ALL' ? cash.tot : (cash.stats[branchFilter] || cash.tot);
     const i = branchFilter === 'ALL' ? inst.tot : (inst.stats[branchFilter] || inst.tot);
     const finList = fin?.byBranch || [];
@@ -15884,28 +15885,60 @@ function renderSalesAbCompareTool() {
     const unrecLoss = branchFilter === 'ALL'
       ? finList.reduce((s, b) => s + (Number(b.unrecordedPrincipalLoss) || 0), 0)
       : (Number(finList.find((b) => b.branchId === branchFilter)?.unrecordedPrincipalLoss) || 0);
-    const exp = c.expenses || 0;
-
-    const abWebNet = (c.gp - c.disc) + i.merchGp + rawFin - exp;
+    const ab = getAbMonthStats(ym);
+    const exp = ab && ab.expenses > 0 ? ab.expenses : (c.expenses || 0);
+    const effectiveCashInt = ab && ab.interestIncome > rawFin
+      ? Math.max(0, ab.interestIncome - unrecLoss)
+      : i.abWebCashInterest;
+    const abWebNet = ab
+      ? ab.netProfit
+      : (c.gp - c.disc) + i.merchGp + rawFin - exp;
     const instContrib = i.merchGp + i.accruedInterest + (i.penalties || 0) - (i.detectedRebates || 0) - i.badDebtProvision;
     const appAccrualNet = c.gp + instContrib - exp;
-    const appCashNet = c.gp + i.merchGp + i.abWebCashInterest - exp;
-    const diffAccrual = appAccrualNet - abWebNet;
-    const diffCash = appCashNet - abWebNet;
-    const timingAdj = appAccrualNet - appCashNet;
-
+    const appCashNet = c.gp + i.merchGp + effectiveCashInt - exp;
     return {
-      ...p,
+      key: ym,
+      label: ym,
       abWebNet,
       appAccrualNet,
       appCashNet,
-      diffAccrual,
-      diffCash,
+      diffAccrual: appAccrualNet - abWebNet,
+      diffCash: appCashNet - abWebNet,
       disc: c.disc,
       unrecLoss,
-      timingAdj,
+      timingAdj: appAccrualNet - appCashNet,
+      isExactAbWeb: Boolean(ab),
     };
-  });
+  };
+
+  const sortedMonths = [...monthsSet].sort((a, b) => b.localeCompare(a));
+  const rows = groupMode === 'ANNUAL'
+    ? years.map((yr) => {
+        const yrMonths = sortedMonths.filter((ym) => ym.startsWith(yr));
+        const sub = yrMonths.map(computeMonthRow);
+        return sub.reduce((a, r) => ({
+          key: yr,
+          label: yr === todayStr.slice(0, 4) ? `${yr} (YTD)` : yr,
+          abWebNet: a.abWebNet + r.abWebNet,
+          appAccrualNet: a.appAccrualNet + r.appAccrualNet,
+          appCashNet: a.appCashNet + r.appCashNet,
+          diffAccrual: a.diffAccrual + r.diffAccrual,
+          diffCash: a.diffCash + r.diffCash,
+          disc: a.disc + r.disc,
+          unrecLoss: a.unrecLoss + r.unrecLoss,
+          timingAdj: a.timingAdj + r.timingAdj,
+          isExactAbWeb: a.isExactAbWeb || r.isExactAbWeb,
+        }), { key: yr, label: yr, abWebNet: 0, appAccrualNet: 0, appCashNet: 0, diffAccrual: 0, diffCash: 0, disc: 0, unrecLoss: 0, timingAdj: 0, isExactAbWeb: false });
+      })
+    : sortedMonths
+        .filter((ym) => yearFilter === 'ALL' || ym.startsWith(yearFilter))
+        .map(computeMonthRow);
+
+  if (!rows.length) {
+    if (kpiGrid) kpiGrid.innerHTML = '';
+    tbody.innerHTML = '<tr><td colspan="7" class="muted">No historical periods found.</td></tr>';
+    return;
+  }
 
   const tot = rows.reduce((a, r) => ({
     abWebNet: a.abWebNet + r.abWebNet,

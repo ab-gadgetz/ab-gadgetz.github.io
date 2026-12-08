@@ -674,7 +674,72 @@ async function loginAndFetchPortal(username, password) {
     }
   } catch {}
 
-  return { inventoryByBranch: result, stockCardsByBranch, succeededCodesByBranch, liveInstallments, livePayments, liveOnlinePayments, liveExpenses, livePastDues, liveDeliveries, liveTransactions, liveBranchWebSummaries, liveRepos };
+  const liveAbWebMonthlySummary = {};
+  try {
+    const dashRes = await fetchWithRetry(`${PORTAL_BASE}/panel/franchise`, { headers: { Cookie: cookieHeader(jar) } });
+    if (dashRes.ok) {
+      const dashHtml = await dashRes.text();
+      const dashCsrf = dashHtml.match(/<form action="\/panel\/franchise" method="post">[\s\S]*?name="_token" value="([^"]+)"/i)?.[1];
+      if (dashCsrf) {
+        const parseBranchDash = (plainAll, bName) => {
+          const re = new RegExp(`${bName}\\s+Summary\\s+DOWNPAYMENTS([\\s\\S]*?)(?=BONIFACIO\\s+Summary\\s+DOWNPAYMENTS|MOLAVE\\s+Summary\\s+DOWNPAYMENTS|TAMBULIG\\s+Summary\\s+DOWNPAYMENTS|Server Time:|$)`, 'i');
+          const m = plainAll.match(re);
+          if (!m) return null;
+          const clean = 'DOWNPAYMENTS' + m[1];
+          const grab = (label) => {
+            const rm = clean.match(new RegExp(`\\b${label}\\s*₱\\s*([\\d,.-]+)`, 'i'));
+            return rm ? Number(rm[1].replace(/,/g, '')) || 0 : 0;
+          };
+          return {
+            downpayments: grab('DOWNPAYMENTS'),
+            insUnitProfit: grab('INS\\.\\s*UNIT\\s*PROFIT'),
+            cashSales: grab('CASH\\s*SALES'),
+            salesIncome: grab('SALES\\s*INCOME'),
+            payments: grab('PAYMENTS'),
+            interestIncome: grab('INTEREST\\s*INCOME'),
+            otherIncome: grab('OTHER\\s*INCOME'),
+            expenses: grab('EXPENSES'),
+            grossSales: grab('GROSS\\s*SALES'),
+            netProfit: grab('NET\\s*PROFIT'),
+          };
+        };
+        let emptyDashStreak = 0;
+        for (let mOffset = 0; mOffset < 48; mOffset++) {
+          const dt = new Date(now.getFullYear(), now.getMonth() - mOffset, 1);
+          const dy = String(dt.getFullYear());
+          const dm = String(dt.getMonth() + 1).padStart(2, '0');
+          const ym = `${dy}-${dm}`;
+          if (ym < '2023-01') break;
+          try {
+            const pRes = await fetchWithRetry(`${PORTAL_BASE}/panel/franchise`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: cookieHeader(jar) },
+              body: new URLSearchParams({ _token: dashCsrf, month: dm, year: dy }).toString(),
+            });
+            if (!pRes.ok) continue;
+            const pHtml = await pRes.text();
+            const plainAll = pHtml.replace(/<!--[\s\S]*?-->/g, ' ').replace(/<[^>]+>/g, ' ').replace(/&#8369;/g, '₱').replace(/\s+/g, ' ');
+            const bon = parseBranchDash(plainAll, 'BONIFACIO');
+            const mol = parseBranchDash(plainAll, 'MOLAVE');
+            const tam = parseBranchDash(plainAll, 'TAMBULIG');
+            const hasActivity = [bon, mol, tam].some((x) => x && (x.grossSales !== 0 || x.expenses !== 0 || x.netProfit !== 0));
+            if (hasActivity) {
+              emptyDashStreak = 0;
+              liveAbWebMonthlySummary[ym] = {
+                'br-bonifacio': bon,
+                'br-molave': mol,
+                'br-tambulig': tam,
+              };
+            } else if (++emptyDashStreak >= 3) {
+              break;
+            }
+          } catch {}
+        }
+      }
+    }
+  } catch {}
+
+  return { inventoryByBranch: result, stockCardsByBranch, succeededCodesByBranch, liveInstallments, livePayments, liveOnlinePayments, liveExpenses, livePastDues, liveDeliveries, liveTransactions, liveBranchWebSummaries, liveRepos, liveAbWebMonthlySummary };
 }
 
 const PHONE_CATEGORIES = new Set(['CELLPHONES', 'REPO', 'KEYPAD CELLPHONES']);
@@ -778,6 +843,7 @@ async function main() {
   } catch {}
 
   let liveBranchWebSummaries = {};
+  let abWebMonthlySummary = {};
   let allRepos = [];
   let allOnlinePayments = [...(seedSnapshot.portal_online_payments || [])];
   if (user && pass) {
@@ -795,7 +861,11 @@ async function main() {
         liveTransactions: fetchedTransactions,
         liveBranchWebSummaries: fetchedWebSummaries,
         liveRepos: fetchedRepos,
+        liveAbWebMonthlySummary: fetchedAbWebMonthlySummary,
       } = await loginAndFetchPortal(user, pass);
+      if (fetchedAbWebMonthlySummary && Object.keys(fetchedAbWebMonthlySummary).length > 0) {
+        abWebMonthlySummary = fetchedAbWebMonthlySummary;
+      }
       if (Array.isArray(fetchedOnlinePayments) && fetchedOnlinePayments.length > 0) {
         const opMap = new Map(allOnlinePayments.map((o) => [`${o.branch_id}::${o.pay_date}`, o]));
         for (const o of fetchedOnlinePayments) {
@@ -1272,6 +1342,7 @@ async function main() {
       return { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {} };
     })(),
     branchWebSummaries: liveBranchWebSummaries,
+    abWebMonthlySummary,
     branchQuotas: (() => {
       const qPath = path.join(publicDir, 'branch-quotas.json');
       let qData = { updatedAt: null, months: {} };
