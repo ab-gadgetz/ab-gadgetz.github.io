@@ -11,7 +11,7 @@
   <link rel="icon" href="../ab-logo-square.png" type="image/png" />
   <link rel="apple-touch-icon" href="../ab-logo-square.png" />
   <title>Owner Admin Portal</title>
-  <link rel="stylesheet" href="../styles.css?v=1796730894996" />
+  <link rel="stylesheet" href="../styles.css?v=1796731206734" />
   <script defer fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script defer fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.4/jspdf.plugin.autotable.min.js"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
@@ -1549,6 +1549,7 @@
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <p class="muted small" id="catalogBranchMeta" style="margin:0;"></p>
           <div class="admin-only-el" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button type="button" id="addPreOrderBtn" style="padding:5px 10px;border-radius:7px;font-size:11px;background:#3b0764;color:#f3e8ff;border:1px solid #a855f7;" title="Add a Pre-Order unit (Brand, Model, Pictures) to customer catalogs">+ Pre-Order Unit</button>
             <button type="button" class="publish-github-btn" style="padding:5px 10px;border-radius:7px;font-size:11px;" title="Upload new photos &amp; catalog edits to your online branch catalogs">☁️ Save Photos to Online Website</button>
             <a href="https://ab-gadgetz.github.io/molave/" target="_blank" class="secondary" style="padding:4px 9px;border-radius:7px;font-size:11px;text-decoration:none;border:1px solid var(--border-soft);color:var(--gold-bright);">Molave Live ↗</a>
             <a href="https://ab-gadgetz.github.io/tambulig/" target="_blank" class="secondary" style="padding:4px 9px;border-radius:7px;font-size:11px;text-decoration:none;border:1px solid var(--border-soft);color:var(--gold-bright);">Tambulig Live ↗</a>
@@ -1557,6 +1558,7 @@
         </div>
         <div id="publishCatalogMsg" class="status-msg"></div>
       </div>
+      <div id="preOrderUnitsPanel" class="sub-panel hidden" style="margin-bottom:12px;border-color:rgba(168,85,247,0.45);"></div>
       <div id="catBrandStrip" class="shopee-brand-strip hidden"></div>
       <div id="catalogBrandGrid" class="brand-grid"></div>
     </section>
@@ -1890,6 +1892,70 @@
     </div>
   </div>
 
+  <!-- PRE-ORDER UNIT MODAL -->
+  <div id="preOrderModal" class="calc-modal hidden" role="dialog" aria-modal="true">
+    <div class="calc-modal-sheet" style="max-width:480px;background:#11151b;border:1px solid #a855f7;padding:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <h3 id="preOrderModalTitle" style="margin:0;color:#e9d5ff;font-size:15px;">Add Pre-Order Unit</h3>
+        <button type="button" id="closePreOrderModalBtn" class="secondary" style="padding:4px 10px;font-size:12px;">✕</button>
+      </div>
+      <div style="display:grid;gap:10px;">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div>
+            <label class="small muted" for="poBrandInput">Brand *</label>
+            <input type="text" id="poBrandInput" list="poBrandList" placeholder="e.g. Samsung" style="width:100%;" />
+            <datalist id="poBrandList">
+              <option value="Samsung"></option>
+              <option value="Apple"></option>
+              <option value="Xiaomi"></option>
+              <option value="Redmi"></option>
+              <option value="Poco"></option>
+              <option value="Oppo"></option>
+              <option value="Vivo"></option>
+              <option value="Realme"></option>
+              <option value="Infinix"></option>
+              <option value="Tecno"></option>
+              <option value="Honor"></option>
+              <option value="Huawei"></option>
+            </datalist>
+          </div>
+          <div>
+            <label class="small muted" for="poTypeSelect">Type</label>
+            <select id="poTypeSelect" style="width:100%;">
+              <option value="Cellphones">Cellphones</option>
+              <option value="Accessories">Accessories</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="small muted" for="poModelInput">Model *</label>
+          <input type="text" id="poModelInput" placeholder="e.g. Galaxy S25 Ultra 12GB/256GB" style="width:100%;" />
+        </div>
+        <div>
+          <label class="small muted" for="poPriceInput">SRP Price ₱ (optional — leave blank for Price TBA)</label>
+          <input type="number" id="poPriceInput" min="0" step="1" placeholder="e.g. 64990 or leave blank" style="width:100%;" />
+        </div>
+        <div>
+          <label class="small muted">Pictures</label>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:6px;">
+            <label class="secondary" style="padding:6px 10px;border-radius:7px;font-size:11.5px;cursor:pointer;border:1px solid var(--border-soft);margin:0;">
+              📷 Upload Photo(s)
+              <input type="file" id="poPhotoFileInput" accept="image/*" multiple style="display:none;" />
+            </label>
+            <input type="url" id="poPhotoUrlInput" placeholder="Or paste image URL..." style="flex:1;min-width:150px;" />
+            <button type="button" id="poAddPhotoUrlBtn" class="secondary" style="padding:6px 10px;font-size:11.5px;">+ URL</button>
+          </div>
+          <div id="poPhotoPreviewList" style="display:flex;gap:8px;flex-wrap:wrap;min-height:24px;"></div>
+        </div>
+        <div id="poModalMsg" class="small" style="min-height:16px;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" id="cancelPreOrderBtn" class="secondary">Cancel</button>
+          <button type="button" id="savePreOrderBtn" style="background:#7e22ce;color:#fff;border-color:#a855f7;">Save &amp; Publish Pre-Order</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- REORDER PLAN PREVIEW MODAL (MATCHES APPS SCRIPT) -->
   <div id="reorderPreviewModal" class="calc-modal hidden" role="dialog" aria-modal="true">
     <div class="calc-modal-sheet" style="max-width:740px;background:#faf8f2;color:#1b1913;border:1px solid #d5ceb8;">
@@ -1974,6 +2040,6 @@
     </div>
   </div>
 
-  <script>window.AB_PORTAL_MODE="admin";</script><script src="../app.js?v=1796730894996"></script>
+  <script>window.AB_PORTAL_MODE="admin";</script><script src="../app.js?v=1796731206734"></script>
 </body>
 </html>

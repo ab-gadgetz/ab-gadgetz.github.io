@@ -162,24 +162,30 @@ function renderPublicCatalog() {
       if (pType !== 'ALL' && item.productType !== pType) return false;
       if (searchQ && !`${item.brand} ${item.model}`.toLowerCase().includes(searchQ)) return false;
       const price = Number(item.basePrice) || 0;
-      if (priceRangeVal !== 'ALL' && (price < minPrice || price > maxPrice)) return false;
+      if (priceRangeVal !== 'ALL' && !(item.isPreOrder && price <= 0) && (price < minPrice || price > maxPrice)) return false;
       if (selectedRamRom !== 'ALL' && extractRamRom(item.model, item.brand) !== selectedRamRom) return false;
       return true;
     })
     .sort((a, b) => {
-      const aLocal = (a.branchAvailable || 0) > 0 ? 0 : 1;
-      const bLocal = (b.branchAvailable || 0) > 0 ? 0 : 1;
-      if (aLocal !== bLocal) return aLocal - bLocal;
+      const aRank = (a.branchAvailable || 0) > 0 ? 0 : (a.isPreOrder ? 2 : 1);
+      const bRank = (b.branchAvailable || 0) > 0 ? 0 : (b.isPreOrder ? 2 : 1);
+      if (aRank !== bRank) return aRank - bRank;
       const diff = (Number(a.basePrice) || 0) - (Number(b.basePrice) || 0);
       return (asc ? diff : -diff) || a.model.localeCompare(b.model);
     });
 
   const localAvailCount = filtered.filter((x) => (x.branchAvailable || 0) > 0).length;
-  const otherAvailCount = filtered.length - localAvailCount;
-  document.getElementById('pubCatalogMeta').textContent =
-    otherAvailCount > 0
-      ? `${branch.name} Branch • ${fmtNum(localAvailCount)} in stock • ${fmtNum(otherAvailCount)} at other branches`
-      : `${branch.name} Branch • ${fmtNum(filtered.length)} available model(s)`;
+  const preOrderCount = filtered.filter((x) => x.isPreOrder).length;
+  const otherAvailCount = filtered.length - localAvailCount - preOrderCount;
+  const metaParts = [`${branch.name} Branch`];
+  if (otherAvailCount > 0 || preOrderCount > 0) {
+    metaParts.push(`${fmtNum(localAvailCount)} in stock`);
+    if (otherAvailCount > 0) metaParts.push(`${fmtNum(otherAvailCount)} at other branches`);
+    if (preOrderCount > 0) metaParts.push(`${fmtNum(preOrderCount)} pre-order`);
+  } else {
+    metaParts.push(`${fmtNum(filtered.length)} available model(s)`);
+  }
+  document.getElementById('pubCatalogMeta').textContent = metaParts.join(' • ');
 
   const groups = new Map();
   for (const item of filtered) {
@@ -239,10 +245,32 @@ function renderPublicCatalog() {
         : '';
       const isComp = pubState.compareIds.includes(item.productId);
       const isLocal = (item.branchAvailable || 0) > 0;
+      const isPreOrder = Boolean(item.isPreOrder);
       const otherList = Array.isArray(item.otherBranches) ? item.otherBranches : [];
-      const availBadgeHtml = isLocal
-        ? `<span class="shopee-badge-avail" style="background:rgba(21,25,31,0.92);">Available</span>`
-        : `<span class="shopee-badge-avail" style="background:#15191f;color:#fbbf24;border-color:#fbbf24;box-shadow:0 2px 6px rgba(0,0,0,0.45);">At ${otherList.join(' / ')}</span>`;
+      const availBadgeHtml = isPreOrder
+        ? `<span class="shopee-badge-avail" style="background:#3b0764;color:#e9d5ff;border-color:#a855f7;box-shadow:0 2px 6px rgba(0,0,0,0.45);">Pre-Order</span>`
+        : isLocal
+          ? `<span class="shopee-badge-avail" style="background:rgba(21,25,31,0.92);">Available</span>`
+          : `<span class="shopee-badge-avail" style="background:#15191f;color:#fbbf24;border-color:#fbbf24;box-shadow:0 2px 6px rgba(0,0,0,0.45);">At ${otherList.join(' / ')}</span>`;
+      const hasPrice = Number(item.basePrice) > 0;
+      const priceBlockHtml = hasPrice
+        ? `
+          <div class="shopee-price-row">
+            <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
+            <span class="shopee-discount-pill">-${cashPct}% Cash</span>
+          </div>
+          <div class="shopee-srp-sub">
+            <span>SRP ${fmtCurrency(item.basePrice)}</span>
+            <span style="color:var(--gold);">${isPreOrder ? 'Pre-Order ›' : 'Installment ›'}</span>
+          </div>`
+        : `
+          <div class="shopee-price-row">
+            <span class="shopee-price-main" style="color:#e9d5ff;">Pre-Order</span>
+          </div>
+          <div class="shopee-srp-sub">
+            <span>Price TBA</span>
+            <span style="color:#c084fc;">View Photos ›</span>
+          </div>`;
       return `
         <div class="shopee-card" data-calc-id="${item.productId}">
           <div class="shopee-thumb">
@@ -254,14 +282,7 @@ function renderPublicCatalog() {
           <div class="shopee-body">
             <div class="shopee-title"><span class="logo-branch-pill"><img src="../ab-logo-square.png" alt="Logo" class="shopee-mall-logo" /><span>${branch.name}</span></span>${item.model}</div>
             <div>
-              <div class="shopee-price-row">
-                <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
-                <span class="shopee-discount-pill">-${cashPct}% Cash</span>
-              </div>
-              <div class="shopee-srp-sub">
-                <span>SRP ${fmtCurrency(item.basePrice)}</span>
-                <span style="color:var(--gold);">Installment ›</span>
-              </div>
+              ${priceBlockHtml}
               <button type="button" class="shopee-compare-btn ${isComp ? 'selected' : ''}" data-compare-id="${item.productId}">
                 ${isComp ? '✓ In Compare' : '+ Compare'}
               </button>
@@ -598,16 +619,19 @@ function openCustomerCalcModal(item, branch, installmentRates) {
   document.getElementById('calcModalTitle').textContent = `${item.brand ? item.brand + ' ' : ''}${item.model}`;
   const subEl = document.getElementById('calcModalSub');
   const otherList = Array.isArray(item.otherBranches) ? item.otherBranches : [];
-  if ((item.branchAvailable || 0) <= 0 && otherList.length) {
+  if (item.isPreOrder) {
+    subEl.textContent = `Pre-Order • Inquire at ${branch.name} Branch`;
+    subEl.style.color = '#e9d5ff';
+  } else if ((item.branchAvailable || 0) <= 0 && otherList.length) {
     subEl.textContent = `Out of stock in ${branch.name} • Available at AB-Gadgetz ${otherList.join(' & ')}`;
     subEl.style.color = '#fbbf24';
   } else {
     subEl.textContent = `${branch.name} • Available`;
     subEl.style.color = '';
   }
-  document.getElementById('calcSrpText').textContent = fmtCurrency(srp);
-  document.getElementById('calcCashText').textContent = `${fmtCurrency(item.cashPrice)} (${cashDiscountPct}% off)`;
-  document.getElementById('calcMinDpText').textContent = `Min DP: ${fmtCurrency(minDp)}`;
+  document.getElementById('calcSrpText').textContent = srp > 0 ? fmtCurrency(srp) : 'Price TBA';
+  document.getElementById('calcCashText').textContent = srp > 0 ? `${fmtCurrency(item.cashPrice)} (${cashDiscountPct}% off)` : 'Pre-Order';
+  document.getElementById('calcMinDpText').textContent = srp > 0 ? `Min DP: ${fmtCurrency(minDp)}` : 'Pre-Order Unit';
 
   const dpInput = document.getElementById('calcDpInput');
   dpInput.value = fmtNum(minDp);
