@@ -576,17 +576,23 @@ async function staticGhApi(url, opts = {}) {
   }
   if (pathname === '/api/followups' && method === 'GET') {
     const bundle = await getGhBundle();
+    let liveGh = null;
+    try {
+      const r = await fetch(`../branch-followups.json?v=${Date.now()}`, { cache: 'no-store' });
+      if (r.ok) liveGh = await r.json();
+    } catch {}
     const base = bundle.branchFollowups || { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {} };
+    const gh = liveGh || base;
     const local = getLocalBranchFollowups();
     return {
-      updatedAt: local.updatedAt || base.updatedAt,
-      followups: { ...(base.followups || {}), ...(local.followups || {}) },
-      repoVerified: { ...(base.repoVerified || {}), ...(local.repoVerified || {}) },
-      paymentAudits: { ...(base.paymentAudits || {}), ...(local.paymentAudits || {}) },
-      followupAudits: { ...(base.followupAudits || {}), ...(local.followupAudits || {}) },
-      targetFulfilled: { ...(base.targetFulfilled || {}), ...(local.targetFulfilled || {}) },
-      auditFindings: Array.isArray(local.auditFindings) && local.auditFindings.length ? local.auditFindings : (Array.isArray(base.auditFindings) ? base.auditFindings : []),
-      callLogs: { ...(base.callLogs || {}), ...(local.callLogs || {}) },
+      updatedAt: local.updatedAt || gh.updatedAt || base.updatedAt,
+      followups: { ...(base.followups || {}), ...(gh.followups || {}), ...(local.followups || {}) },
+      repoVerified: { ...(base.repoVerified || {}), ...(gh.repoVerified || {}), ...(local.repoVerified || {}) },
+      paymentAudits: { ...(base.paymentAudits || {}), ...(gh.paymentAudits || {}), ...(local.paymentAudits || {}) },
+      followupAudits: { ...(base.followupAudits || {}), ...(gh.followupAudits || {}), ...(local.followupAudits || {}) },
+      targetFulfilled: { ...(base.targetFulfilled || {}), ...(gh.targetFulfilled || {}), ...(local.targetFulfilled || {}) },
+      auditFindings: Array.isArray(local.auditFindings) && local.auditFindings.length ? local.auditFindings : (Array.isArray(gh.auditFindings) && gh.auditFindings.length ? gh.auditFindings : (Array.isArray(base.auditFindings) ? base.auditFindings : [])),
+      callLogs: { ...(base.callLogs || {}), ...(gh.callLogs || {}), ...(local.callLogs || {}) },
     };
   }
   if (pathname === '/api/followups/mark' && method === 'POST') {
@@ -10158,6 +10164,162 @@ function isMonthVisibleToStaff(targetYm, quotasObj) {
   return targetYm === QUOTA_STAFF_MIN_MONTH;
 }
 
+function renderAdminCallSummary(ym) {
+  const panel = document.getElementById('adminCallSummaryPanel');
+  if (!panel) return;
+  if (state.userRole !== 'ADMIN' || !state.quotasData) {
+    panel.classList.add('hidden');
+    panel.innerHTML = '';
+    return;
+  }
+  panel.classList.remove('hidden');
+
+  const periodMode = state._adminCallSummaryPeriod || 'MONTH';
+  const callLogs = state.followupsData?.callLogs || {};
+  const branches = [
+    { id: 'br-molave', name: 'Molave' },
+    { id: 'br-tambulig', name: 'Tambulig' },
+    { id: 'br-bonifacio', name: 'Bonifacio' },
+  ];
+
+  const matchPeriod = (log) => {
+    if (!log) return false;
+    const dt = String(log.date || (log.at ? log.at.slice(0, 10) : '')).slice(0, 10);
+    if (periodMode === 'TODAY') return dt === todayStr;
+    if (periodMode === 'MONTH') return !dt || dt.startsWith(ym);
+    return true;
+  };
+
+  // Build account sets per branch for Target/Actual Due (current month) and Aged (pastDues)
+  const targetAccts = { 'br-molave': new Set(), 'br-tambulig': new Set(), 'br-bonifacio': new Set() };
+  const agedAccts = { 'br-molave': new Set(), 'br-tambulig': new Set(), 'br-bonifacio': new Set() };
+
+  const [yNum, mNum] = ym.split('-').map(Number);
+  for (const inst of state.quotasData.installments || []) {
+    if (!targetAccts[inst.branch_id]) continue;
+    const st = String(inst.status || '').toLowerCase();
+    if (st === 'paid' || st === 'fully paid' || st === 'closed' || st === 'repo' || Number(inst.balance) <= 0) continue;
+    const sDate = String(inst.sale_date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(sDate) || sDate.slice(0, 7) >= ym) continue;
+    const [sy, sm] = sDate.split('-').map(Number);
+    const monthsDiff = (yNum - sy) * 12 + (mNum - sm);
+    const term = Math.max(1, Number(inst.term) || 6);
+    if (monthsDiff >= 1 && monthsDiff <= term) {
+      const acct = String(inst.account_no || inst.customer_name || '').trim();
+      if (acct) targetAccts[inst.branch_id].add(`${inst.branch_id}::${acct}`);
+    }
+  }
+  for (const pd of state.quotasData.pastDues || []) {
+    if (!agedAccts[pd.branch_id]) continue;
+    const acct = String(pd.account_no || pd.customer_name || '').trim();
+    if (acct) agedAccts[pd.branch_id].add(`${pd.branch_id}::${acct}`);
+  }
+
+  const statsByBranch = branches.map((b) => {
+    const tSet = targetAccts[b.id];
+    const aSet = agedAccts[b.id];
+    let tContacted = 0, tCalls = 0, tSms = 0;
+    let aContacted = 0, aCalls = 0, aSms = 0;
+
+    for (const ck of tSet) {
+      const log = callLogs[ck];
+      if (!matchPeriod(log)) continue;
+      const cc = log.callCount != null ? (Number(log.callCount) || 0) : (Number(log.count) || 0);
+      const sc = Number(log.smsCount) || 0;
+      if (cc > 0 || sc > 0) {
+        tContacted++;
+        tCalls += cc;
+        tSms += sc;
+      }
+    }
+    for (const ck of aSet) {
+      const log = callLogs[ck];
+      if (!matchPeriod(log)) continue;
+      const cc = log.callCount != null ? (Number(log.callCount) || 0) : (Number(log.count) || 0);
+      const sc = Number(log.smsCount) || 0;
+      if (cc > 0 || sc > 0) {
+        aContacted++;
+        aCalls += cc;
+        aSms += sc;
+      }
+    }
+    return {
+      ...b,
+      tTotal: tSet.size,
+      tContacted,
+      tCalls,
+      tSms,
+      aTotal: aSet.size,
+      aContacted,
+      aCalls,
+      aSms,
+    };
+  });
+
+  const tot = statsByBranch.reduce((a, r) => ({
+    tTotal: a.tTotal + r.tTotal,
+    tContacted: a.tContacted + r.tContacted,
+    tCalls: a.tCalls + r.tCalls,
+    tSms: a.tSms + r.tSms,
+    aTotal: a.aTotal + r.aTotal,
+    aContacted: a.aContacted + r.aContacted,
+    aCalls: a.aCalls + r.aCalls,
+    aSms: a.aSms + r.aSms,
+  }), { tTotal: 0, tContacted: 0, tCalls: 0, tSms: 0, aTotal: 0, aContacted: 0, aCalls: 0, aSms: 0 });
+
+  panel.innerHTML = `
+    <div class="sub-panel" style="padding:10px 12px;border-left:3px solid var(--gold);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div>
+          <strong style="color:var(--gold-bright);font-size:12.5px;">📞 CI Calls &amp; Texts Summary — Target/Actual &amp; Aged Accounts (Admin Only)</strong>
+          <div class="small muted">Tracks CI 📞 calls and 💬 texts logged in the portal (auto-syncs live from <code>branch-followups.json</code>).</div>
+        </div>
+        <select id="adminCallPeriodSelect" style="width:auto;padding:4px 8px;font-size:11.5px;">
+          <option value="TODAY" ${periodMode === 'TODAY' ? 'selected' : ''}>Today (${todayStr})</option>
+          <option value="MONTH" ${periodMode === 'MONTH' ? 'selected' : ''}>This Month (${ym})</option>
+          <option value="ALL" ${periodMode === 'ALL' ? 'selected' : ''}>All Logged</option>
+        </select>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table" style="font-size:11.5px;">
+          <thead>
+            <tr>
+              <th>Branch</th>
+              <th>Target / Actual Contacted</th>
+              <th>Target 📞 / 💬</th>
+              <th>Aged Accounts Contacted</th>
+              <th>Aged 📞 / 💬</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${statsByBranch.map((r) => `
+              <tr>
+                <td><strong>${r.name}</strong></td>
+                <td><strong>${r.tContacted}</strong> / ${r.tTotal}</td>
+                <td><span style="color:#8ecfb0;">📞 ${r.tCalls}</span> • <span style="color:#d6be7a;">💬 ${r.tSms}</span></td>
+                <td><strong>${r.aContacted}</strong> / ${r.aTotal}</td>
+                <td><span style="color:#8ecfb0;">📞 ${r.aCalls}</span> • <span style="color:#d6be7a;">💬 ${r.aSms}</span></td>
+              </tr>
+            `).join('')}
+            <tr style="background:rgba(212,175,55,0.10);font-weight:700;">
+              <td>TOTAL</td>
+              <td>${tot.tContacted} / ${tot.tTotal}</td>
+              <td><span style="color:#8ecfb0;">📞 ${tot.tCalls}</span> • <span style="color:#d6be7a;">💬 ${tot.tSms}</span></td>
+              <td>${tot.aContacted} / ${tot.aTotal}</td>
+              <td><span style="color:#8ecfb0;">📞 ${tot.aCalls}</span> • <span style="color:#d6be7a;">💬 ${tot.aSms}</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('adminCallPeriodSelect')?.addEventListener('change', (e) => {
+    state._adminCallSummaryPeriod = e.target.value;
+    renderAdminCallSummary(ym);
+  });
+}
+
 function renderQuotas() {
   const data = state.quotasData;
   const kpiEl = document.getElementById('quotaKpiGrid');
@@ -10171,6 +10333,7 @@ function renderQuotas() {
   const visWrap = document.getElementById('quotaMonthVisibleWrap');
   const visChk = document.getElementById('quotaMonthVisibleChk');
   let ym = mEl?.value || todayStr.slice(0, 7);
+  renderAdminCallSummary(ym);
   if (IS_STATIC_GH && isAdmin && !state._histInstLoaded) {
     const cutoffYm = new Date(Date.now() - 400 * 86400000).toISOString().slice(0, 7);
     if (ym < cutoffYm) {
@@ -13058,11 +13221,19 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
               const callBtn = it.contactNo
                 ? renderContactActionGroup({ phone: it.contactNo, ck, smsText, isAuditor: state.userRole === 'AUDITOR', compact: true })
                 : '';
+              const cLog = (state.followupsData?.callLogs || {})[ck];
+              const cCalls = cLog ? (cLog.callCount != null ? (Number(cLog.callCount) || 0) : (Number(cLog.count) || 0)) : 0;
+              const cSms = cLog ? (Number(cLog.smsCount) || 0) : 0;
+              const cWho = cLog?.byRole ? ` • ${cLog.byRole}` : '';
+              const cWhen = cLog?.at ? ` ${fmtTime(cLog.at)}` : (cLog?.date ? ` ${cLog.date}` : '');
+              const cStatusBadge = (cCalls > 0 || cSms > 0)
+                ? `<span style="color:#8ecfb0;font-weight:700;"> • ${cCalls > 0 ? `📞${cCalls}` : ''}${cCalls > 0 && cSms > 0 ? ' ' : ''}${cSms > 0 ? `💬${cSms}` : ''}${cWho}${cWhen}</span>`
+                : (cLog?.cleared ? `<span style="color:#fbbf24;"> • Cleared${cWho}${cWhen}</span>` : '');
               return `
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;background:#151b23;border:1px solid ${it.isPaid ? 'rgba(77,158,122,0.45)' : '#28313e'};">
                 <div style="min-width:0;flex:1;">
                   <div style="font-size:12px;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${it.customer}</div>
-                  <div class="small muted">${it.acct} • Due: <strong style="color:#dfd09b;">${fmtCurrency(it.dueAmt)}</strong>${!it.isPaid && it.paidAmt > 0 ? ` • <span style="color:#8ecfb0;">Partial Paid: ${fmtWhole(it.paidAmt)}</span>` : ''}${it.days !== 0 ? ` • ${fmtDelay(it.days)}` : ''}</div>
+                  <div class="small muted">${it.acct} • Due: <strong style="color:#dfd09b;">${fmtCurrency(it.dueAmt)}</strong>${!it.isPaid && it.paidAmt > 0 ? ` • <span style="color:#8ecfb0;">Partial Paid: ${fmtWhole(it.paidAmt)}</span>` : ''}${it.days !== 0 ? ` • ${fmtDelay(it.days)}` : ''}${cStatusBadge}</div>
                 </div>
                 <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
                   ${callBtn}
@@ -13322,11 +13493,19 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
               const callBtn = it.contactNo
                 ? renderContactActionGroup({ phone: it.contactNo, ck, smsText, isAuditor: state.userRole === 'AUDITOR', compact: true })
                 : '';
+              const cLog = (state.followupsData?.callLogs || {})[ck];
+              const cCalls = cLog ? (cLog.callCount != null ? (Number(cLog.callCount) || 0) : (Number(cLog.count) || 0)) : 0;
+              const cSms = cLog ? (Number(cLog.smsCount) || 0) : 0;
+              const cWho = cLog?.byRole ? ` • ${cLog.byRole}` : '';
+              const cWhen = cLog?.at ? ` ${fmtTime(cLog.at)}` : (cLog?.date ? ` ${cLog.date}` : '');
+              const cStatusBadge = (cCalls > 0 || cSms > 0)
+                ? `<span style="color:#8ecfb0;font-weight:700;"> • ${cCalls > 0 ? `📞${cCalls}` : ''}${cCalls > 0 && cSms > 0 ? ' ' : ''}${cSms > 0 ? `💬${cSms}` : ''}${cWho}${cWhen}</span>`
+                : (cLog?.cleared ? `<span style="color:#fbbf24;"> • Cleared${cWho}${cWhen}</span>` : '');
               return `
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;background:#151b23;border:1px solid ${it.isPaid ? 'rgba(77,158,122,0.45)' : '#28313e'};">
                 <div style="min-width:0;flex:1;">
                   <div style="font-size:12px;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${it.customer}</div>
-                  <div class="small muted">${it.acct} • Due: <strong style="color:#dfd09b;">${fmtCurrency(it.dueAmt)}</strong>${!it.isPaid && it.paidAmt > 0 ? ` • <span style="color:#8ecfb0;">Partial Paid: ${fmtWhole(it.paidAmt)}</span>` : ''}${it.days !== 0 ? ` • ${fmtDelay(it.days)}` : ''}</div>
+                  <div class="small muted">${it.acct} • Due: <strong style="color:#dfd09b;">${fmtCurrency(it.dueAmt)}</strong>${!it.isPaid && it.paidAmt > 0 ? ` • <span style="color:#8ecfb0;">Partial Paid: ${fmtWhole(it.paidAmt)}</span>` : ''}${it.days !== 0 ? ` • ${fmtDelay(it.days)}` : ''}${cStatusBadge}</div>
                 </div>
                 <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
                   ${callBtn}
