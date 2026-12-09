@@ -13913,12 +13913,17 @@ async function loadSalesSummary(forceRefresh = false) {
     liveEl.textContent = `● ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })}`;
   }
   if (state.activeTab === 'sales') {
-    renderSalesSummary();
-    renderSalesCashPnlTool();
-    renderSalesInstallmentAccrualTool();
-    renderSalesChartsTool();
-    renderSalesRebatesTool();
-    renderSalesAbCompareTool();
+    const activeTool = state.activeSalesTool || 'consolidated';
+    if (activeTool === 'consolidated') {
+      renderSalesCashPnlTool();
+      renderSalesInstallmentAccrualTool();
+    } else if (activeTool === 'charts') {
+      renderSalesChartsTool();
+    } else if (activeTool === 'rebates') {
+      renderSalesRebatesTool();
+    } else if (activeTool === 'abcompare') {
+      renderSalesAbCompareTool();
+    }
   }
 }
 
@@ -14656,28 +14661,56 @@ function renderSalesCashPnlTool() {
   }
 }
 
+let _estCostInvRef = null;
+let _estCostIndex = [];
+const _estCostCache = new Map();
+
+function _normCostKey(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/\bplus\b/g, '+')
+    .replace(/\bgalaxy\b/g, '')
+    .replace(/gb\b/g, '')
+    .replace(/\b4g\b/g, '')
+    .replace(/[^a-z0-9+]/g, '');
+}
+
 function estimateProductCostByName(unitName) {
   if (!unitName || !state.inventory?.items) return 0;
-  const norm = (s) =>
-    String(s || '')
-      .toLowerCase()
-      .replace(/\bplus\b/g, '+')
-      .replace(/\bgalaxy\b/g, '')
-      .replace(/gb\b/g, '')
-      .replace(/\b4g\b/g, '')
-      .replace(/[^a-z0-9+]/g, '');
-  const target = norm(unitName);
-  if (!target) return 0;
-  for (const p of state.inventory.items) {
-    const k1 = norm((p.brand || '') + ' ' + (p.model || p.name));
-    const k2 = norm(p.model || p.name);
-    if (k1 === target || k2 === target || (k1.length > 6 && (target.includes(k1) || k1.includes(target))) || (k2.length > 6 && (target.includes(k2) || k2.includes(target)))) {
+  if (_estCostInvRef !== state.inventory.items) {
+    _estCostInvRef = state.inventory.items;
+    _estCostCache.clear();
+    _estCostIndex = [];
+    for (const p of _estCostInvRef) {
       const sups = [Number(p.cost_ab) || 0, Number(p.cost_ak) || 0, Number(p.cost_online) || 0].filter((v) => v > 0);
-      if (sups.length) return Math.min(...sups);
-      if (Number(p.cost_price) > 0) return Number(p.cost_price);
+      const cost = sups.length ? Math.min(...sups) : (Number(p.cost_price) > 0 ? Number(p.cost_price) : 0);
+      if (cost <= 0) continue;
+      _estCostIndex.push({
+        k1: _normCostKey((p.brand || '') + ' ' + (p.model || p.name)),
+        k2: _normCostKey(p.model || p.name),
+        cost,
+      });
     }
   }
-  return 0;
+  const cacheKey = String(unitName);
+  if (_estCostCache.has(cacheKey)) return _estCostCache.get(cacheKey);
+  const target = _normCostKey(unitName);
+  let found = 0;
+  if (target) {
+    for (const p of _estCostIndex) {
+      if (
+        p.k1 === target ||
+        p.k2 === target ||
+        (p.k1.length > 6 && (target.includes(p.k1) || p.k1.includes(target))) ||
+        (p.k2.length > 6 && (target.includes(p.k2) || p.k2.includes(target)))
+      ) {
+        found = p.cost;
+        break;
+      }
+    }
+  }
+  _estCostCache.set(cacheKey, found);
+  return found;
 }
 
 function computeSalesInstStats(sd, start, end, finance, badDebtPct) {
@@ -16065,6 +16098,7 @@ document.addEventListener('click', (e) => {
 document.querySelectorAll('.sales-tool-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const target = btn.dataset.salestool;
+    state.activeSalesTool = target;
     document.querySelectorAll('.sales-tool-btn').forEach((b) => {
       const isAct = b.dataset.salestool === target;
       b.classList.toggle('active', isAct);
@@ -16074,9 +16108,18 @@ document.querySelectorAll('.sales-tool-btn').forEach((btn) => {
       document.getElementById(`salesTool-${t}`)?.classList.toggle('hidden', t !== target);
     });
     setSalesToolsMenuOpen(false);
-    if (target === 'charts') renderSalesChartsTool();
-    if (target === 'rebates') renderSalesRebatesTool();
-    if (target === 'abcompare') renderSalesAbCompareTool();
+    requestAnimationFrame(() => {
+      if (target === 'consolidated') {
+        renderSalesCashPnlTool();
+        renderSalesInstallmentAccrualTool();
+      } else if (target === 'charts') {
+        renderSalesChartsTool();
+      } else if (target === 'rebates') {
+        renderSalesRebatesTool();
+      } else if (target === 'abcompare') {
+        renderSalesAbCompareTool();
+      }
+    });
   });
 });
 
