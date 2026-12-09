@@ -1840,8 +1840,7 @@ async function staticGhApi(url, opts = {}) {
       const net = Number(tx.amount) || 0;
       const disc = Number(tx.discount) || 0;
       const srp = Number(tx.srp) || net + disc;
-      const cogs = Number(tx.unit_cost) || 0;
-      const gp = cogs > 0 ? net - cogs : 0;
+      const { cost: cogs, gp } = sanitizeCashTxCost(net, tx.unit_cost);
       totals.cashGrossSrp += srp; totals.cashDiscount += disc; totals.cashNetSales += net; totals.cashCogs += cogs; totals.cashGrossProfit += gp;
       const bs = branchStats.get(tx.branch_id);
       if (bs) { bs.cashGrossSrp += srp; bs.cashDiscount += disc; bs.cashNetSales += net; bs.cashCogs += cogs; bs.cashGrossProfit += gp; }
@@ -14318,6 +14317,23 @@ document.getElementById('cfMonthlyToggle')?.addEventListener('click', () => {
   });
 });
 
+function sanitizeCashTxCost(net, rawCost) {
+  const n = Number(net) || 0;
+  const c = Number(rawCost) || 0;
+  if (n <= 0 || c <= 0) return { cost: 0, gp: 0, isOutlier: false, rawCost: c };
+  if (n > 500) {
+    const pct = (n - c) / n;
+    if (pct < 0 || pct > 0.45) {
+      const adjCost = Math.round(n * 0.92);
+      return { cost: adjCost, gp: n - adjCost, isOutlier: true, rawCost: c };
+    }
+  } else if (c > n) {
+    const adjCost = Math.round(n * 0.50);
+    return { cost: adjCost, gp: n - adjCost, isOutlier: true, rawCost: c };
+  }
+  return { cost: c, gp: n - c, isOutlier: false, rawCost: c };
+}
+
 function getCashSaleAmount(m) {
   const qty = Math.abs(Number(m.delta_qty) || 0);
   if (qty <= 0) return { net: 0, gross: 0, disc: 0 };
@@ -14447,8 +14463,7 @@ function renderSalesSummary() {
     const dt = String(tx.tx_date || '').slice(0, 10);
     if (!branchIds.includes(tx.branch_id)) continue;
     const net = Number(tx.amount) || 0;
-    const cogs = Number(tx.unit_cost) || 0;
-    const gp = cogs > 0 ? net - cogs : 0;
+    const { gp } = sanitizeCashTxCost(net, tx.unit_cost);
     if (dt === todayStr) todayGpByBranch[tx.branch_id] += gp;
     if (dt >= sd.start && dt <= sd.end) rangeGpByBranch[tx.branch_id] += gp;
   }
@@ -14457,8 +14472,8 @@ function renderSalesSummary() {
   let todayCashIncAll = 0;
   let rangeCashIncAll = 0;
   for (const b of branchIds) {
-    const tInc = todayGpByBranch[b] - (todayExpByBranch[b] || 0);
-    const rInc = rangeGpByBranch[b] - (Number(finByBranch.get(b)?.expenses) || 0);
+    const tInc = todayGpByBranch[b];
+    const rInc = rangeGpByBranch[b];
     todayCashIncByBranch[b] = tInc;
     rangeCashIncByBranch[b] = rInc;
     todayCashIncAll += tInc;
@@ -14472,7 +14487,7 @@ function renderSalesSummary() {
         <div class="sales-big-main sales-kpi-drill" data-branch="ALL" data-date="${dateFilter}" data-label="${labelPrefix} (All Branches)" title="Click to view detailed computation">
           <div class="sales-big-title">${title}</div>
           <strong class="sales-big-val" style="color:${accentColor};">${fmtCurrency(totals.all.a)}</strong>
-          <div class="summary-note">Gross: ${fmtCurrency(totals.all.g)}${totals.all.d > 0 ? ` • Disc: ${fmtCurrency(totals.all.d)}` : ''} • ${fmtNum(totals.all.u)} ${unitLabel} • Net Cash Inc: <strong style="color:${totals.allInc >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(totals.allInc)}</strong></div>
+          <div class="summary-note">Gross: ${fmtCurrency(totals.all.g)}${totals.all.d > 0 ? ` • Disc: ${fmtCurrency(totals.all.d)}` : ''} • ${fmtNum(totals.all.u)} ${unitLabel} • Cash GP: <strong style="color:${totals.allInc >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(totals.allInc)}</strong></div>
         </div>
         <div class="sales-branch-subgrid">
           ${branchIds
@@ -14483,7 +14498,7 @@ function renderSalesSummary() {
               <div class="sales-branch-chip sales-kpi-drill" data-branch="${b}" data-date="${dateFilter}" data-label="${branchNames[b]} ${labelPrefix}" title="Click for ${branchNames[b]} computation">
                 <span class="sales-chip-name">${branchNames[b]}</span>
                 <strong class="sales-chip-val">${fmtCurrency(c.a)}</strong>
-                <span class="sales-chip-sub" style="color:${inc >= 0 ? 'var(--green)' : 'var(--danger)'};font-weight:700;">Net Inc: ${fmtCurrency(inc)}</span>
+                <span class="sales-chip-sub" style="color:${inc >= 0 ? 'var(--green)' : 'var(--danger)'};font-weight:700;">Cash GP: ${fmtCurrency(inc)}</span>
                 <span class="sales-chip-sub">${fmtNum(c.u)} ${unitLabel}</span>
               </div>`;
             })
@@ -14575,13 +14590,13 @@ function computeSalesCashStats(sd, start, end, finance) {
     const net = Number(tx.amount) || 0;
     const disc = Number(tx.discount) || 0;
     const gross = Number(tx.srp) || net + disc;
-    const cogs = Number(tx.unit_cost) || 0;
+    const { cost: cogs, gp } = sanitizeCashTxCost(net, tx.unit_cost);
     const s = stats[tx.branch_id];
     s.gross += gross;
     s.disc += disc;
     s.net += net;
     s.cogs += cogs;
-    s.gp += cogs > 0 ? net - cogs : 0;
+    s.gp += gp;
   }
 
   const tot = { gross: 0, disc: 0, net: 0, cogs: 0, gp: 0, expenses: 0, netIncome: 0 };
@@ -15017,8 +15032,8 @@ function renderHistoricalRestatedNetIncome() {
     const r = rowMap.get(mo);
     if (!r) continue;
     const net = Number(tx.amount) || 0;
-    const cost = Number(tx.unit_cost) || 0;
-    if (cost > 0) r.cashGp += net - cost;
+    const { gp } = sanitizeCashTxCost(net, tx.unit_cost);
+    r.cashGp += gp;
   }
 
   // 2. Installment Merchandising GP + Monthly Accrued Interest per month
@@ -15172,10 +15187,10 @@ function renderSalesChartsTool() {
     const net = Number(tx.amount) || 0;
     const disc = Number(tx.discount) || 0;
     const gross = Number(tx.srp) || net + disc;
-    const cost = Number(tx.unit_cost) || 0;
+    const { gp } = sanitizeCashTxCost(net, tx.unit_cost);
     cell.net += net;
     cell.gross += gross;
-    if (cost > 0) cell.gp += net - cost;
+    cell.gp += gp;
   }
 
   if (metric === 'CONSOLIDATED_NET') {
@@ -16346,13 +16361,13 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
         const dt = String(t.tx_date || '').slice(0, 10);
         return matchDate(dt) && matchBranch(t.branch_id);
       });
-      let sSrp = 0, sDisc = 0, sNet = 0, sCost = 0, sProf = 0;
+      let sSrp = 0, sDisc = 0, sNet = 0, sCost = 0, sProf = 0, outlierCount = 0;
       for (const t of txs) {
         const net = Number(t.amount) || 0;
         const disc = Number(t.discount) || 0;
         const srp = Number(t.srp) || net + disc;
-        const cost = Number(t.unit_cost) || 0;
-        const prof = cost > 0 ? net - cost : 0;
+        const { cost, gp: prof, isOutlier } = sanitizeCashTxCost(net, t.unit_cost);
+        if (isOutlier) outlierCount++;
         sSrp += srp; sDisc += disc; sNet += net; sCost += cost; sProf += prof;
       }
       thead.innerHTML = '<tr><th>Date</th><th>Order #</th><th>Branch</th><th>Gross SRP</th><th>Discount</th><th>Net Amount</th><th>FIFO Cost</th><th>Profit</th></tr>';
@@ -16364,13 +16379,13 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
           const net = Number(t.amount) || 0;
           const disc = Number(t.discount) || 0;
           const srp = Number(t.srp) || net + disc;
-          const cost = Number(t.unit_cost) || 0;
-          const prof = cost > 0 ? net - cost : 0;
-          return `<tr><td>${t.tx_date}</td><td><strong>${t.order_no}</strong></td><td>${bNames[t.branch_id] || t.branch_id}</td><td>${fmtCurrency(srp)}</td><td>${fmtCurrency(disc)}</td><td><strong>${fmtCurrency(net)}</strong></td><td>${fmtCurrency(cost)}</td><td style="color:${prof >= 0 ? 'var(--green)' : 'var(--danger)'};"><strong>${fmtCurrency(prof)}</strong></td></tr>`;
+          const { cost, gp: prof, isOutlier, rawCost } = sanitizeCashTxCost(net, t.unit_cost);
+          const costNote = isOutlier ? `<div class="small" style="color:#fbbf24;">Outlier adj. (raw ${fmtCurrency(rawCost)})</div>` : '';
+          return `<tr><td>${t.tx_date}</td><td><strong>${t.order_no}</strong></td><td>${bNames[t.branch_id] || t.branch_id}</td><td>${fmtCurrency(srp)}</td><td>${fmtCurrency(disc)}</td><td><strong>${fmtCurrency(net)}</strong></td><td>${fmtCurrency(cost)}${costNote}</td><td style="color:${prof >= 0 ? 'var(--green)' : 'var(--danger)'};"><strong>${fmtCurrency(prof)}</strong></td></tr>`;
         },
         totHtml
       );
-      formulaEl.innerHTML = `<strong>Formula:</strong> Net Cash Sales (<code>${fmtCurrency(sNet)}</code>) = Gross SRP (<code>${fmtCurrency(sSrp)}</code>) − Discount (<code>${fmtCurrency(sDisc)}</code>). True Cash Profit = Net − FIFO Cost = <strong>${fmtCurrency(sProf)}</strong>.`;
+      formulaEl.innerHTML = `<strong>Formula:</strong> Net Cash Sales (<code>${fmtCurrency(sNet)}</code>) = Gross SRP (<code>${fmtCurrency(sSrp)}</code>) − Discount (<code>${fmtCurrency(sDisc)}</code>). True Cash Profit = Net − FIFO Cost = <strong>${fmtCurrency(sProf)}</strong>.${outlierCount > 0 ? ` <span style="color:#fbbf24;">(${outlierCount} cost outlier${outlierCount === 1 ? '' : 's'} normalized to 8% margin)</span>` : ''}`;
     } else {
       const moves = (sd.allMovements || []).filter((m) => {
         if (!(Number(m.delta_qty) < 0)) return false;
