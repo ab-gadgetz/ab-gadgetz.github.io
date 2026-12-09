@@ -75,7 +75,7 @@ async function portalLogin(username, password, jar) {
   if (postRes.status >= 400) throw new Error(`Portal login failed with HTTP ${postRes.status}`);
 }
 
-async function loginAndFetchPortal(username, password) {
+async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
   const jar = new Map();
   await portalLogin(username, password, jar);
 
@@ -437,9 +437,10 @@ async function loginAndFetchPortal(username, password) {
   const canceledOrderKeys = new Set();
   try {
     const orderCutoff = new Date(now.getTime() - 62 * 86400000).toISOString().slice(0, 10);
+    const orderDetailCutoff = new Date(now.getTime() - 14 * 86400000).toISOString().slice(0, 10);
     const branchIdByName = { MOLAVE: 'br-molave', TAMBULIG: 'br-tambulig', BONIFACIO: 'br-bonifacio' };
     const recentOrders = [];
-    for (let page = 1; page <= 20; page++) {
+    for (let page = 1; page <= 12; page++) {
       const oRes = await fetchWithRetry(`${PORTAL_BASE}/panel/orders?page=${page}`, { headers: { Cookie: cookieHeader(jar) } });
       if (!oRes.ok) break;
       const oHtml = await oRes.text();
@@ -459,6 +460,7 @@ async function loginAndFetchPortal(username, password) {
           if (branchId && orderNo) canceledOrderKeys.add(`${branchId}::${orderNo}`);
           continue;
         }
+        if (dt < orderDetailCutoff) continue;
         const oid = tr[1].match(/\/panel\/orders\/view\/(\d+)/i)?.[1];
         const amt = parseNum(t[2]);
         if (oid && branchId && amt > 0) recentOrders.push({ id: oid, dt, branchId, amt });
@@ -688,7 +690,9 @@ async function loginAndFetchPortal(username, password) {
     }
   } catch {}
 
-  const liveAbWebMonthlySummary = {};
+  const liveAbWebMonthlySummary = prevAbSummary && typeof prevAbSummary === 'object' ? { ...prevAbSummary } : {};
+  const hasPrevDashHistory = Object.keys(liveAbWebMonthlySummary).length >= 12;
+  const maxDashMonths = hasPrevDashHistory ? 2 : 48;
   try {
     const dashRes = await fetchWithRetry(`${PORTAL_BASE}/panel/franchise`, { headers: { Cookie: cookieHeader(jar) } });
     if (dashRes.ok) {
@@ -718,7 +722,7 @@ async function loginAndFetchPortal(username, password) {
           };
         };
         let emptyDashStreak = 0;
-        for (let mOffset = 0; mOffset < 48; mOffset++) {
+        for (let mOffset = 0; mOffset < maxDashMonths; mOffset++) {
           const dt = new Date(now.getFullYear(), now.getMonth() - mOffset, 1);
           const dy = String(dt.getFullYear());
           const dm = String(dt.getMonth() + 1).padStart(2, '0');
@@ -828,11 +832,19 @@ async function main() {
     : [];
   const prevInvMap = new Map(seedSnapshot.branch_inventory.map((r) => [`${r.branch_id}::${r.product_id}`, Number(r.qty_on_hand) || 0]));
 
+  let prevAbSummary = {};
+  let prevOnlinePayments = [];
   // Load previously deployed live state from GitHub Pages so 30-min syncs only record real new movements
   try {
     const prevRes = await fetch(`https://ab-gadgetz.github.io/data/admin-bundle.json?cb=${Date.now()}`);
     if (prevRes.ok) {
       const prevBundle = await prevRes.json();
+      if (prevBundle?.abWebMonthlySummary && typeof prevBundle.abWebMonthlySummary === 'object') {
+        prevAbSummary = prevBundle.abWebMonthlySummary;
+      }
+      if (Array.isArray(prevBundle?.portal_online_payments)) {
+        prevOnlinePayments = prevBundle.portal_online_payments;
+      }
       if (prevBundle?.liveSynced && Array.isArray(prevBundle.inventory?.items)) {
         for (const item of prevBundle.inventory.items) {
           for (const b of BRANCHES) {
@@ -857,9 +869,9 @@ async function main() {
   } catch {}
 
   let liveBranchWebSummaries = {};
-  let abWebMonthlySummary = {};
+  let abWebMonthlySummary = { ...prevAbSummary };
   let allRepos = [];
-  let allOnlinePayments = [...(seedSnapshot.portal_online_payments || [])];
+  let allOnlinePayments = [...(seedSnapshot.portal_online_payments || []), ...prevOnlinePayments];
   if (user && pass) {
     try {
       const {
@@ -876,7 +888,7 @@ async function main() {
         liveBranchWebSummaries: fetchedWebSummaries,
         liveRepos: fetchedRepos,
         liveAbWebMonthlySummary: fetchedAbWebMonthlySummary,
-      } = await loginAndFetchPortal(user, pass);
+      } = await loginAndFetchPortal(user, pass, prevAbSummary);
       if (fetchedAbWebMonthlySummary && Object.keys(fetchedAbWebMonthlySummary).length > 0) {
         abWebMonthlySummary = fetchedAbWebMonthlySummary;
       }

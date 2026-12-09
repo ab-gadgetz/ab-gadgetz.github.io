@@ -216,10 +216,11 @@ const ghChunkCache = new Map();
 const ghChunkPromises = new Map();
 
 async function fetchJsonWithCache(pathUrl, force = false) {
-  const bucket = Math.floor(Date.now() / 300000);
+  const bucket = Math.floor(Date.now() / 60000);
   const netUrl = `${pathUrl}?v=${force ? Date.now() : bucket}`;
   const cacheKey = new Request(pathUrl);
   const hasCaches = typeof caches !== 'undefined' && typeof caches.open === 'function';
+  let staleCachedData = null;
 
   if (!force && hasCaches) {
     try {
@@ -228,31 +229,30 @@ async function fetchJsonWithCache(pathUrl, force = false) {
       if (cachedRes) {
         const cachedData = await cachedRes.json();
         const cachedAt = Number(cachedRes.headers.get('x-ab-cached-at')) || 0;
-        if (Date.now() - cachedAt > 180000) {
-          fetch(netUrl, { cache: 'no-store' })
-            .then(async (r) => {
-              if (!r.ok) return;
-              const txt = await r.text();
-              await cache.put(cacheKey, new Response(txt, { headers: { 'Content-Type': 'application/json', 'x-ab-cached-at': String(Date.now()) } }));
-            })
-            .catch(() => {});
+        if (Date.now() - cachedAt < 120000) {
+          return cachedData;
         }
-        return cachedData;
+        staleCachedData = cachedData;
       }
     } catch {}
   }
 
-  const res = await fetch(netUrl, { cache: force ? 'no-store' : 'default' });
-  if (!res.ok) throw new Error(`Failed to load cloud data (${res.status})`);
-  const txt = await res.text();
-  if (hasCaches) {
-    caches.open('ab-portal-v1').then((cache) => cache.put(cacheKey, new Response(txt, { headers: { 'Content-Type': 'application/json', 'x-ab-cached-at': String(Date.now()) } }))).catch(() => {});
+  try {
+    const res = await fetch(force ? `${pathUrl}?v=${Date.now()}` : netUrl, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`Failed to load cloud data (${res.status})`);
+    const txt = await res.text();
+    if (hasCaches) {
+      caches.open('ab-portal-v1').then((cache) => cache.put(cacheKey, new Response(txt, { headers: { 'Content-Type': 'application/json', 'x-ab-cached-at': String(Date.now()) } }))).catch(() => {});
+    }
+    return JSON.parse(txt);
+  } catch (err) {
+    if (staleCachedData) return staleCachedData;
+    throw err;
   }
-  return JSON.parse(txt);
 }
 
 async function getGhBundle(force = false) {
-  if (!force && ghBundleCache && Date.now() - ghBundleFetchedAt < 300000) return ghBundleCache;
+  if (!force && ghBundleCache && Date.now() - ghBundleFetchedAt < 60000) return ghBundleCache;
   if (!force && ghBundlePromise) return ghBundlePromise;
   const isStaffPortal = window.AB_PORTAL_MODE === 'staff' || (state.userRole && state.userRole !== 'ADMIN');
   const primaryUrl = isStaffPortal ? '../data/staff-bundle.json' : '../data/core-bundle.json';
@@ -13873,6 +13873,7 @@ function buildScopedFinanceFromCache(histFin, start, end) {
 }
 
 async function loadSalesSummary(forceRefresh = false) {
+  if (IS_STATIC_GH && forceRefresh) await getGhBundle(true).catch(() => {});
   initSalesDateInputs();
   const start = document.getElementById('salesStart')?.value || `${todayStr.slice(0, 7)}-01`;
   const end = document.getElementById('salesEnd')?.value || todayStr;
@@ -17530,25 +17531,32 @@ let eventSource = null;
 // SSE live updates (only refresh active tab when actual changes occur)
 function connectEvents() {
   if (IS_STATIC_GH) {
-    getGhBundle().then((b) => updateSyncPill({
-      running: false, paused: false, lastSyncAt: b.syncedAt,
-      lastStatus: b.liveSynced ? 'OK' : 'WARN', adapterMode: 'ABGADGETZ_LIVE (GITHUB)',
-    })).catch(() => {});
+    const pullLatestStatic = async (force = false) => {
+      try {
+        const prevTs = ghBundleCache?.syncedAt || '';
+        const b = await getGhBundle(force);
+        updateSyncPill({
+          running: false, paused: false, lastSyncAt: b.syncedAt,
+          lastStatus: b.liveSynced ? 'OK' : 'WARN', adapterMode: 'ABGADGETZ_LIVE (GITHUB)',
+        });
+        if (b?.syncedAt && prevTs && b.syncedAt !== prevTs) {
+          state.salesFullCache = null;
+          await refreshActiveTab();
+        }
+      } catch {}
+    };
+    pullLatestStatic(true);
+    if (!state.ghVisListener) {
+      state.ghVisListener = true;
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && Date.now() - ghBundleFetchedAt > 60000) {
+          pullLatestStatic(true);
+        }
+      });
+    }
     if (!state.ghPollTimer) {
-      state.ghPollTimer = setInterval(async () => {
-        if (document.hidden) return;
-        try {
-          const prevTs = ghBundleCache?.syncedAt || '';
-          const b = await getGhBundle(true);
-          updateSyncPill({
-            running: false, paused: false, lastSyncAt: b.syncedAt,
-            lastStatus: b.liveSynced ? 'OK' : 'WARN', adapterMode: 'ABGADGETZ_LIVE (GITHUB)',
-          });
-          if (b?.syncedAt && b.syncedAt !== prevTs) {
-            state.salesFullCache = null;
-            await refreshActiveTab();
-          }
-        } catch {}
+      state.ghPollTimer = setInterval(() => {
+        if (!document.hidden) pullLatestStatic(true);
       }, 60000);
     }
     return;
