@@ -1220,13 +1220,7 @@
         <h3 style="margin:0 0 8px;">Daily &amp; Monthly Cash Flow</h3>
 
         <div class="sales-controls-bar cf-controls-bar">
-          <div class="cf-ctrl-month">
-            <div style="display:flex;align-items:center;gap:2px;">
-              <button type="button" id="cfPrevMonthBtn" class="secondary" style="padding:3px 6px;font-size:12px;" title="Previous Month" aria-label="Previous Month">‹</button>
-              <input type="month" id="cfMonthInput" aria-label="Month" title="Month" style="width:auto;padding:3px 5px;font-size:11px;" />
-              <button type="button" id="cfNextMonthBtn" class="secondary" style="padding:3px 6px;font-size:12px;" title="Next Month" aria-label="Next Month">›</button>
-            </div>
-          </div>
+          <input type="hidden" id="cfMonthInput" />
           <div class="cf-ctrl-days" title="Date Range (click to pick from calendar)">
             <input type="date" id="cfStart" aria-label="Start Date" title="Start Date" style="width:auto;padding:3px 6px;font-size:11px;min-height:0;cursor:pointer;" />
             <span class="muted" style="font-size:11px;">–</span>

@@ -2316,20 +2316,19 @@ body.role-cashier input[type="date"] {
     display: flex !important;
     align-items: center;
     justify-content: space-between;
-    gap: 4px !important;
-    flex-wrap: nowrap !important;
+    gap: 6px !important;
+    flex-wrap: wrap !important;
     margin-bottom: 8px !important;
   }
-  .cf-ctrl-month {
-    min-width: 0;
-    flex: 1.25;
-  }
-  .cf-ctrl-month input[type="month"] {
-    width: 100% !important;
-    min-width: 0 !important;
-  }
   .cf-ctrl-days {
-    flex-shrink: 0;
+    flex: 1;
+    min-width: 0;
+    gap: 4px;
+  }
+  .cf-ctrl-days input[type="date"] {
+    flex: 1;
+    min-width: 0;
+    width: auto !important;
   }
   .cf-ctrl-days input[type="number"] {
     width: 34px !important;
