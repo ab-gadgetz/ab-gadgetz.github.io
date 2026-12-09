@@ -16045,17 +16045,35 @@ document.getElementById('rebatesDetectionMode')?.addEventListener('change', rend
 document.getElementById('rebatesGroupMode')?.addEventListener('change', renderSalesRebatesTool);
 document.getElementById('rebatesBranchFilter')?.addEventListener('change', renderSalesRebatesTool);
 
+const salesToolsMenuBtn = document.getElementById('salesToolsMenuBtn');
+const salesToolsMenu = document.getElementById('salesToolsMenu');
+function setSalesToolsMenuOpen(open) {
+  if (!salesToolsMenu || !salesToolsMenuBtn) return;
+  salesToolsMenu.classList.toggle('hidden', !open);
+  salesToolsMenuBtn.setAttribute('aria-expanded', String(open));
+}
+salesToolsMenuBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setSalesToolsMenuOpen(salesToolsMenu?.classList.contains('hidden'));
+});
+document.addEventListener('click', (e) => {
+  if (salesToolsMenu && !salesToolsMenu.classList.contains('hidden') && !salesToolsMenu.contains(e.target) && !salesToolsMenuBtn?.contains(e.target)) {
+    setSalesToolsMenuOpen(false);
+  }
+});
+
 document.querySelectorAll('.sales-tool-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const target = btn.dataset.salestool;
     document.querySelectorAll('.sales-tool-btn').forEach((b) => {
       const isAct = b.dataset.salestool === target;
       b.classList.toggle('active', isAct);
-      b.classList.toggle('secondary', !isAct);
+      b.setAttribute('aria-expanded', String(isAct));
     });
     ['consolidated', 'rebates', 'charts', 'abcompare'].forEach((t) => {
       document.getElementById(`salesTool-${t}`)?.classList.toggle('hidden', t !== target);
     });
+    setSalesToolsMenuOpen(false);
     if (target === 'charts') renderSalesChartsTool();
     if (target === 'rebates') renderSalesRebatesTool();
     if (target === 'abcompare') renderSalesAbCompareTool();

@@ -106,6 +106,24 @@
           <div id="salesHeaderActions" class="cf-top-actions hidden">
             <button type="button" id="salesApplyBtn" class="cf-apply-icon-btn" title="Apply Date Range" aria-label="Apply Date Range">✓</button>
             <button type="button" id="salesRefreshBtn" class="secondary cf-apply-icon-btn" title="Refresh Sales" aria-label="Refresh Sales">🔄</button>
+            <div class="inv-tools-wrap" style="margin-bottom:0;">
+              <button type="button" id="salesToolsMenuBtn" class="grid-menu-btn inv-tools-icon-btn" aria-expanded="false" aria-controls="salesToolsMenu" title="Sales Tools" aria-label="Sales Tools">
+                <svg width="16" height="16" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
+                  <rect x="1" y="2" width="4" height="4" rx="1"/>
+                  <rect x="7" y="2" width="4" height="4" rx="1"/>
+                  <rect x="13" y="2" width="4" height="4" rx="1"/>
+                  <rect x="1" y="9" width="4" height="4" rx="1"/>
+                  <rect x="7" y="9" width="4" height="4" rx="1"/>
+                  <rect x="13" y="9" width="4" height="4" rx="1"/>
+                </svg>
+              </button>
+              <div class="inventory-tool-tabs hidden" id="salesToolsMenu">
+                <button type="button" class="sales-tool-btn active" data-salestool="consolidated" aria-expanded="true">CONSOLIDATED P&amp;L</button>
+                <button type="button" class="sales-tool-btn" data-salestool="rebates" aria-expanded="false">REBATES &amp; PENALTIES</button>
+                <button type="button" class="sales-tool-btn" data-salestool="charts" aria-expanded="false">CHARTS (MONTHLY &amp; YEARLY)</button>
+                <button type="button" class="sales-tool-btn" data-salestool="abcompare" aria-expanded="false">AB WEB VS APP NET INCOME</button>
+              </div>
+            </div>
           </div>
           <div id="quotaHeaderActions" class="cf-top-actions hidden">
             <button type="button" id="quotaPrevMonthBtn" class="secondary" style="padding:4px 7px;font-size:12px;min-height:0;" title="Previous Month">‹</button>
@@ -855,13 +873,6 @@
               <option value="Accessories">Accessories</option>
             </select>
           </div>
-        </div>
-
-        <div id="salesToolsBar" class="sales-tools-bar">
-          <button type="button" class="sales-tool-btn active" data-salestool="consolidated">CONSOLIDATED P&amp;L (REAL NET INCOME)</button>
-          <button type="button" class="secondary sales-tool-btn" data-salestool="rebates">REBATES &amp; PENALTIES</button>
-          <button type="button" class="secondary sales-tool-btn" data-salestool="charts">CHARTS (MONTHLY &amp; YEARLY)</button>
-          <button type="button" class="secondary sales-tool-btn" data-salestool="abcompare">AB WEB VS APP NET INCOME</button>
         </div>
 
         <div id="salesTool-summary" class="hidden">
