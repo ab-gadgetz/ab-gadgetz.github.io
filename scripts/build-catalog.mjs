@@ -433,6 +433,8 @@ async function loginAndFetchPortal(username, password) {
   }
 
   // Include online Cash Sales (GCash / Bank Transfer / Palawan Pay) from /panel/orders/view/<id>
+  // and exclude canceled cash orders (which still appear in /panel/franchise/sales).
+  const canceledOrderKeys = new Set();
   try {
     const orderCutoff = new Date(now.getTime() - 62 * 86400000).toISOString().slice(0, 10);
     const branchIdByName = { MOLAVE: 'br-molave', TAMBULIG: 'br-tambulig', BONIFACIO: 'br-bonifacio' };
@@ -451,13 +453,25 @@ async function loginAndFetchPortal(username, password) {
         if (dt < minDate) minDate = dt;
         if (dt < orderCutoff) continue;
         const status = String(t[6] || '').trim().toLowerCase();
-        if (status.includes('cancel')) continue;
-        const oid = tr[1].match(/\/panel\/orders\/view\/(\d+)/i)?.[1];
         const branchId = branchIdByName[String(t[5] || '').trim().toUpperCase()] || '';
+        const orderNo = String(t[1] || '').split(/\s+OR\s*#/i)[0].trim().toUpperCase();
+        if (status.includes('cancel')) {
+          if (branchId && orderNo) canceledOrderKeys.add(`${branchId}::${orderNo}`);
+          continue;
+        }
+        const oid = tr[1].match(/\/panel\/orders\/view\/(\d+)/i)?.[1];
         const amt = parseNum(t[2]);
         if (oid && branchId && amt > 0) recentOrders.push({ id: oid, dt, branchId, amt });
       }
       if (found === 0 || minDate < orderCutoff) break;
+    }
+    if (canceledOrderKeys.size > 0) {
+      for (let idx = liveTransactions.length - 1; idx >= 0; idx--) {
+        const tx = liveTransactions[idx];
+        if (canceledOrderKeys.has(`${tx.branch_id}::${String(tx.order_no || '').trim().toUpperCase()}`)) {
+          liveTransactions.splice(idx, 1);
+        }
+      }
     }
     const onlineByKey = new Map(liveOnlinePayments.map((r) => [`${r.branch_id}|${r.pay_date}`, r]));
     for (let i = 0; i < recentOrders.length; i += 5) {
