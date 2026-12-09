@@ -16053,7 +16053,7 @@ document.querySelectorAll('.sales-tool-btn').forEach((btn) => {
       b.classList.toggle('active', isAct);
       b.classList.toggle('secondary', !isAct);
     });
-    ['consolidated', 'summary', 'rebates', 'charts', 'abcompare'].forEach((t) => {
+    ['consolidated', 'rebates', 'charts', 'abcompare'].forEach((t) => {
       document.getElementById(`salesTool-${t}`)?.classList.toggle('hidden', t !== target);
     });
     if (target === 'charts') renderSalesChartsTool();
