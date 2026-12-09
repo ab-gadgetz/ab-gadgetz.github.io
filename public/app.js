@@ -14920,23 +14920,16 @@ function renderAnnualConsolidatedPnl() {
   const rawBd = document.getElementById('accrualBadDebtPct')?.value;
   const badDebtPct = Math.max(0, Math.min(30, rawBd === '' || rawBd == null ? 5 : Number(rawBd))) / 100;
 
+  const AB_WEB_GO_LIVE_YM = '2024-10';
   const yearsSet = new Set();
-  for (const tx of sd.transactions || []) {
-    const y = String(tx.tx_date || '').slice(0, 4);
-    if (/^\d{4}$/.test(y)) yearsSet.add(y);
-  }
-  for (const inst of sd.receivables?.installments || []) {
-    const y = String(inst.sale_date || '').slice(0, 4);
-    if (/^\d{4}$/.test(y)) yearsSet.add(y);
-  }
-  for (const p of sd.histFinance?.recentPayments || []) {
-    const y = String(p.payment_date || '').slice(0, 4);
-    if (/^\d{4}$/.test(y)) yearsSet.add(y);
-  }
-  for (const e of sd.histFinance?.recentExpenses || []) {
-    const y = String(e.expense_date || '').slice(0, 4);
-    if (/^\d{4}$/.test(y)) yearsSet.add(y);
-  }
+  const addYearFromDate = (dt) => {
+    const ym = String(dt || '').slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(ym) && ym >= AB_WEB_GO_LIVE_YM) yearsSet.add(ym.slice(0, 4));
+  };
+  for (const tx of sd.transactions || []) addYearFromDate(tx.tx_date);
+  for (const inst of sd.receivables?.installments || []) addYearFromDate(inst.sale_date);
+  for (const p of sd.histFinance?.recentPayments || []) addYearFromDate(p.payment_date);
+  for (const e of sd.histFinance?.recentExpenses || []) addYearFromDate(e.expense_date);
 
   const years = [...yearsSet].sort((a, b) => b.localeCompare(a));
   if (!years.length) {
@@ -14949,7 +14942,7 @@ function renderAnnualConsolidatedPnl() {
     : '';
 
   tbody.innerHTML = years.map((y) => {
-    const yStart = `${y}-01-01`;
+    const yStart = y === '2024' ? '2024-10-01' : `${y}-01-01`;
     const yEnd = y === todayStr.slice(0, 4) ? todayStr : `${y}-12-31`;
     const yFin = buildScopedFinanceFromCache(sd.histFinance, yStart, yEnd);
     const yCash = computeSalesCashStats(sd, yStart, yEnd, yFin);
@@ -14965,7 +14958,7 @@ function renderAnnualConsolidatedPnl() {
     const realAccrualNet = totalGrossContrib - exp;
     const cashCollectedNet = c.gp + i.merchGp + i.abWebCashInterest - exp;
     const isSel = y === activeYear;
-    const labelSuffix = y === todayStr.slice(0, 4) ? ' (YTD)' : '';
+    const labelSuffix = y === todayStr.slice(0, 4) ? ' (YTD)' : (y === '2024' ? ' (Oct–Dec)' : '');
     return `
       <tr class="annual-cons-row" data-year="${y}" style="cursor:pointer;${isSel ? 'background:rgba(212,175,55,0.12);' : ''}" title="Click to load full year ${y} in Consolidated Income Statement above">
         <td><strong>${y}${labelSuffix}</strong></td>
@@ -15004,7 +14997,7 @@ function renderHistoricalRestatedNetIncome() {
   const monthSet = new Set([todayStr.slice(0, 7)]);
   const addMo = (dStr) => {
     const mo = String(dStr || '').slice(0, 7);
-    if (/^\d{4}-\d{2}$/.test(mo)) monthSet.add(mo);
+    if (/^\d{4}-\d{2}$/.test(mo) && mo >= '2024-10') monthSet.add(mo);
   };
   for (const tx of sd.transactions || []) if (matchBranch(tx.branch_id)) addMo(tx.tx_date);
   for (const inst of sd.receivables?.installments || []) if (matchBranch(inst.branch_id)) addMo(inst.sale_date);
@@ -16070,7 +16063,7 @@ function renderSalesAbCompareTool() {
   const yearsSet = new Set();
   const addDate = (dt) => {
     const s = String(dt || '').slice(0, 7);
-    if (/^\d{4}-\d{2}$/.test(s)) {
+    if (/^\d{4}-\d{2}$/.test(s) && s >= '2024-10') {
       monthsSet.add(s);
       yearsSet.add(s.slice(0, 4));
     }
@@ -16163,7 +16156,7 @@ function renderSalesAbCompareTool() {
         const sub = yrMonths.map(computeMonthRow);
         return sub.reduce((a, r) => ({
           key: yr,
-          label: yr === todayStr.slice(0, 4) ? `${yr} (YTD)` : yr,
+          label: yr === todayStr.slice(0, 4) ? `${yr} (YTD)` : (yr === '2024' ? '2024 (Oct–Dec)' : yr),
           abWebNet: a.abWebNet + r.abWebNet,
           appAccrualNet: a.appAccrualNet + r.appAccrualNet,
           appCashNet: a.appCashNet + r.appCashNet,
