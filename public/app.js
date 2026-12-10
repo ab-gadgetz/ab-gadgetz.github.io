@@ -207,13 +207,333 @@ document.querySelectorAll('.sc-tab').forEach((btn) => {
 });
 
 const IS_STATIC_GH = window.location.hostname.endsWith('github.io');
+const AB_WORKER_URL = 'https://ab-gadgetz-worker.ab-gadgetz-worker.workers.dev';
 const LOGO_SQUARE_SRC = IS_STATIC_GH ? '../ab-logo-square.png' : '/ab-logo-square.png';
 let ghBundleCache = null;
 let ghBundleFetchedAt = 0;
 let ghBundlePromise = null;
+let workerLiveCache = null;
+let workerLiveFetchedAt = 0;
+let workerLivePromise = null;
+let workerFollowupsCache = null;
+let workerFollowupsFetchedAt = 0;
+let workerQuotasCache = null;
+let workerQuotasFetchedAt = 0;
 
 const ghChunkCache = new Map();
 const ghChunkPromises = new Map();
+
+async function fetchWorkerJson(path, opts = {}, timeoutMs = 12000) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(`${AB_WORKER_URL}${path}`, {
+      cache: 'no-store',
+      ...opts,
+      headers: {
+        ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(opts.headers || {}),
+      },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res.ok) throw new Error(`Worker HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchWorkerLiveCashflow(force = false) {
+  if (!force && workerLiveCache && Date.now() - workerLiveFetchedAt < 45000) return workerLiveCache;
+  if (!force && workerLivePromise) return workerLivePromise;
+  const qs = force ? `?force=1&_=${Date.now()}` : `?_=${Date.now()}`;
+  const p = fetchWorkerJson(`/api/live/cashflow${qs}`, {}, 18000)
+    .then((data) => {
+      if (data && data.syncedAt) {
+        workerLiveCache = data;
+        workerLiveFetchedAt = Date.now();
+        try { localStorage.setItem('ab_worker_live_v1', JSON.stringify(data)); } catch {}
+      }
+      return workerLiveCache || data;
+    })
+    .catch(() => {
+      if (workerLiveCache) return workerLiveCache;
+      try {
+        const cached = JSON.parse(localStorage.getItem('ab_worker_live_v1') || 'null');
+        if (cached && cached.syncedAt) return cached;
+      } catch {}
+      return null;
+    })
+    .finally(() => {
+      if (workerLivePromise === p) workerLivePromise = null;
+    });
+  if (!force) workerLivePromise = p;
+  return p;
+}
+
+async function fetchWorkerState(key, force = false) {
+  const isFollowups = key === 'branch_followups';
+  const isQuotas = key === 'branch_quotas';
+  if (!force && isFollowups && workerFollowupsCache && Date.now() - workerFollowupsFetchedAt < 25000) {
+    return workerFollowupsCache;
+  }
+  if (!force && isQuotas && workerQuotasCache && Date.now() - workerQuotasFetchedAt < 25000) {
+    return workerQuotasCache;
+  }
+  const data = await fetchWorkerJson(`/api/state/${encodeURIComponent(key)}?_=${Date.now()}`, {}, 8000);
+  if (isFollowups && data && typeof data === 'object') {
+    workerFollowupsCache = data;
+    workerFollowupsFetchedAt = Date.now();
+  } else if (isQuotas && data && typeof data === 'object') {
+    workerQuotasCache = data;
+    workerQuotasFetchedAt = Date.now();
+  }
+  return data;
+}
+
+async function putWorkerState(key, value) {
+  const res = await fetchWorkerJson(`/api/state/${encodeURIComponent(key)}`, {
+    method: 'PUT',
+    body: JSON.stringify(value),
+  }, 10000);
+  if (key === 'branch_followups') {
+    workerFollowupsCache = value;
+    workerFollowupsFetchedAt = Date.now();
+  } else if (key === 'branch_quotas') {
+    workerQuotasCache = value;
+    workerQuotasFetchedAt = Date.now();
+  }
+  return res;
+}
+
+function entryTsMs(x) {
+  if (!x || typeof x !== 'object') return 0;
+  return Date.parse(x.at || x.updatedAt || x.verifiedAt || x.resolvedAt || x.createdAt || x.lockedAt || x.date || 0) || 0;
+}
+
+function mergeTimestampedMap(...maps) {
+  const out = {};
+  for (const m of maps) {
+    if (!m || typeof m !== 'object') continue;
+    for (const [k, v] of Object.entries(m)) {
+      if (v == null) continue;
+      if (!out[k] || entryTsMs(v) >= entryTsMs(out[k])) out[k] = v;
+    }
+  }
+  return out;
+}
+
+function hasPendingOfflineSync(kind) {
+  try {
+    const q = JSON.parse(localStorage.getItem('ab_pending_sync_v1') || '{}');
+    return Boolean(q && q[kind]);
+  } catch {
+    return false;
+  }
+}
+
+function mergeFollowupsState(base, gh, worker, local, hasPendingLocal = false) {
+  const workerTs = Date.parse(worker?.updatedAt || 0) || 0;
+  const ghTs = Date.parse(gh?.updatedAt || 0) || 0;
+  const pickMap = (field) => {
+    const bMap = base?.[field] || {};
+    const gMap = gh?.[field] || {};
+    const wMap = worker?.[field] || {};
+    const lMap = local?.[field] || {};
+    // When Worker D1 is newer than GitHub snapshot, respect D1 deletions and only keep strictly newer GitHub entries
+    let cloud = (worker && workerTs >= ghTs)
+      ? { ...mergeTimestampedMap(bMap), ...wMap }
+      : mergeTimestampedMap(bMap, gMap, wMap);
+    if (worker && workerTs >= ghTs) {
+      for (const [k, v] of Object.entries(gMap)) {
+        if (entryTsMs(v) > workerTs && (!cloud[k] || entryTsMs(v) >= entryTsMs(cloud[k]))) cloud[k] = v;
+      }
+    }
+    if (hasPendingLocal || !worker) {
+      return mergeTimestampedMap(cloud, lMap);
+    }
+    const merged = { ...cloud };
+    for (const [k, v] of Object.entries(lMap)) {
+      if (entryTsMs(v) > workerTs && (!merged[k] || entryTsMs(v) >= entryTsMs(merged[k]))) merged[k] = v;
+    }
+    return merged;
+  };
+  let findings = Array.isArray(worker?.auditFindings) && workerTs >= ghTs
+    ? [...worker.auditFindings]
+    : (Array.isArray(gh?.auditFindings) && gh.auditFindings.length ? [...gh.auditFindings] : (Array.isArray(base?.auditFindings) ? [...base.auditFindings] : []));
+  if ((hasPendingLocal || !worker) && Array.isArray(local?.auditFindings)) {
+    const seen = new Map(findings.map((x) => [x.id, x]));
+    for (const item of local.auditFindings) {
+      if (!item?.id) continue;
+      if (!seen.has(item.id) || entryTsMs(item) >= entryTsMs(seen.get(item.id))) seen.set(item.id, item);
+    }
+    findings = Array.from(seen.values());
+  }
+  return {
+    updatedAt: (hasPendingLocal ? local?.updatedAt : '') || worker?.updatedAt || local?.updatedAt || gh?.updatedAt || base?.updatedAt,
+    followups: pickMap('followups'),
+    repoVerified: pickMap('repoVerified'),
+    paymentAudits: pickMap('paymentAudits'),
+    followupAudits: pickMap('followupAudits'),
+    targetFulfilled: pickMap('targetFulfilled'),
+    auditFindings: findings,
+    callLogs: pickMap('callLogs'),
+  };
+}
+
+function mergeQuotaMonths(baseMonths, workerMonths, localMonths, workerUpdatedAt, hasPendingLocal) {
+  const wTs = Date.parse(workerUpdatedAt || 0) || 0;
+  const out = {};
+  const addMonths = (src, strictNewerOnly = false) => {
+    if (!src || typeof src !== 'object') return;
+    for (const [mo, brMap] of Object.entries(src)) {
+      if (!brMap || typeof brMap !== 'object') continue;
+      if (!out[mo]) out[mo] = {};
+      for (const [br, val] of Object.entries(brMap)) {
+        if (!val || typeof val !== 'object') continue;
+        const vTs = entryTsMs(val);
+        if (strictNewerOnly && vTs <= wTs) continue;
+        const prev = out[mo][br];
+        if (!prev || vTs >= entryTsMs(prev)) out[mo][br] = val;
+      }
+    }
+  };
+  addMonths(baseMonths);
+  addMonths(workerMonths);
+  addMonths(localMonths, Boolean(workerMonths) && !hasPendingLocal);
+  return out;
+}
+
+async function syncFollowupMutationWithWorker(mutatorFn, directLocalCur) {
+  try {
+    const remoteRaw = await fetchWorkerState('branch_followups', true).catch(() => null);
+    const remote = (remoteRaw && typeof remoteRaw === 'object')
+      ? {
+          updatedAt: new Date().toISOString(),
+          followups: { ...(remoteRaw.followups || {}) },
+          repoVerified: { ...(remoteRaw.repoVerified || {}) },
+          paymentAudits: { ...(remoteRaw.paymentAudits || {}) },
+          followupAudits: { ...(remoteRaw.followupAudits || {}) },
+          targetFulfilled: { ...(remoteRaw.targetFulfilled || {}) },
+          auditFindings: Array.isArray(remoteRaw.auditFindings) ? [...remoteRaw.auditFindings] : [],
+          callLogs: { ...(remoteRaw.callLogs || {}) },
+        }
+      : directLocalCur;
+    if (remote !== directLocalCur) mutatorFn(remote);
+    remote.updatedAt = new Date().toISOString();
+    await putWorkerState('branch_followups', remote);
+    saveLocalBranchFollowups(remote);
+    clearOfflineSyncPending('followups');
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(remote, token).catch(() => {});
+    return remote;
+  } catch {
+    markOfflineSyncPending('followups');
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(directLocalCur, token).catch(() => {});
+    return directLocalCur;
+  }
+}
+
+function applyWorkerLiveToBundle(bundle, live) {
+  if (!bundle || !live || !live.syncedAt) return bundle;
+  bundle._workerLive = live;
+  if (!bundle._baseSyncedAt) bundle._baseSyncedAt = bundle.syncedAt || '';
+  if (!bundle._basePayments) bundle._basePayments = Array.isArray(bundle.allPayments) ? bundle.allPayments : [];
+  if (!bundle._baseInstallments) bundle._baseInstallments = Array.isArray(bundle.allInstallments) ? bundle.allInstallments : [];
+  if (!bundle._baseTransactions && Array.isArray(bundle.portal_transactions) && bundle.portal_transactions.length) {
+    bundle._baseTransactions = bundle.portal_transactions;
+    bundle._baseOnlinePayments = Array.isArray(bundle.portal_online_payments) ? bundle.portal_online_payments : [];
+  }
+  if (!bundle._baseExpenses && Array.isArray(bundle.allExpenses) && bundle.allExpenses.length) {
+    bundle._baseExpenses = bundle.allExpenses;
+  }
+
+  const liveMonth = /^\d{4}-\d{2}$/.test(String(live.month || '')) ? String(live.month) : String(live.today || '').slice(0, 7);
+  const liveToday = /^\d{4}-\d{2}-\d{2}$/.test(String(live.today || '')) ? String(live.today) : '';
+
+  if (!bundle.syncedAt || String(live.syncedAt) >= String(bundle.syncedAt)) {
+    bundle.syncedAt = live.syncedAt;
+    bundle.liveSynced = true;
+    bundle._workerApplied = true;
+  }
+
+  if ((bundle._txChunkLoaded || bundle._baseTransactions) && Array.isArray(live.transactions)) {
+    const baseTx = bundle._baseTransactions || [];
+    const keptTx = liveMonth
+      ? baseTx.filter((t) => String(t.tx_date || '').slice(0, 7) < liveMonth)
+      : baseTx;
+    bundle.portal_transactions = [...keptTx, ...live.transactions];
+  }
+
+  if ((bundle._txChunkLoaded || bundle._baseOnlinePayments) && Array.isArray(live.onlinePayments) && liveToday) {
+    const baseOnl = bundle._baseOnlinePayments || [];
+    const keptOnl = baseOnl.filter((o) => String(o.pay_date || '').slice(0, 10) < liveToday);
+    bundle.portal_online_payments = [...keptOnl, ...live.onlinePayments];
+  }
+
+  if ((bundle._expChunkLoaded || bundle._baseExpenses) && Array.isArray(live.expenses)) {
+    const baseExp = bundle._baseExpenses || [];
+    const keptExp = liveMonth
+      ? baseExp.filter((e) => String(e.expense_date || '').slice(0, 7) < liveMonth)
+      : baseExp;
+    bundle.allExpenses = [...keptExp, ...live.expenses];
+  }
+
+  if (Array.isArray(live.payments) && live.payments.length) {
+    const minLivePayDate = live.payments.reduce((min, p) => {
+      const d = String(p.payment_date || '').slice(0, 10);
+      return d && (!min || d < min) ? d : min;
+    }, '');
+    const basePay = bundle._basePayments || [];
+    if (minLivePayDate) {
+      const monthStart = liveMonth ? `${liveMonth}-01` : '';
+      if (!monthStart || minLivePayDate <= monthStart) {
+        bundle.allPayments = [
+          ...basePay.filter((p) => String(p.payment_date || '').slice(0, 10) < minLivePayDate),
+          ...live.payments,
+        ];
+      } else {
+        const payKey = (p) => `${p.branch_id || ''}|${String(p.payment_date || '').slice(0, 10)}|${String(p.account_no || '').trim().toUpperCase()}|${Math.round(Number(p.amount) || 0)}`;
+        const liveBoundaryKeys = new Set(
+          live.payments.filter((p) => String(p.payment_date || '').slice(0, 10) === minLivePayDate).map(payKey)
+        );
+        const keptPay = basePay.filter((p) => {
+          const d = String(p.payment_date || '').slice(0, 10);
+          return d < minLivePayDate || (d === minLivePayDate && !liveBoundaryKeys.has(payKey(p)));
+        });
+        bundle.allPayments = [...keptPay, ...live.payments];
+      }
+    }
+  }
+
+  if (Array.isArray(live.installments) && live.installments.length) {
+    const baseInst = bundle._baseInstallments || [];
+    const minLiveDate = live.installments.reduce((min, i) => {
+      const d = String(i.sale_date || '').slice(0, 10);
+      return d && (!min || d < min) ? d : min;
+    }, '');
+    const instKey = (i) => `${i.branch_id || ''}|${String(i.sale_date || '').slice(0, 10)}|${String(i.unit || '').trim().toUpperCase()}|${Math.round(Number(i.amount) || 0)}|${Math.round(Number(i.deposit) || 0)}`;
+    const baseCounts = new Map();
+    for (const bi of baseInst) {
+      const d = String(bi.sale_date || '').slice(0, 10);
+      if (!minLiveDate || d >= minLiveDate) {
+        const k = instKey(bi);
+        baseCounts.set(k, (baseCounts.get(k) || 0) + 1);
+      }
+    }
+    const extraInst = [];
+    for (const li of live.installments) {
+      const k = instKey(li);
+      const rem = baseCounts.get(k) || 0;
+      if (rem > 0) baseCounts.set(k, rem - 1);
+      else extraInst.push(li);
+    }
+    bundle.allInstallments = [...baseInst, ...extraInst];
+  }
+
+  return bundle;
+}
 
 async function fetchJsonWithCache(pathUrl, force = false) {
   const bucket = Math.floor(Date.now() / 60000);
@@ -256,12 +576,15 @@ async function getGhBundle(force = false) {
   if (!force && ghBundlePromise) return ghBundlePromise;
   const isStaffPortal = window.AB_PORTAL_MODE === 'staff' || (state.userRole && state.userRole !== 'ADMIN');
   const primaryUrl = isStaffPortal ? '../data/staff-bundle.json' : '../data/core-bundle.json';
-  ghBundlePromise = fetchJsonWithCache(primaryUrl, force)
-    .catch(() => fetchJsonWithCache('../data/admin-bundle.json', force))
-    .then((data) => {
+  ghBundlePromise = Promise.all([
+    fetchJsonWithCache(primaryUrl, force).catch(() => fetchJsonWithCache('../data/admin-bundle.json', force)),
+    fetchWorkerLiveCashflow(force).catch(() => null),
+  ])
+    .then(([data, workerLive]) => {
       ghBundleCache = data;
       ghBundleFetchedAt = Date.now();
       if (force) ghChunkCache.clear();
+      if (workerLive) applyWorkerLiveToBundle(ghBundleCache, workerLive);
       return ghBundleCache;
     })
     .finally(() => {
@@ -294,18 +617,42 @@ async function ensureGhChunk(bundle, kind) {
   } else if (kind === 'movements' && !(bundle.allMovements?.length)) {
     const d = await getGhChunk('movements-bundle').catch(() => null);
     if (d?.allMovements) bundle.allMovements = d.allMovements;
-  } else if (kind === 'transactions' && !(bundle.portal_transactions?.length)) {
-    const d = await getGhChunk('transactions-bundle').catch(() => null);
-    if (d?.portal_transactions) bundle.portal_transactions = d.portal_transactions;
-    if (d?.portal_online_payments) bundle.portal_online_payments = d.portal_online_payments;
-  } else if (kind === 'expenses' && !(bundle.allExpenses?.length)) {
-    const d = await getGhChunk('expenses-bundle').catch(() => null);
-    if (d?.allExpenses) bundle.allExpenses = d.allExpenses;
+  } else if (kind === 'transactions' && !bundle._txChunkLoaded) {
+    bundle._txChunkLoaded = true;
+    if (!(bundle.portal_transactions?.length)) {
+      const d = await getGhChunk('transactions-bundle').catch(() => null);
+      if (d?.portal_transactions) {
+        bundle._baseTransactions = d.portal_transactions;
+        bundle.portal_transactions = d.portal_transactions;
+      }
+      if (d?.portal_online_payments) {
+        bundle._baseOnlinePayments = d.portal_online_payments;
+        bundle.portal_online_payments = d.portal_online_payments;
+      }
+    } else {
+      bundle._baseTransactions = bundle.portal_transactions;
+      bundle._baseOnlinePayments = bundle.portal_online_payments || [];
+    }
+    if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
+  } else if (kind === 'expenses' && !bundle._expChunkLoaded) {
+    bundle._expChunkLoaded = true;
+    if (!(bundle.allExpenses?.length)) {
+      const d = await getGhChunk('expenses-bundle').catch(() => null);
+      if (d?.allExpenses) {
+        bundle._baseExpenses = d.allExpenses;
+        bundle.allExpenses = d.allExpenses;
+      }
+    } else {
+      bundle._baseExpenses = bundle.allExpenses;
+    }
+    if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
   } else if (kind === 'history-installments' && !bundle._historyInstLoaded) {
     bundle._historyInstLoaded = true;
     const d = await getGhChunk('history-installments').catch(() => null);
     if (d?.historyInstallments?.length) {
+      bundle._baseInstallments = [...(bundle._baseInstallments || bundle.allInstallments || []), ...d.historyInstallments];
       bundle.allInstallments = [...(bundle.allInstallments || []), ...d.historyInstallments];
+      if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
     }
   }
 }
@@ -508,11 +855,20 @@ async function staticGhApi(url, opts = {}) {
     return { byBranch, total, allTimeTotal, start: sDate, end: eDate };
   }
   if (pathname === '/api/sync/now') {
+    updateSyncPill({ ...(state.syncState || {}), isSyncing: true });
+    workerLiveFetchedAt = 0;
+    workerFollowupsFetchedAt = 0;
+    workerQuotasFetchedAt = 0;
+    state._quotasLoadedAt = 0;
     const b = await getGhBundle(true);
     state.salesFullCache = null;
     updateSyncPill({
-      running: false, paused: false, lastSyncAt: b?.syncedAt,
-      lastStatus: b?.liveSynced ? 'OK' : 'WARN', adapterMode: 'ABGADGETZ_LIVE (GITHUB)',
+      running: false,
+      paused: false,
+      isSyncing: false,
+      lastSyncAt: b?.syncedAt,
+      lastStatus: b?.liveSynced ? 'OK' : 'WARN',
+      adapterMode: b?._workerApplied ? 'ABGADGETZ_LIVE (CLOUDFLARE)' : 'ABGADGETZ_LIVE (GITHUB)',
     });
     await refreshActiveTab().catch(() => {});
     return { ok: true, state: state.syncState };
@@ -575,36 +931,33 @@ async function staticGhApi(url, opts = {}) {
     return { ok: true, syncedToGh: true };
   }
   if (pathname === '/api/followups' && method === 'GET') {
-    const bundle = await getGhBundle();
-    let liveGh = null;
-    try {
-      const r = await fetch(`../branch-followups.json?v=${Date.now()}`, { cache: 'no-store' });
-      if (r.ok) liveGh = await r.json();
-    } catch {}
-    const base = bundle.branchFollowups || { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {} };
-    const gh = liveGh || base;
+    const forceFollowups = u.searchParams.get('refresh') === '1';
+    const [bundle, liveGh, worker] = await Promise.all([
+      getGhBundle(),
+      fetch(`../branch-followups.json?v=${Date.now()}`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetchWorkerState('branch_followups', forceFollowups).catch(() => null),
+    ]);
+    const base = bundle.branchFollowups || { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {}, targetFulfilled: {}, auditFindings: [], callLogs: {} };
     const local = getLocalBranchFollowups();
-    return {
-      updatedAt: local.updatedAt || gh.updatedAt || base.updatedAt,
-      followups: { ...(base.followups || {}), ...(gh.followups || {}), ...(local.followups || {}) },
-      repoVerified: { ...(base.repoVerified || {}), ...(gh.repoVerified || {}), ...(local.repoVerified || {}) },
-      paymentAudits: { ...(base.paymentAudits || {}), ...(gh.paymentAudits || {}), ...(local.paymentAudits || {}) },
-      followupAudits: { ...(base.followupAudits || {}), ...(gh.followupAudits || {}), ...(local.followupAudits || {}) },
-      targetFulfilled: { ...(base.targetFulfilled || {}), ...(gh.targetFulfilled || {}), ...(local.targetFulfilled || {}) },
-      auditFindings: Array.isArray(local.auditFindings) && local.auditFindings.length ? local.auditFindings : (Array.isArray(gh.auditFindings) && gh.auditFindings.length ? gh.auditFindings : (Array.isArray(base.auditFindings) ? base.auditFindings : [])),
-      callLogs: { ...(base.callLogs || {}), ...(gh.callLogs || {}), ...(local.callLogs || {}) },
-    };
+    const hasPending = hasPendingOfflineSync('followups');
+    const merged = mergeFollowupsState(base, liveGh, worker, local, hasPending);
+    if (worker && !hasPending) saveLocalBranchFollowups(merged);
+    return merged;
   }
   if (pathname === '/api/followups/mark' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
+    const apply = (obj) => {
+      if (!obj.followups) obj.followups = {};
+      if (body.clear) delete obj.followups[acctKey];
+      else obj.followups[acctKey] = { date: body.date || todayStr, promiseDate: String(body.promiseDate || '').slice(0, 10), note: String(body.note || '').slice(0, 160), byRole: state.userRole || 'ADMIN', updatedAt: new Date().toISOString() };
+    };
     const cur = getLocalBranchFollowups();
-    if (body.clear) delete cur.followups[acctKey];
-    else cur.followups[acctKey] = { date: body.date || todayStr, promiseDate: String(body.promiseDate || '').slice(0, 10), note: String(body.note || '').slice(0, 160), byRole: state.userRole || 'ADMIN', updatedAt: new Date().toISOString() };
+    apply(cur);
+    cur.updatedAt = new Date().toISOString();
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/audits/call-log' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
@@ -642,43 +995,77 @@ async function staticGhApi(url, opts = {}) {
         count: callCount + smsCount,
       };
     }
+    cur.updatedAt = new Date().toISOString();
     saveLocalBranchFollowups(cur);
+    try {
+      const workerRes = await fetchWorkerJson('/api/audits/call-log', {
+        method: 'POST',
+        keepalive: true,
+        body: JSON.stringify({ ...body, today: todayStr, byRole: state.userRole || 'ADMIN' }),
+      }, 6000);
+      if (workerRes?.ok && workerRes.callLogs) {
+        const synced = {
+          updatedAt: workerRes.updatedAt || new Date().toISOString(),
+          followups: workerRes.followups || cur.followups || {},
+          repoVerified: workerRes.repoVerified || cur.repoVerified || {},
+          paymentAudits: workerRes.paymentAudits || cur.paymentAudits || {},
+          followupAudits: workerRes.followupAudits || cur.followupAudits || {},
+          targetFulfilled: workerRes.targetFulfilled || cur.targetFulfilled || {},
+          auditFindings: Array.isArray(workerRes.auditFindings) ? workerRes.auditFindings : (cur.auditFindings || []),
+          callLogs: workerRes.callLogs,
+        };
+        workerFollowupsCache = synced;
+        workerFollowupsFetchedAt = Date.now();
+        saveLocalBranchFollowups(synced);
+        clearOfflineSyncPending('followups');
+        const token = localStorage.getItem('bs_gh_pub_token');
+        if (token) pushBranchFollowupsToGh(synced, token).catch(() => {});
+        return { ok: true, ...synced };
+      }
+    } catch {
+      markOfflineSyncPending('followups');
+    }
     const token = localStorage.getItem('bs_gh_pub_token');
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
     return { ok: true, ...cur };
   }
   if (pathname === '/api/audits/findings' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
     const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
+    const newId = `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+    const apply = (obj) => {
+      if (!Array.isArray(obj.auditFindings)) obj.auditFindings = [];
+      if (action === 'add') {
+        const f = {
+          id: newId,
+          date: String(body.date || todayStr).slice(0, 10),
+          branchId: String(body.branchId || 'br-molave'),
+          severity: String(body.severity || 'Observation').slice(0, 40),
+          category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
+          summary: String(body.summary || '').trim().slice(0, 200),
+          actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
+          status: 'OPEN',
+          byRole: state.userRole || 'AUDITOR',
+          createdAt: nowIso,
+        };
+        if (!f.summary) throw new Error('Finding summary is required');
+        obj.auditFindings.unshift(f);
+      } else {
+        const idx = obj.auditFindings.findIndex((x) => x.id === String(body.id || ''));
+        if (idx >= 0) {
+          if (action === 'delete') obj.auditFindings.splice(idx, 1);
+          else if (action === 'resolve') { obj.auditFindings[idx].status = 'RESOLVED'; obj.auditFindings[idx].resolvedAt = nowIso; obj.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
+          else if (action === 'reopen') obj.auditFindings[idx].status = 'OPEN';
+        }
       }
-    }
+    };
+    const cur = getLocalBranchFollowups();
+    apply(cur);
+    cur.updatedAt = nowIso;
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/audits/call-log' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
@@ -724,14 +1111,18 @@ async function staticGhApi(url, opts = {}) {
   if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
+    const nowIso = new Date().toISOString();
+    const apply = (obj) => {
+      if (!obj.targetFulfilled) obj.targetFulfilled = {};
+      if (body.clear || body.fulfilled === false) delete obj.targetFulfilled[acctKey];
+      else obj.targetFulfilled[acctKey] = { fulfilled: true, at: nowIso, byRole: state.userRole || 'ADMIN' };
+    };
     const cur = getLocalBranchFollowups();
-    if (!cur.targetFulfilled) cur.targetFulfilled = {};
-    if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
-    else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    apply(cur);
+    cur.updatedAt = nowIso;
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/audits/call-log' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
@@ -851,13 +1242,18 @@ async function staticGhApi(url, opts = {}) {
   if (pathname === '/api/quotas/repo-verify' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const repoKey = String(body.repoKey || body.key || '').trim();
+    const nowIso = new Date().toISOString();
+    const apply = (obj) => {
+      if (!obj.repoVerified) obj.repoVerified = {};
+      if (body.verified === false) delete obj.repoVerified[repoKey];
+      else obj.repoVerified[repoKey] = { verified: true, verifiedAt: nowIso, byRole: state.userRole || 'ADMIN' };
+    };
     const cur = getLocalBranchFollowups();
-    if (body.verified === false) delete cur.repoVerified[repoKey];
-    else cur.repoVerified[repoKey] = { verified: true, verifiedAt: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    apply(cur);
+    cur.updatedAt = nowIso;
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/audits/call-log' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
@@ -977,14 +1373,18 @@ async function staticGhApi(url, opts = {}) {
   if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
+    const nowIso = new Date().toISOString();
+    const apply = (obj) => {
+      if (!obj.targetFulfilled) obj.targetFulfilled = {};
+      if (body.clear || body.fulfilled === false) delete obj.targetFulfilled[acctKey];
+      else obj.targetFulfilled[acctKey] = { fulfilled: true, at: nowIso, byRole: state.userRole || 'ADMIN' };
+    };
     const cur = getLocalBranchFollowups();
-    if (!cur.targetFulfilled) cur.targetFulfilled = {};
-    if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
-    else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    apply(cur);
+    cur.updatedAt = nowIso;
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/audits/call-log' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
@@ -1104,13 +1504,18 @@ async function staticGhApi(url, opts = {}) {
   if (pathname === '/api/audits/payment' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const payKey = String(body.payKey || body.key || '').trim();
+    const nowIso = new Date().toISOString();
+    const apply = (obj) => {
+      if (!obj.paymentAudits) obj.paymentAudits = {};
+      if (body.clear || body.verified === false) delete obj.paymentAudits[payKey];
+      else obj.paymentAudits[payKey] = { verified: true, verifiedAt: nowIso, byRole: state.userRole || 'ADMIN' };
+    };
     const cur = getLocalBranchFollowups();
-    if (body.clear || body.verified === false) delete cur.paymentAudits[payKey];
-    else cur.paymentAudits[payKey] = { verified: true, verifiedAt: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    apply(cur);
+    cur.updatedAt = nowIso;
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/audits/call-log' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
@@ -1230,14 +1635,18 @@ async function staticGhApi(url, opts = {}) {
   if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
+    const nowIso = new Date().toISOString();
+    const apply = (obj) => {
+      if (!obj.targetFulfilled) obj.targetFulfilled = {};
+      if (body.clear || body.fulfilled === false) delete obj.targetFulfilled[acctKey];
+      else obj.targetFulfilled[acctKey] = { fulfilled: true, at: nowIso, byRole: state.userRole || 'ADMIN' };
+    };
     const cur = getLocalBranchFollowups();
-    if (!cur.targetFulfilled) cur.targetFulfilled = {};
-    if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
-    else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    apply(cur);
+    cur.updatedAt = nowIso;
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/audits/call-log' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
@@ -1357,14 +1766,18 @@ async function staticGhApi(url, opts = {}) {
   if (pathname === '/api/audits/followup' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
+    const nowIso = new Date().toISOString();
+    const apply = (obj) => {
+      if (!obj.followupAudits) obj.followupAudits = {};
+      if (body.clear || body.verified === false) delete obj.followupAudits[acctKey];
+      else obj.followupAudits[acctKey] = { verified: true, verifiedAt: nowIso, byRole: state.userRole || 'ADMIN' };
+    };
     const cur = getLocalBranchFollowups();
-    if (!cur.followupAudits) cur.followupAudits = {};
-    if (body.clear || body.verified === false) delete cur.followupAudits[acctKey];
-    else cur.followupAudits[acctKey] = { verified: true, verifiedAt: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    apply(cur);
+    cur.updatedAt = nowIso;
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/audits/call-log' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
@@ -1484,14 +1897,18 @@ async function staticGhApi(url, opts = {}) {
   if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
+    const nowIso = new Date().toISOString();
+    const apply = (obj) => {
+      if (!obj.targetFulfilled) obj.targetFulfilled = {};
+      if (body.clear || body.fulfilled === false) delete obj.targetFulfilled[acctKey];
+      else obj.targetFulfilled[acctKey] = { fulfilled: true, at: nowIso, byRole: state.userRole || 'ADMIN' };
+    };
     const cur = getLocalBranchFollowups();
-    if (!cur.targetFulfilled) cur.targetFulfilled = {};
-    if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
-    else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    apply(cur);
+    cur.updatedAt = nowIso;
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/audits/call-log' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
@@ -1611,56 +2028,70 @@ async function staticGhApi(url, opts = {}) {
   if (pathname === '/api/quotas' && method === 'PUT') {
     const body = JSON.parse(opts.body || '{}');
     const month = String(body.month || '').slice(0, 7);
-    if (typeof body.visibleToStaff === 'boolean' && /^\d{4}-\d{2}$/.test(month)) {
-      const cur = getLocalBranchQuotas();
-      if (!cur.visibleMonths) cur.visibleMonths = {};
-      cur.visibleMonths[month] = body.visibleToStaff;
-      cur.updatedAt = new Date().toISOString();
-      saveLocalBranchQuotas(cur);
-      const token = localStorage.getItem('bs_gh_pub_token');
-      if (token) {
-        await pushBranchQuotasToGh(cur, token);
-        return { ok: true, quotas: cur, syncedToGh: true };
+    const nowIso = new Date().toISOString();
+    const applyQuota = (target) => {
+      if (!target.months || typeof target.months !== 'object') target.months = {};
+      if (!target.visibleMonths || typeof target.visibleMonths !== 'object') target.visibleMonths = {};
+      if (typeof body.visibleToStaff === 'boolean' && /^\d{4}-\d{2}$/.test(month)) {
+        target.visibleMonths[month] = body.visibleToStaff;
+      } else {
+        const branchId = String(body.branchId || '');
+        if (!target.months[month]) target.months[month] = {};
+        target.months[month][branchId] = {
+          minRelease: Number(body.minRelease) || 0,
+          maxRelease: Number(body.maxRelease) || 0,
+          ciCount: Math.max(1, parseInt(body.ciCount, 10) || 1),
+          bomBal4to6: Number(body.bomBal4to6) || 0,
+          bomBal7to12: Number(body.bomBal7to12) || 0,
+          bomQuota: Number(body.bomQuota) || 0,
+          lockedAt: body.lockedAt || nowIso,
+          note: String(body.note || '').slice(0, 200),
+        };
       }
-      return { ok: true, quotas: cur, syncedToGh: false };
-    }
-    const branchId = String(body.branchId || '');
-    const cur = getLocalBranchQuotas();
-    if (!cur.months[month]) cur.months[month] = {};
-    cur.months[month][branchId] = {
-      minRelease: Number(body.minRelease) || 0,
-      maxRelease: Number(body.maxRelease) || 0,
-      ciCount: Math.max(1, parseInt(body.ciCount, 10) || 1),
-      bomBal4to6: Number(body.bomBal4to6) || 0,
-      bomBal7to12: Number(body.bomBal7to12) || 0,
-      bomQuota: Number(body.bomQuota) || 0,
-      lockedAt: body.lockedAt || new Date().toISOString(),
-      note: String(body.note || '').slice(0, 200),
+      target.updatedAt = nowIso;
     };
-    cur.updatedAt = new Date().toISOString();
+    const cur = getLocalBranchQuotas();
+    applyQuota(cur);
     saveLocalBranchQuotas(cur);
+    let finalCur = cur;
+    let syncedToWorker = false;
+    try {
+      const remoteRaw = await fetchWorkerState('branch_quotas', true).catch(() => null);
+      const next = (remoteRaw && typeof remoteRaw === 'object')
+        ? { updatedAt: nowIso, months: { ...(remoteRaw.months || {}) }, visibleMonths: { ...(remoteRaw.visibleMonths || {}) } }
+        : cur;
+      if (next !== cur) applyQuota(next);
+      await putWorkerState('branch_quotas', next);
+      saveLocalBranchQuotas(next);
+      clearOfflineSyncPending('quotas');
+      finalCur = next;
+      syncedToWorker = true;
+    } catch {
+      markOfflineSyncPending('quotas');
+    }
     const token = localStorage.getItem('bs_gh_pub_token');
     if (token) {
-      await pushBranchQuotasToGh(cur, token);
-      return { ok: true, quotas: cur, syncedToGh: true };
+      pushBranchQuotasToGh(finalCur, token).catch(() => {});
     }
-    return { ok: true, quotas: cur, syncedToGh: false };
+    return { ok: true, quotas: finalCur, syncedToGh: syncedToWorker || Boolean(token) };
   }
   if (method !== 'GET') {
     throw new Error('Make edits in your Local Admin Portal (http://localhost:3456), then click ☁️ Update Online Website.');
   }
 
-  const bundle = await getGhBundle();
+  const refreshWorker = u.searchParams.get('refresh') === '1';
+  const bundle = await getGhBundle(refreshWorker);
   if (pathname === '/api/quotas') {
     const base = bundle.branchQuotas || { updatedAt: null, months: {} };
+    const workerQ = await fetchWorkerState('branch_quotas', refreshWorker).catch(() => null);
     const local = getLocalBranchQuotas();
-    const mergedMonths = { ...(base.months || {}) };
-    for (const [mo, brMap] of Object.entries(local.months || {})) {
-      mergedMonths[mo] = { ...(mergedMonths[mo] || {}), ...brMap };
-    }
-    const mergedVisible = { ...(base.visibleMonths || {}), ...(local.visibleMonths || {}) };
+    const hasPending = hasPendingOfflineSync('quotas');
+    const mergedMonths = mergeQuotaMonths(base.months, workerQ?.months, local.months, workerQ?.updatedAt, hasPending);
+    const mergedVisible = workerQ && !hasPending && (!local.updatedAt || String(workerQ.updatedAt || '') >= String(local.updatedAt || ''))
+      ? { ...(base.visibleMonths || {}), ...(local.visibleMonths || {}), ...(workerQ.visibleMonths || {}) }
+      : { ...(base.visibleMonths || {}), ...(workerQ?.visibleMonths || {}), ...(local.visibleMonths || {}) };
     return {
-      quotas: { updatedAt: local.updatedAt || base.updatedAt, months: mergedMonths, visibleMonths: mergedVisible },
+      quotas: { updatedAt: (hasPending ? local.updatedAt : '') || workerQ?.updatedAt || local.updatedAt || base.updatedAt, months: mergedMonths, visibleMonths: mergedVisible },
       webSummaries: bundle.branchWebSummaries || {},
       installments: bundle.allInstallments || [],
       payments: bundle.allPayments || [],
@@ -1679,7 +2110,7 @@ async function staticGhApi(url, opts = {}) {
         paused: false,
         lastSyncAt: bundle.syncedAt,
         lastStatus: bundle.liveSynced ? 'OK' : 'WARN',
-        adapterMode: 'ABGADGETZ_LIVE (GITHUB)',
+        adapterMode: bundle._workerApplied ? 'ABGADGETZ_LIVE (CLOUDFLARE)' : 'ABGADGETZ_LIVE (GITHUB)',
       },
       logs: [
         {
@@ -9891,20 +10322,60 @@ function clearOfflineSyncPending(kind) {
 async function flushOfflineSyncQueue() {
   if (!IS_STATIC_GH || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
   const token = localStorage.getItem('bs_gh_pub_token');
-  if (!token) return;
   let pending = {};
   try { pending = JSON.parse(localStorage.getItem('ab_pending_sync_v1') || '{}'); } catch {}
   if (pending.followups) {
     try {
-      await pushBranchFollowupsToGh(getLocalBranchFollowups(), token);
+      const localF = getLocalBranchFollowups();
+      const mergedF = await syncFollowupMutationWithWorker((remote) => {
+        remote.followups = mergeTimestampedMap(remote.followups, localF.followups);
+        remote.repoVerified = mergeTimestampedMap(remote.repoVerified, localF.repoVerified);
+        remote.paymentAudits = mergeTimestampedMap(remote.paymentAudits, localF.paymentAudits);
+        remote.followupAudits = mergeTimestampedMap(remote.followupAudits, localF.followupAudits);
+        remote.targetFulfilled = mergeTimestampedMap(remote.targetFulfilled, localF.targetFulfilled);
+        remote.callLogs = mergeTimestampedMap(remote.callLogs, localF.callLogs);
+        if (Array.isArray(localF.auditFindings)) {
+          const seen = new Map((remote.auditFindings || []).map((x) => [x.id, x]));
+          for (const item of localF.auditFindings) {
+            if (item?.id && (!seen.has(item.id) || entryTsMs(item) >= entryTsMs(seen.get(item.id)))) seen.set(item.id, item);
+          }
+          remote.auditFindings = Array.from(seen.values());
+        }
+      }, localF);
       clearOfflineSyncPending('followups');
-    } catch {}
+      if (token) pushBranchFollowupsToGh(mergedF, token).catch(() => {});
+    } catch {
+      if (token) {
+        try {
+          await pushBranchFollowupsToGh(getLocalBranchFollowups(), token);
+          clearOfflineSyncPending('followups');
+        } catch {}
+      }
+    }
   }
   if (pending.quotas) {
     try {
-      await pushBranchQuotasToGh(getLocalBranchQuotas(), token);
+      const localQ = getLocalBranchQuotas();
+      const remoteRaw = await fetchWorkerState('branch_quotas', true).catch(() => null);
+      const nextQ = remoteRaw && typeof remoteRaw === 'object'
+        ? {
+            updatedAt: new Date().toISOString(),
+            months: mergeQuotaMonths(remoteRaw.months, localQ.months),
+            visibleMonths: { ...(remoteRaw.visibleMonths || {}), ...(localQ.visibleMonths || {}) },
+          }
+        : localQ;
+      await putWorkerState('branch_quotas', nextQ);
+      saveLocalBranchQuotas(nextQ);
       clearOfflineSyncPending('quotas');
-    } catch {}
+      if (token) pushBranchQuotasToGh(nextQ, token).catch(() => {});
+    } catch {
+      if (token) {
+        try {
+          await pushBranchQuotasToGh(getLocalBranchQuotas(), token);
+          clearOfflineSyncPending('quotas');
+        } catch {}
+      }
+    }
   }
 }
 
@@ -17781,32 +18252,55 @@ let eventSource = null;
 // SSE live updates (only refresh active tab when actual changes occur)
 function connectEvents() {
   if (IS_STATIC_GH) {
-    const pullLatestStatic = async (force = false) => {
+    const pullLatestStatic = async (forceBundle = false) => {
       try {
         const prevTs = ghBundleCache?.syncedAt || '';
-        const b = await getGhBundle(force);
+        const shouldReloadBundle = forceBundle || !ghBundleCache || (Date.now() - ghBundleFetchedAt > 300000);
+        let b;
+        if (shouldReloadBundle) {
+          b = await getGhBundle(forceBundle);
+        } else {
+          b = ghBundleCache;
+          const live = await fetchWorkerLiveCashflow(false).catch(() => null);
+          if (live) applyWorkerLiveToBundle(b, live);
+        }
         updateSyncPill({
-          running: false, paused: false, lastSyncAt: b.syncedAt,
-          lastStatus: b.liveSynced ? 'OK' : 'WARN', adapterMode: 'ABGADGETZ_LIVE (GITHUB)',
+          running: false,
+          paused: false,
+          lastSyncAt: b?.syncedAt,
+          lastStatus: b?.liveSynced ? 'OK' : 'WARN',
+          adapterMode: b?._workerApplied ? 'ABGADGETZ_LIVE (CLOUDFLARE)' : 'ABGADGETZ_LIVE (GITHUB)',
         });
-        if (b?.syncedAt && prevTs && b.syncedAt !== prevTs) {
+        let followupsChanged = false;
+        if (['quotas', 'receivables'].includes(state.activeTab)) {
+          const prevF = workerFollowupsCache?.updatedAt || state.followupsData?.updatedAt || '';
+          const freshF = await fetchWorkerState('branch_followups', true).catch(() => null);
+          if (freshF?.updatedAt && freshF.updatedAt !== prevF) {
+            state._quotasLoadedAt = 0;
+            followupsChanged = true;
+          }
+        }
+        if ((b?.syncedAt && prevTs && b.syncedAt !== prevTs) || followupsChanged) {
           state.salesFullCache = null;
+          state._quotasLoadedAt = 0;
           await refreshActiveTab();
         }
       } catch {}
     };
-    pullLatestStatic(true);
+    pullLatestStatic(false);
+    flushOfflineSyncQueue().catch(() => {});
     if (!state.ghVisListener) {
       state.ghVisListener = true;
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && Date.now() - ghBundleFetchedAt > 60000) {
-          pullLatestStatic(true);
+        if (!document.hidden && Date.now() - workerLiveFetchedAt > 45000) {
+          pullLatestStatic(false);
+          flushOfflineSyncQueue().catch(() => {});
         }
       });
     }
     if (!state.ghPollTimer) {
       state.ghPollTimer = setInterval(() => {
-        if (!document.hidden) pullLatestStatic(true);
+        if (!document.hidden) pullLatestStatic(false);
       }, 60000);
     }
     return;
