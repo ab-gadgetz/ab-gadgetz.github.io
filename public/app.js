@@ -10842,7 +10842,7 @@ function renderAdminCallSummary(ym) {
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
         <div>
           <strong style="color:var(--gold-bright);font-size:12.5px;">📞 CI Calls &amp; Texts Summary — Target/Actual &amp; Aged Accounts (Admin Only)</strong>
-          <div class="small muted">Tracks CI 📞 calls and 💬 texts logged in the portal (auto-syncs live from <code>branch-followups.json</code>).</div>
+          <div class="small muted">Tracks CI 📞 calls and 💬 texts logged in the portal (syncs live via Cloudflare D1 &amp; <code>branch-followups.json</code>).</div>
         </div>
         <select id="adminCallPeriodSelect" style="width:auto;padding:4px 8px;font-size:11.5px;">
           <option value="TODAY" ${periodMode === 'TODAY' ? 'selected' : ''}>Today (${todayStr})</option>
@@ -10903,7 +10903,7 @@ function renderQuotas() {
   const visWrap = document.getElementById('quotaMonthVisibleWrap');
   const visChk = document.getElementById('quotaMonthVisibleChk');
   let ym = mEl?.value || todayStr.slice(0, 7);
-  renderAdminCallSummary(ym);
+  if (activeQuotaSubTab === 'calls') renderAdminCallSummary(ym);
   if (IS_STATIC_GH && isAdmin && !state._histInstLoaded) {
     const cutoffYm = new Date(Date.now() - 400 * 86400000).toISOString().slice(0, 7);
     if (ym < cutoffYm) {
@@ -11639,6 +11639,7 @@ function renderQuotas() {
   }
   updateQuotaSummaryBadge();
   if (activeQuotaSubTab === 'summary') renderQuotaCiSummary();
+  if (activeQuotaSubTab === 'calls') renderAdminCallSummary(ym);
   if (activeQuotaSubTab === 'audit') renderQuotaAuditCommand();
 }
 
@@ -11651,37 +11652,60 @@ let ciSummarySearch = '';
 function updateQuotaSummaryBadge() {
   const badge = document.getElementById('quotaSummaryBadge');
   const auditBadge = document.getElementById('quotaAuditBadge');
+  const notifyDot = document.getElementById('quotaToolsNotifyDot');
+  const role = state.userRole || 'ADMIN';
+  const isAuditCapable = role === 'ADMIN' || role === 'AUDITOR';
+  const openF = (state.followupsData?.auditFindings || []).filter((f) => f.status !== 'RESOLVED').length;
   if (auditBadge) {
-    const openF = (state.followupsData?.auditFindings || []).filter((f) => f.status !== 'RESOLVED').length;
     auditBadge.textContent = String(openF);
     auditBadge.classList.toggle('hidden', openF === 0);
   }
-  if (!badge || !state.quotasData) return;
-  const fuLog = getFollowUpLog();
-  const auditMap = state.followupsData?.followupAudits || {};
-  const isStaffBranch = !['ADMIN', 'AUDITOR'].includes(state.userRole || 'ADMIN') && state.userBranchId;
   let pending = 0;
-  for (const pd of state.quotasData.pastDues || []) {
-    if (Number(pd.balance) <= 0) continue;
-    if (isStaffBranch && pd.branch_id !== state.userBranchId) continue;
-    const ak = `${pd.branch_id}::${pd.account_no || pd.customer_name}`;
-    if (getFollowUpEntry(fuLog, ak) && !auditMap[ak]?.verified) pending++;
+  if (state.quotasData) {
+    const fuLog = getFollowUpLog();
+    const auditMap = state.followupsData?.followupAudits || {};
+    const isStaffBranch = !isAuditCapable && state.userBranchId;
+    for (const pd of state.quotasData.pastDues || []) {
+      if (Number(pd.balance) <= 0) continue;
+      if (isStaffBranch && pd.branch_id !== state.userBranchId) continue;
+      const ak = `${pd.branch_id}::${pd.account_no || pd.customer_name}`;
+      if (getFollowUpEntry(fuLog, ak) && !auditMap[ak]?.verified) pending++;
+    }
+    if (badge) {
+      badge.textContent = String(pending);
+      badge.classList.toggle('hidden', pending === 0);
+    }
   }
-  badge.textContent = String(pending);
-  badge.classList.toggle('hidden', pending === 0);
+  if (notifyDot) {
+    notifyDot.classList.toggle('hidden', !(isAuditCapable && (openF > 0 || pending > 0)));
+  }
 }
 
 function setQuotaSubTab(sub) {
-  activeQuotaSubTab = sub === 'summary' ? 'summary' : sub === 'audit' ? 'audit' : 'quotas';
-  document.querySelectorAll('.q-subtab-btn').forEach((btn) => {
+  const role = state.userRole || 'ADMIN';
+  const isAdmin = role === 'ADMIN';
+  const isAuditCapable = isAdmin || role === 'AUDITOR';
+  activeQuotaSubTab = sub === 'summary'
+    ? 'summary'
+    : (sub === 'calls' && isAdmin)
+      ? 'calls'
+      : (sub === 'audit' && isAuditCapable)
+        ? 'audit'
+        : 'quotas';
+  document.querySelectorAll('.quota-tool-btn').forEach((btn) => {
     const on = btn.dataset.qsub === activeQuotaSubTab;
     btn.classList.toggle('active', on);
-    btn.classList.toggle('secondary', !on);
+    btn.setAttribute('aria-expanded', String(on));
   });
   document.getElementById('quotaSubViewQuotas')?.classList.toggle('hidden', activeQuotaSubTab !== 'quotas');
   document.getElementById('quotaSubViewSummary')?.classList.toggle('hidden', activeQuotaSubTab !== 'summary');
+  document.getElementById('quotaSubViewCalls')?.classList.toggle('hidden', activeQuotaSubTab !== 'calls');
   document.getElementById('quotaSubViewAudit')?.classList.toggle('hidden', activeQuotaSubTab !== 'audit');
   if (activeQuotaSubTab === 'summary') renderQuotaCiSummary();
+  if (activeQuotaSubTab === 'calls') {
+    const ym = document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+    renderAdminCallSummary(ym);
+  }
   if (activeQuotaSubTab === 'audit') renderQuotaAuditCommand();
 }
 
@@ -12046,9 +12070,33 @@ function exportAuditReportPdf(ym, scorecards, findings) {
   doc.save(`AB-Gadgetz-Audit-Risk-Report-${ym}.pdf`);
 }
 
-document.getElementById('quotaSubTabs')?.addEventListener('click', (e) => {
-  const btn = e.target.closest('.q-subtab-btn');
-  if (btn?.dataset.qsub) setQuotaSubTab(btn.dataset.qsub);
+const quotaToolsMenuBtn = document.getElementById('quotaToolsMenuBtn');
+const quotaToolsMenu = document.getElementById('quotaToolsMenu');
+function setQuotaToolsMenuOpen(open) {
+  if (!quotaToolsMenu || !quotaToolsMenuBtn) return;
+  if (open) {
+    const rect = quotaToolsMenuBtn.getBoundingClientRect();
+    const alignRight = rect.left > window.innerWidth / 2;
+    quotaToolsMenu.style.left = alignRight ? 'auto' : '0';
+    quotaToolsMenu.style.right = alignRight ? '0' : 'auto';
+  }
+  quotaToolsMenu.classList.toggle('hidden', !open);
+  quotaToolsMenuBtn.setAttribute('aria-expanded', String(open));
+}
+quotaToolsMenuBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setQuotaToolsMenuOpen(quotaToolsMenu?.classList.contains('hidden'));
+});
+document.addEventListener('click', (e) => {
+  if (quotaToolsMenu && !quotaToolsMenu.classList.contains('hidden') && !quotaToolsMenu.contains(e.target) && !quotaToolsMenuBtn?.contains(e.target)) {
+    setQuotaToolsMenuOpen(false);
+  }
+});
+document.querySelectorAll('.quota-tool-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (btn.dataset.qsub) setQuotaSubTab(btn.dataset.qsub);
+    setQuotaToolsMenuOpen(false);
+  });
 });
 
 function renderQuotaCiSummary() {
@@ -18261,6 +18309,10 @@ function applyRolePermissions() {
   });
   document.getElementById('toggleSyncBtn')?.classList.toggle('hidden', !isAdmin);
   document.getElementById('quotaAuditSubTabBtn')?.classList.toggle('hidden', !(isAdmin || role === 'AUDITOR'));
+  document.getElementById('quotaCallsToolBtn')?.classList.toggle('hidden', !isAdmin);
+  if (!isAdmin && activeQuotaSubTab === 'calls') {
+    setQuotaSubTab('quotas');
+  }
   if (role === 'AUDITOR' && !state._auditorSubInit) {
     state._auditorSubInit = true;
     setQuotaSubTab('audit');

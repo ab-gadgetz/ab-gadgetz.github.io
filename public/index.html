@@ -125,7 +125,7 @@
               </div>
             </div>
           </div>
-          <div id="quotaHeaderActions" class="cf-top-actions hidden">
+          <div id="quotaHeaderActions" class="cf-top-actions hidden" style="flex-wrap:wrap;">
             <button type="button" id="quotaPrevMonthBtn" class="secondary" style="padding:4px 7px;font-size:12px;min-height:0;" title="Previous Month">‹</button>
             <input type="month" id="quotaMonthInput" aria-label="Target Month" style="width:auto;padding:4px 6px;font-size:11.5px;min-height:0;" />
             <button type="button" id="quotaNextMonthBtn" class="secondary" style="padding:4px 7px;font-size:12px;min-height:0;" title="Next Month">›</button>
@@ -137,6 +137,25 @@
             <button type="button" id="quotaInfoToggleBtn" class="secondary cf-apply-icon-btn" title="Show/Hide Quota Formula" aria-label="Show/Hide Quota Formula" aria-expanded="false">ℹ️</button>
             <button type="button" id="quotaTopCopyBtn" class="secondary cf-apply-icon-btn" title="Copy Target Summary" aria-label="Copy Target Summary">📋</button>
             <button type="button" id="quotaTopPreviewBtn" class="secondary cf-apply-icon-btn" title="Open Clean Preview" aria-label="Open Clean Preview">📸</button>
+            <div id="quotaToolsWrap" style="position:relative;display:inline-block;margin-bottom:0;">
+              <button type="button" id="quotaToolsMenuBtn" class="grid-menu-btn inv-tools-icon-btn" style="position:relative;" aria-expanded="false" aria-controls="quotaToolsMenu" title="Target &amp; Quota Tools" aria-label="Target &amp; Quota Tools">
+                <svg width="16" height="16" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
+                  <rect x="1" y="2" width="4" height="4" rx="1"/>
+                  <rect x="7" y="2" width="4" height="4" rx="1"/>
+                  <rect x="13" y="2" width="4" height="4" rx="1"/>
+                  <rect x="1" y="9" width="4" height="4" rx="1"/>
+                  <rect x="7" y="9" width="4" height="4" rx="1"/>
+                  <rect x="13" y="9" width="4" height="4" rx="1"/>
+                </svg>
+                <span id="quotaToolsNotifyDot" class="hidden" style="position:absolute;top:-3px;right:-3px;width:8px;height:8px;border-radius:999px;background:#ef4444;border:1.5px solid #15191f;"></span>
+              </button>
+              <div class="inventory-tool-tabs hidden" id="quotaToolsMenu" style="right:0;left:auto;">
+                <button type="button" class="quota-tool-btn active" data-qsub="quotas" aria-expanded="true">📊 TARGETS &amp; QUOTAS</button>
+                <button type="button" class="quota-tool-btn" data-qsub="summary" aria-expanded="false">📋 CI FOLLOW-UP SUMMARY <span id="quotaSummaryBadge" class="hidden" style="margin-left:4px;padding:1px 6px;border-radius:999px;background:rgba(41,38,29,0.22);color:#29261d;font-size:10.5px;font-weight:800;">0</span></button>
+                <button type="button" class="quota-tool-btn admin-only-el" data-qsub="calls" id="quotaCallsToolBtn" aria-expanded="false">📞 CI CALLS &amp; TEXTS</button>
+                <button type="button" class="quota-tool-btn hidden" data-qsub="audit" id="quotaAuditSubTabBtn" aria-expanded="false">🛡️ AUDIT &amp; RISK COMMAND <span id="quotaAuditBadge" class="hidden" style="margin-left:4px;padding:1px 6px;border-radius:999px;background:rgba(153,27,27,0.22);color:#7f1d1d;font-size:10.5px;font-weight:800;">0</span></button>
+              </div>
+            </div>
           </div>
           <div class="nav-type-checks inv-type-icons hidden" id="productTypeFilter">
             <label class="stock-view-option inv-type-icon selected" title="Cellphones" aria-label="Cellphones">
@@ -1329,12 +1348,6 @@
           </div>
         </div>
 
-        <div id="quotaSubTabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;border-bottom:1px solid var(--border-soft);padding-bottom:8px;">
-          <button type="button" class="q-subtab-btn active" data-qsub="quotas" style="padding:6px 12px;font-size:12px;min-height:0;">📊 Targets &amp; Quotas</button>
-          <button type="button" class="secondary q-subtab-btn" data-qsub="summary" style="padding:6px 12px;font-size:12px;min-height:0;">📋 CI Follow-Up Summary <span id="quotaSummaryBadge" class="hidden" style="margin-left:4px;padding:1px 6px;border-radius:999px;background:rgba(214,190,122,0.2);color:#dfd09b;font-size:10.5px;font-weight:700;">0</span></button>
-          <button type="button" class="secondary q-subtab-btn hidden" data-qsub="audit" id="quotaAuditSubTabBtn" style="padding:6px 12px;font-size:12px;min-height:0;">🛡️ Audit &amp; Risk Command <span id="quotaAuditBadge" class="hidden" style="margin-left:4px;padding:1px 6px;border-radius:999px;background:rgba(226,154,154,0.22);color:#e29a9a;font-size:10.5px;font-weight:700;">0</span></button>
-        </div>
-
         <div id="quotaSubViewQuotas">
           <div id="quotaSummaryWrap" class="hidden" style="margin-bottom:10px;">
             <button type="button" id="quotaSummaryToggleBtn" class="secondary" style="width:100%;display:flex;justify-content:space-between;align-items:center;padding:7px 11px;font-size:12px;text-align:left;">
@@ -1343,10 +1356,12 @@
             </button>
             <div id="quotaKpiGrid" style="display:none;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px;margin-top:8px;"></div>
           </div>
-          <div id="adminCallSummaryPanel" class="hidden" style="margin-bottom:12px;"></div>
           <div id="quotaBranchCards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;"></div>
         </div>
         <div id="quotaSubViewSummary" class="hidden"></div>
+        <div id="quotaSubViewCalls" class="hidden">
+          <div id="adminCallSummaryPanel" style="margin-bottom:12px;"></div>
+        </div>
         <div id="quotaSubViewAudit" class="hidden"></div>
       </div>
     </section>
