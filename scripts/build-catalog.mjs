@@ -1562,6 +1562,8 @@ async function main() {
   };
   const coreBundle = {
     ...adminBundle,
+    inventory: { branches: adminBundle.inventory?.branches || [], items: [], summary: adminBundle.inventory?.summary || {} },
+    catalogRules: [],
     allInstallments: recentInstallments,
     allMovements: [],
     portal_transactions: [],

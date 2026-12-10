@@ -1685,7 +1685,7 @@ async function staticGhApi(url, opts = {}) {
         {
           created_at: bundle.syncedAt,
           status: bundle.liveSynced ? 'OK' : 'WARN',
-          records_updated: bundle.inventory.items.length,
+          records_updated: bundle.inventory?.summary?.totalSkus || bundle.inventory?.items?.length || 0,
           session_refreshed: 1,
           message: bundle.liveSyncNote,
         },
@@ -1899,6 +1899,7 @@ async function staticGhApi(url, opts = {}) {
     };
   }
   if (pathname === '/api/supplier-catalog') {
+    await ensureGhChunk(bundle, 'inventory');
     const baseEntries = Array.isArray(bundle.abSupplierCatalog?.entries) ? bundle.abSupplierCatalog.entries : [];
     const localSaved = (() => {
       try {
@@ -1936,6 +1937,7 @@ async function staticGhApi(url, opts = {}) {
     return { stockDate, entries };
   }
   if (pathname === '/api/supplier-catalog/import' && opts.method === 'POST') {
+    await ensureGhChunk(bundle, 'inventory');
     const body = JSON.parse(opts.body || '{}');
     const parsed = parseAbSupplierStockTextClient(body.rawText || '');
     const allProds = state.inventory?.items || bundle.inventory?.items || [];
