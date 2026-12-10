@@ -466,10 +466,23 @@ function applyWorkerLiveToBundle(bundle, live) {
     bundle.portal_transactions = [...keptTx, ...live.transactions];
   }
 
-  if ((bundle._txChunkLoaded || bundle._baseOnlinePayments) && Array.isArray(live.onlinePayments) && liveToday) {
-    const baseOnl = bundle._baseOnlinePayments || [];
-    const keptOnl = baseOnl.filter((o) => String(o.pay_date || '').slice(0, 10) < liveToday);
-    bundle.portal_online_payments = [...keptOnl, ...live.onlinePayments];
+  if ((bundle._txChunkLoaded || bundle._baseOnlinePayments) && Array.isArray(live.onlinePayments)) {
+    const onlineByKey = new Map();
+    for (const o of bundle._baseOnlinePayments || []) {
+      const dt = String(o.pay_date || '').slice(0, 10);
+      if (!dt || (liveToday && dt >= liveToday)) continue;
+      onlineByKey.set(`${o.branch_id}|${dt}`, o);
+    }
+    for (const o of live.onlinePayments) {
+      const dt = String(o.pay_date || '').slice(0, 10);
+      if (!o?.branch_id || !dt) continue;
+      onlineByKey.set(`${o.branch_id}|${dt}`, {
+        branch_id: o.branch_id,
+        pay_date: dt,
+        online_amount: Number(o.online_amount) || 0,
+      });
+    }
+    bundle.portal_online_payments = Array.from(onlineByKey.values());
   }
 
   if ((bundle._expChunkLoaded || bundle._baseExpenses) && Array.isArray(live.expenses)) {
@@ -579,12 +592,20 @@ async function getGhBundle(force = false) {
   ghBundlePromise = Promise.all([
     fetchJsonWithCache(primaryUrl, force).catch(() => fetchJsonWithCache('../data/admin-bundle.json', force)),
     fetchWorkerLiveCashflow(force).catch(() => null),
+    fetchWorkerState('preorder_units', force).catch(() => null),
   ])
-    .then(([data, workerLive]) => {
+    .then(([data, workerLive, workerPo]) => {
       ghBundleCache = data;
       ghBundleFetchedAt = Date.now();
       if (force) ghChunkCache.clear();
       if (workerLive) applyWorkerLiveToBundle(ghBundleCache, workerLive);
+      if (workerPo?.updatedAt && Array.isArray(workerPo.units)) {
+        const localTs = (() => { try { return localStorage.getItem('ab_preorder_units_ts_v1') || ''; } catch { return ''; } })();
+        if (!localTs || String(workerPo.updatedAt) >= String(localTs)) {
+          ghBundleCache.preOrderUnits = workerPo.units;
+          saveLocalPreOrderUnits(workerPo.units, workerPo.updatedAt);
+        }
+      }
       return ghBundleCache;
     })
     .finally(() => {
@@ -2713,10 +2734,23 @@ function getLocalPreOrderUnits() {
   }
 }
 
-function saveLocalPreOrderUnits(units) {
+function saveLocalPreOrderUnits(units, updatedAt = new Date().toISOString()) {
   try {
     localStorage.setItem('ab_preorder_units_v1', JSON.stringify(units || []));
+    localStorage.setItem('ab_preorder_units_ts_v1', String(updatedAt || new Date().toISOString()));
   } catch {}
+}
+
+function findPreOrderMatchForCatalogItem(item, units = getPreOrderUnitsList()) {
+  if (!item || !Array.isArray(units)) return null;
+  const pid = String(item.productId || '').trim();
+  const bLow = String(item.brand || '').trim().toLowerCase();
+  const mLow = String(item.model || item.name || '').trim().toLowerCase();
+  return units.find((u) => {
+    if (!u) return false;
+    if (pid && (u.sourceProductId === pid || u.id === `po-${pid}`)) return true;
+    return bLow && mLow && String(u.brand || '').trim().toLowerCase() === bLow && String(u.model || '').trim().toLowerCase() === mLow;
+  }) || null;
 }
 
 async function pushPreOrderUnitsToGh(units, token) {
@@ -8727,9 +8761,12 @@ function renderPreOrderUnitsPanel() {
     btn.addEventListener('click', async () => {
       if (!confirm('Remove this Pre-Order unit from customer catalogs?')) return;
       const next = getPreOrderUnitsList().filter((x) => x.id !== btn.dataset.id);
-      saveLocalPreOrderUnits(next);
+      const nowIso = new Date().toISOString();
+      saveLocalPreOrderUnits(next, nowIso);
       if (ghBundleCache) ghBundleCache.preOrderUnits = next;
+      putWorkerState('preorder_units', { updatedAt: nowIso, units: next }).catch(() => {});
       renderPreOrderUnitsPanel();
+      renderBranchCatalog();
       let token = localStorage.getItem('bs_gh_pub_token') || '';
       if (!token && IS_STATIC_GH) {
         const entered = window.prompt('Enter your GitHub Token once to remove this pre-order unit online:');
@@ -8796,9 +8833,12 @@ document.getElementById('savePreOrderBtn')?.addEventListener('click', async () =
   const idx = units.findIndex((u) => u.id === entry.id);
   if (idx >= 0) units[idx] = entry;
   else units.unshift(entry);
-  saveLocalPreOrderUnits(units);
+  const nowIso = new Date().toISOString();
+  saveLocalPreOrderUnits(units, nowIso);
   if (ghBundleCache) ghBundleCache.preOrderUnits = units;
+  putWorkerState('preorder_units', { updatedAt: nowIso, units }).catch(() => {});
   renderPreOrderUnitsPanel();
+  renderBranchCatalog();
 
   let token = localStorage.getItem('bs_gh_pub_token') || '';
   if (!token) {
@@ -9063,11 +9103,18 @@ function renderBranchCatalog() {
                 : `<div style="width:52px;height:52px;border-radius:9px;background:#171c23;border:1px solid var(--border-soft);display:grid;place-items:center;color:var(--gold);font-size:20px;flex:0 0 52px;">📱</div>`;
               const mo4 = calc4MoAmortization(item.basePrice, installmentRates);
               const qtyCls = item.branchAvailable === 0 ? 'model-card-qty zero' : 'model-card-qty';
+              const poMatch = (isEditMode && item.branchAvailable <= 0) ? findPreOrderMatchForCatalogItem(item) : null;
+              const preOrderBtnHtml = (isEditMode && item.branchAvailable <= 0)
+                ? `<button type="button" class="secondary cat-preorder-btn" data-id="${item.productId}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:${poMatch ? '#a855f7' : 'rgba(168,85,247,0.45)'};background:${poMatch ? '#3b0764' : 'transparent'};color:${poMatch ? '#f3e8ff' : '#d8b4fe'};">${poMatch ? '🟣 Pre-Order ✓' : '🟣 + Pre-Order'}</button>`
+                : '';
               const unitVisHtml = isEditMode
-                ? `<label style="display:flex;align-items:center;gap:5px;margin:0;color:var(--text);font-size:11px;cursor:pointer;">
-                     <input type="checkbox" class="cat-unit-vis" data-id="${item.productId}" ${item.isVisible ? 'checked' : ''} style="width:15px;height:15px;margin:0;accent-color:var(--gold);" />
-                     Visible
-                   </label>`
+                ? `<span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+                     ${preOrderBtnHtml}
+                     <label style="display:flex;align-items:center;gap:5px;margin:0;color:var(--text);font-size:11px;cursor:pointer;">
+                       <input type="checkbox" class="cat-unit-vis" data-id="${item.productId}" ${item.isVisible ? 'checked' : ''} style="width:15px;height:15px;margin:0;accent-color:var(--gold);" />
+                       Visible
+                     </label>
+                   </span>`
                 : `<span class="badge badge-ok">In Stock</span>`;
               const subCodeHtml = isEditMode ? `<div class="model-card-code">${item.websiteCodes}</div>` : '';
               const cardStyle = `${isEditMode && !item.isVisible ? 'opacity:0.55;' : ''}${!isEditMode ? 'cursor:pointer;' : ''}`;
@@ -9163,6 +9210,56 @@ function renderBranchCatalog() {
         body: JSON.stringify({ productIds: [e.target.dataset.id], isVisible: e.target.checked }),
       });
       await loadBranchCatalog();
+    });
+  });
+
+  grid.querySelectorAll('.cat-preorder-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const item = catalog.find((c) => c.productId === btn.dataset.id);
+      if (!item) return;
+      const units = [...getPreOrderUnitsList()];
+      const existing = findPreOrderMatchForCatalogItem(item, units);
+      const nowIso = new Date().toISOString();
+      let actionLabel = 'added';
+      if (existing) {
+        const rmIdx = units.findIndex((u) => u.id === existing.id);
+        if (rmIdx >= 0) units.splice(rmIdx, 1);
+        actionLabel = 'removed';
+      } else {
+        const imgs = Array.isArray(item.imageUrls) && item.imageUrls.length
+          ? [...item.imageUrls]
+          : (item.imageUrl ? [item.imageUrl] : []);
+        units.unshift({
+          id: `po-${item.productId}`,
+          sourceProductId: item.productId,
+          brand: item.brand || '',
+          model: item.model || item.name || '',
+          productType: item.productType || 'Cellphones',
+          basePrice: Math.max(0, Number(item.basePrice) || 0),
+          imageUrls: imgs,
+        });
+      }
+      saveLocalPreOrderUnits(units, nowIso);
+      if (ghBundleCache) ghBundleCache.preOrderUnits = units;
+      renderPreOrderUnitsPanel();
+      renderBranchCatalog();
+      const pubMsg = document.getElementById('publishCatalogMsg');
+      putWorkerState('preorder_units', { updatedAt: nowIso, units }).catch(() => {});
+      const token = localStorage.getItem('bs_gh_pub_token') || '';
+      if (token) {
+        if (pubMsg) pubMsg.textContent = `Syncing "${item.brand} ${item.model}" pre-order...`;
+        pushPreOrderUnitsToGh(units, token)
+          .then(() => {
+            if (pubMsg) pubMsg.textContent = `Pre-Order "${item.brand} ${item.model}" ${actionLabel} & customer catalog rebuild triggered ✓`;
+          })
+          .catch((err) => {
+            if (pubMsg) pubMsg.textContent = `Saved locally/cloud; GitHub publish failed: ${err.message}`;
+          });
+      } else if (pubMsg) {
+        pubMsg.textContent = actionLabel === 'added'
+          ? `Marked "${item.brand} ${item.model}" as Pre-Order! Add GitHub Token once in "+ Pre-Order Unit" to publish customer catalogs.`
+          : `Removed "${item.brand} ${item.model}" from Pre-Order.`;
+      }
     });
   });
 
@@ -14974,19 +15071,33 @@ document.getElementById('cfMonthlyToggle')?.addEventListener('click', () => {
   });
 });
 
+function isCostOutlierGuardEnabled() {
+  const chk = document.getElementById('salesOutlierGuardChk');
+  if (chk) return Boolean(chk.checked);
+  try {
+    return localStorage.getItem('ab_guard_outliers_v1') !== '0';
+  } catch {
+    return true;
+  }
+}
+
 function sanitizeCashTxCost(net, rawCost) {
   const n = Number(net) || 0;
   const c = Number(rawCost) || 0;
   if (n <= 0 || c <= 0) return { cost: 0, gp: 0, isOutlier: false, rawCost: c };
-  if (n > 500) {
+  if (!isCostOutlierGuardEnabled()) {
+    return { cost: c, gp: n - c, isOutlier: false, rawCost: c };
+  }
+  if (c > n) {
+    const adjCost = n >= 2500 ? Math.round(n * 0.92) : Math.round(n * 0.50);
+    return { cost: adjCost, gp: n - adjCost, isOutlier: true, rawCost: c };
+  }
+  if (n >= 2500) {
     const pct = (n - c) / n;
-    if (pct < 0 || pct > 0.45) {
+    if (pct > 0.45) {
       const adjCost = Math.round(n * 0.92);
       return { cost: adjCost, gp: n - adjCost, isOutlier: true, rawCost: c };
     }
-  } else if (c > n) {
-    const adjCost = Math.round(n * 0.50);
-    return { cost: adjCost, gp: n - adjCost, isOutlier: true, rawCost: c };
   }
   return { cost: c, gp: n - c, isOutlier: false, rawCost: c };
 }
@@ -16986,6 +17097,17 @@ function updateConsolidatedViewMode(changedEl) {
 
 document.getElementById('consShowCashChk')?.addEventListener('change', (e) => updateConsolidatedViewMode(e.target));
 document.getElementById('consShowInstChk')?.addEventListener('change', (e) => updateConsolidatedViewMode(e.target));
+{
+  const outlierChk = document.getElementById('salesOutlierGuardChk');
+  if (outlierChk) {
+    try { outlierChk.checked = localStorage.getItem('ab_guard_outliers_v1') !== '0'; } catch {}
+    outlierChk.addEventListener('change', () => {
+      try { localStorage.setItem('ab_guard_outliers_v1', outlierChk.checked ? '1' : '0'); } catch {}
+      state.salesFullCache = null;
+      loadSalesSummary();
+    });
+  }
+}
 document.getElementById('consInfoToggleBtn')?.addEventListener('click', () => {
   const btn = document.getElementById('consInfoToggleBtn');
   if (!btn) return;
@@ -17098,7 +17220,7 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
         },
         totHtml
       );
-      formulaEl.innerHTML = `<strong>Formula:</strong> Net Cash Sales (<code>${fmtCurrency(sNet)}</code>) = Gross SRP (<code>${fmtCurrency(sSrp)}</code>) − Discount (<code>${fmtCurrency(sDisc)}</code>). True Cash Profit = Net − FIFO Cost = <strong>${fmtCurrency(sProf)}</strong>.${outlierCount > 0 ? ` <span style="color:#fbbf24;">(${outlierCount} cost outlier${outlierCount === 1 ? '' : 's'} normalized to 8% margin)</span>` : ''}`;
+      formulaEl.innerHTML = `<strong>Formula:</strong> Net Cash Sales (<code>${fmtCurrency(sNet)}</code>) = Gross SRP (<code>${fmtCurrency(sSrp)}</code>) − Discount (<code>${fmtCurrency(sDisc)}</code>). True Cash Profit = Net − FIFO Cost = <strong>${fmtCurrency(sProf)}</strong>.${outlierCount > 0 ? ` <span style="color:#fbbf24;">(${outlierCount} outlier${outlierCount === 1 ? '' : 's'} clamped for phones ≥ ₱2,500 or cost &gt; net)</span>` : (!isCostOutlierGuardEnabled() ? ' <span class="muted">(Guard Outliers OFF — raw Web AB FIFO costs)</span>' : '')}`;
     } else {
       const moves = (sd.allMovements || []).filter((m) => {
         if (!(Number(m.delta_qty) < 0)) return false;

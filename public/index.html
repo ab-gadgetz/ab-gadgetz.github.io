@@ -951,6 +951,10 @@
               </label>
               <button type="button" id="consInfoToggleBtn" class="secondary cf-apply-icon-btn" title="Show/Hide P&amp;L Details" aria-label="Show/Hide P&amp;L Details" aria-expanded="false">ℹ️</button>
               <button type="button" id="consFullYearBtn" class="secondary" style="padding:4px 9px;font-size:11.5px;min-height:0;" title="Toggle Consolidated P&amp;L between Month and Full Year">📆 Full Year</button>
+              <label class="restock-check-chip" title="Clamp corrupted Web AB unit costs on phones (&gt;= ₱2,500 above 45% margin, or cost &gt; net)" style="font-size:11px;padding:3px 8px;">
+                <input type="checkbox" id="salesOutlierGuardChk" checked />
+                <span>Guard Outliers</span>
+              </label>
             </div>
             <span id="consModeHint" class="small muted hidden">Showing Consolidated P&amp;L (Cash + Installment)</span>
           </div>

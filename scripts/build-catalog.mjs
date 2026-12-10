@@ -504,7 +504,7 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
   // (including online downpayments) from /panel/reports/sales and override partial totals.
   try {
     let cashierCreds = null;
-    const localCashierPath = path.resolve(SYNC_HUB_DATA_DIR, '.cashier_credentials.json');
+    const localCashierPath = path.resolve(rootDir, '..', 'branch-sync-hub', 'data', '.cashier_credentials.json');
     if (process.env.CASHIER_CREDENTIALS_JSON) {
       cashierCreds = JSON.parse(process.env.CASHIER_CREDENTIALS_JSON);
     } else if (fs.existsSync(localCashierPath)) {
