@@ -12916,13 +12916,31 @@ function bindContactActionListeners(containerEl, onUpdated) {
   });
 }
 
+function matchesPersonQuery(rawQ, fields = {}) {
+  const q = String(rawQ || '').trim().toLowerCase();
+  if (!q) return true;
+  const texts = [fields.name, fields.acct, fields.orderNo, fields.barangay, fields.unit, fields.phone];
+  if (texts.some((v) => String(v || '').toLowerCase().includes(q))) return true;
+  const qDigits = q.replace(/\D/g, '');
+  if (qDigits.length >= 3) {
+    const pDigits = String(fields.phone || '').replace(/\D/g, '');
+    if (pDigits) {
+      const qLocal = /^639\d+/.test(qDigits) ? `0${qDigits.slice(2)}` : qDigits;
+      const pLocal = /^639\d{9,}$/.test(pDigits) ? `0${pDigits.slice(2)}` : pDigits;
+      if (pDigits.includes(qDigits) || pLocal.includes(qLocal)) return true;
+    }
+  }
+  return false;
+}
+
 function renderQuotaFollowUpList() {
   const listEl = document.getElementById('quotaFollowUpList');
   const subEl = document.getElementById('quotaFollowUpSub');
   const headerEl = document.getElementById('quotaFollowUpActionHeader');
   if (!listEl || !state.quotasData) return;
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
-  const q = (document.getElementById('quotaFollowUpSearch')?.value || '').trim().toLowerCase();
+  const q = (document.getElementById('quotaFollowUpSearch')?.value || '').trim();
+  document.getElementById('quotaFollowUpClearSearchBtn')?.classList.toggle('hidden', !q);
   const tierFilter = activeFollowUpTier || '1-44';
   const log = getFollowUpLog();
 
@@ -12971,6 +12989,7 @@ function renderQuotaFollowUpList() {
     });
   }
 
+  const allRowsForBranch = rows;
   if (tierFilter === 'PRIORITY') {
     rows = rows
       .filter((r) => (r._fuEntry?.promiseDate && r._fuEntry.promiseDate <= todayStr) || (r.rawDays >= 0 && r.rawDays <= 44))
@@ -12994,13 +13013,20 @@ function renderQuotaFollowUpList() {
     rows = rows.filter((r) => r.rawDays >= 1);
   }
 
+  let fallbackAcrossAllCount = 0;
   if (q) {
-    rows = rows.filter((r) =>
-      String(r.customer_name || '').toLowerCase().includes(q) ||
-      String(r.barangay || '').toLowerCase().includes(q) ||
-      String(r.account_no || '').toLowerCase().includes(q) ||
-      String(r.unit || '').toLowerCase().includes(q)
-    );
+    const fuMatch = (r) => matchesPersonQuery(q, {
+      name: r.customer_name,
+      acct: r.account_no,
+      orderNo: r.order_no,
+      phone: r.contact_no,
+      barangay: r.barangay,
+      unit: r.unit,
+    });
+    rows = rows.filter(fuMatch);
+    if (!rows.length && tierFilter !== 'MATCH_ALL') {
+      fallbackAcrossAllCount = allRowsForBranch.filter(fuMatch).length;
+    }
   }
 
   const tierOrderMap = { '3-before': 0, '1-44': 1, '45+': 2 };
@@ -13110,7 +13136,12 @@ function renderQuotaFollowUpList() {
           </div>
         `;
       }).join('')
-    : '<div class="muted small" style="padding:12px;">No matching past-due accounts found.</div>';
+    : `<div class="muted small" style="padding:12px;">No matching past-due accounts found in this filter.${fallbackAcrossAllCount > 0 ? ` <button type="button" id="quotaFollowUpShowAllMatchesBtn" class="secondary" style="margin-left:6px;padding:3px 9px;font-size:11px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;">Show ${fallbackAcrossAllCount} match${fallbackAcrossAllCount === 1 ? '' : 'es'} across all groups</button>` : ''}</div>`;
+
+  listEl.querySelector('#quotaFollowUpShowAllMatchesBtn')?.addEventListener('click', () => {
+    activeFollowUpTier = 'MATCH_ALL';
+    renderQuotaFollowUpList();
+  });
 
   bindContactActionListeners(listEl, renderQuotaFollowUpList);
 
@@ -13534,6 +13565,21 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
   const repoVerifiedMap = state.followupsData?.repoVerified || {};
   const paymentAuditsMap = state.followupsData?.paymentAudits || {};
 
+  const searchableKinds = ['daily_cash', 'daily_target', 'cash', 'target'];
+  const searchWrap = document.getElementById('quotaDrillSearchWrap');
+  const searchInp = document.getElementById('quotaDrillSearch');
+  const searchKey = `${branchId}:${kind}:${ym}`;
+  state._quotaDrillRenderFn = null;
+  if (searchWrap && searchInp) {
+    const showSearch = searchableKinds.includes(kind);
+    searchWrap.classList.toggle('hidden', !showSearch);
+    if (showSearch && state._lastQuotaDrillKey !== searchKey) {
+      searchInp.value = '';
+    }
+    state._lastQuotaDrillKey = searchKey;
+    document.getElementById('quotaDrillClearSearchBtn')?.classList.toggle('hidden', !(searchInp.value || '').trim());
+  }
+
   if (kind === 'daily_schedule') {
     const sched = computeMonthlyDailySchedule(branchId, ym, row);
     const remQuota = Math.max(0, sched.monthlyQuota - sched.mtdColl);
@@ -13725,13 +13771,18 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       formulaEl.querySelector('.q-modal-day-next')?.addEventListener('click', () => { shiftQuotaDay(1, ym); renderQuotas(); openQuotaDrillModal(branchId, 'daily_cash', ym, row); });
     }
     const renderDailyCashBody = () => {
-      const list = cashFilter === 'REB' ? enrichedPays.filter((p) => p._reb > 0) : cashFilter === 'PEN' ? enrichedPays.filter((p) => p._pen > 0) : enrichedPays;
+      const q = (document.getElementById('quotaDrillSearch')?.value || '').trim();
+      document.getElementById('quotaDrillClearSearchBtn')?.classList.toggle('hidden', !q);
+      const matchedPays = q ? enrichedPays.filter((p) => matchesPersonQuery(q, { name: p.customer_name, acct: p.account_no, phone: p._phone })) : enrichedPays;
+      const mRebCount = matchedPays.filter((p) => p._reb > 0).length;
+      const mPenCount = matchedPays.filter((p) => p._pen > 0).length;
+      const list = cashFilter === 'REB' ? matchedPays.filter((p) => p._reb > 0) : cashFilter === 'PEN' ? matchedPays.filter((p) => p._pen > 0) : matchedPays;
       bodyEl.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
           <div style="display:flex;gap:5px;flex-wrap:wrap;">
-            <button type="button" class="secondary q-cash-fbtn" data-cf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${enrichedPays.length})</button>
-            <button type="button" class="secondary q-cash-fbtn" data-cf="REB" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'REB' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Rebates (${rebCount})</button>
-            <button type="button" class="secondary q-cash-fbtn" data-cf="PEN" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'PEN' ? 'border-color:rgba(176,91,91,0.65);background:rgba(176,91,91,0.18);color:#e29a9a;font-weight:700;' : ''}">Penalties (${penCount})</button>
+            <button type="button" class="secondary q-cash-fbtn" data-cf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${matchedPays.length})</button>
+            <button type="button" class="secondary q-cash-fbtn" data-cf="REB" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'REB' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Rebates (${mRebCount})</button>
+            <button type="button" class="secondary q-cash-fbtn" data-cf="PEN" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'PEN' ? 'border-color:rgba(176,91,91,0.65);background:rgba(176,91,91,0.18);color:#e29a9a;font-weight:700;' : ''}">Penalties (${mPenCount})</button>
           </div>
           <button type="button" id="qToggleCallAuditBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;${showCallAudit ? 'border-color:rgba(214,190,122,0.55);color:#dfd09b;' : ''}">${showCallAudit ? 'Hide Call Audit' : '📞 Call Audit'}</button>
         </div>
@@ -13784,6 +13835,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         });
       }
     };
+    state._quotaDrillRenderFn = renderDailyCashBody;
     renderDailyCashBody();
   } else if (kind === 'daily_target') {
     const selDay = getQuotaSelectedDay(ym);
@@ -13809,12 +13861,17 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     }
     let targetFilter = state._targetDrillFilter || 'UNPAID';
     const renderDailyTargetBody = () => {
-      const list = targetFilter === 'PAID' ? paidItems : targetFilter === 'ALL' ? [...unpaidItems, ...paidItems] : unpaidItems;
+      const q = (document.getElementById('quotaDrillSearch')?.value || '').trim();
+      document.getElementById('quotaDrillClearSearchBtn')?.classList.toggle('hidden', !q);
+      const matchFn = (it) => matchesPersonQuery(q, { name: it.customer, acct: it.acct, phone: it.contactNo });
+      const uMatched = q ? unpaidItems.filter(matchFn) : unpaidItems;
+      const pMatched = q ? paidItems.filter(matchFn) : paidItems;
+      const list = targetFilter === 'PAID' ? pMatched : targetFilter === 'ALL' ? [...uMatched, ...pMatched] : uMatched;
       bodyEl.innerHTML = `
         <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${unpaidItems.length})</button>
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid (${paidItems.length})</button>
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${items.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${uMatched.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid (${pMatched.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${uMatched.length + pMatched.length})</button>
         </div>
         ${list.length ? `
           <div style="display:grid;gap:6px;">
@@ -13868,6 +13925,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       bodyEl.querySelectorAll('.q-tgt-filter-btn').forEach((b) => { b.addEventListener('click', () => { targetFilter = b.dataset.tf; state._targetDrillFilter = targetFilter; renderDailyTargetBody(); }); });
       bindContactActionListeners(bodyEl, renderDailyTargetBody);
     };
+    state._quotaDrillRenderFn = renderDailyTargetBody;
     renderDailyTargetBody();
   } else if (kind !== 'target') {
     const contactByAcct = new Map();
@@ -13904,13 +13962,18 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     }
 
     const renderCashBody = () => {
-      const list = cashFilter === 'REB' ? enrichedPays.filter((p) => p._reb > 0) : cashFilter === 'PEN' ? enrichedPays.filter((p) => p._pen > 0) : enrichedPays;
+      const q = (document.getElementById('quotaDrillSearch')?.value || '').trim();
+      document.getElementById('quotaDrillClearSearchBtn')?.classList.toggle('hidden', !q);
+      const matchedPays = q ? enrichedPays.filter((p) => matchesPersonQuery(q, { name: p.customer_name, acct: p.account_no, phone: p._phone })) : enrichedPays;
+      const mRebCount = matchedPays.filter((p) => p._reb > 0).length;
+      const mPenCount = matchedPays.filter((p) => p._pen > 0).length;
+      const list = cashFilter === 'REB' ? matchedPays.filter((p) => p._reb > 0) : cashFilter === 'PEN' ? matchedPays.filter((p) => p._pen > 0) : matchedPays;
       bodyEl.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
           <div style="display:flex;gap:5px;flex-wrap:wrap;">
-            <button type="button" class="secondary q-cash-fbtn" data-cf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${enrichedPays.length})</button>
-            <button type="button" class="secondary q-cash-fbtn" data-cf="REB" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'REB' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Rebates (${rebCount})</button>
-            <button type="button" class="secondary q-cash-fbtn" data-cf="PEN" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'PEN' ? 'border-color:rgba(176,91,91,0.65);background:rgba(176,91,91,0.18);color:#e29a9a;font-weight:700;' : ''}">Penalties (${penCount})</button>
+            <button type="button" class="secondary q-cash-fbtn" data-cf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${matchedPays.length})</button>
+            <button type="button" class="secondary q-cash-fbtn" data-cf="REB" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'REB' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Rebates (${mRebCount})</button>
+            <button type="button" class="secondary q-cash-fbtn" data-cf="PEN" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'PEN' ? 'border-color:rgba(176,91,91,0.65);background:rgba(176,91,91,0.18);color:#e29a9a;font-weight:700;' : ''}">Penalties (${mPenCount})</button>
           </div>
           <button type="button" id="qToggleCallAuditBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;${showCallAudit ? 'border-color:rgba(214,190,122,0.55);color:#dfd09b;' : ''}">${showCallAudit ? 'Hide Call Audit' : '📞 Call Audit'}</button>
         </div>
@@ -13973,6 +14036,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         });
       }
     };
+    state._quotaDrillRenderFn = renderCashBody;
     renderCashBody();
   } else if (kind === 'target') {
     const fulfilledMap = state.followupsData?.targetFulfilled || {};
@@ -13981,7 +14045,8 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       const acctRaw = String(p.account_no || p.customer_name || '').trim();
       const acctKey = acctRaw.toUpperCase();
       if (!acctKey) continue;
-      const cur = paidByAcct.get(acctKey) || { account_no: acctRaw, customer_name: p.customer_name || '', paid: 0, rebates: 0, lastDate: '' };
+      const cur = paidByAcct.get(acctKey) || { account_no: acctRaw, customer_name: p.customer_name || '', contact_no: p.contact_no || '', paid: 0, rebates: 0, lastDate: '' };
+      if (!cur.contact_no && p.contact_no) cur.contact_no = p.contact_no;
       cur.paid += Number(p.amount) || 0;
       cur.rebates += Number(p.rebates) || 0;
       if (!cur.lastDate || String(p.payment_date || '') > cur.lastDate) cur.lastDate = String(p.payment_date || '');
@@ -14061,6 +14126,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       items.push({
         acct: pm.account_no,
         customer: pm.customer_name || '',
+        contactNo: pm.contact_no || phoneByAcctM.get(acctKey) || '',
         dueAmt: pm.paid + pm.rebates,
         bal: 0,
         paidAmt: pm.paid,
@@ -14081,12 +14147,17 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     }
     let targetFilter = state._targetDrillFilter || 'UNPAID';
     const renderTargetBody = () => {
-      const list = targetFilter === 'PAID' ? paidItems : targetFilter === 'ALL' ? [...unpaidItems, ...paidItems] : unpaidItems;
+      const q = (document.getElementById('quotaDrillSearch')?.value || '').trim();
+      document.getElementById('quotaDrillClearSearchBtn')?.classList.toggle('hidden', !q);
+      const matchFn = (it) => matchesPersonQuery(q, { name: it.customer, acct: it.acct, phone: it.contactNo });
+      const uMatched = q ? unpaidItems.filter(matchFn) : unpaidItems;
+      const pMatched = q ? paidItems.filter(matchFn) : paidItems;
+      const list = targetFilter === 'PAID' ? pMatched : targetFilter === 'ALL' ? [...uMatched, ...pMatched] : uMatched;
       bodyEl.innerHTML = `
         <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${unpaidItems.length})</button>
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid (${paidItems.length})</button>
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${items.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${uMatched.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid (${pMatched.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${uMatched.length + pMatched.length})</button>
         </div>
         ${list.length ? `
           <div style="display:grid;gap:6px;">
@@ -14161,6 +14232,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         });
       });
     };
+    state._quotaDrillRenderFn = renderTargetBody;
     renderTargetBody();
   }
 
@@ -14187,6 +14259,39 @@ document.getElementById('quotaFollowUpModal')?.addEventListener('click', (e) => 
   if (e.target.id === 'quotaFollowUpModal') document.getElementById('quotaFollowUpModal').classList.add('hidden');
 });
 document.getElementById('quotaFollowUpSearch')?.addEventListener('input', renderQuotaFollowUpList);
+document.getElementById('quotaFollowUpSearch')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    document.getElementById('quotaFollowUpSearchBtn')?.click();
+  }
+});
+document.getElementById('quotaFollowUpSearchBtn')?.addEventListener('click', () => {
+  renderQuotaFollowUpList();
+  document.getElementById('quotaFollowUpShowAllMatchesBtn')?.click();
+});
+document.getElementById('quotaFollowUpClearSearchBtn')?.addEventListener('click', () => {
+  const inp = document.getElementById('quotaFollowUpSearch');
+  if (inp) { inp.value = ''; inp.focus(); }
+  if (activeFollowUpTier === 'MATCH_ALL') activeFollowUpTier = '1-44';
+  renderQuotaFollowUpList();
+});
+document.getElementById('quotaDrillSearch')?.addEventListener('input', () => {
+  if (typeof state._quotaDrillRenderFn === 'function') state._quotaDrillRenderFn();
+});
+document.getElementById('quotaDrillSearch')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    document.getElementById('quotaDrillSearchBtn')?.click();
+  }
+});
+document.getElementById('quotaDrillSearchBtn')?.addEventListener('click', () => {
+  if (typeof state._quotaDrillRenderFn === 'function') state._quotaDrillRenderFn();
+});
+document.getElementById('quotaDrillClearSearchBtn')?.addEventListener('click', () => {
+  const inp = document.getElementById('quotaDrillSearch');
+  if (inp) { inp.value = ''; inp.focus(); }
+  if (typeof state._quotaDrillRenderFn === 'function') state._quotaDrillRenderFn();
+});
 
 document.getElementById('quotaPreviewCopyBtn')?.addEventListener('click', async () => {
   if (activeQuotaPreviewCtx) {

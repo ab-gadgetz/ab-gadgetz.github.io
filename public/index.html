@@ -2002,8 +2002,10 @@
           <button type="button" id="closeQuotaFollowUpBtn" class="secondary" style="padding:5px 10px;">✕</button>
         </div>
       </div>
-      <div style="margin-bottom:8px;">
-        <input type="text" id="quotaFollowUpSearch" placeholder="Search customer name, barangay, account #..." style="width:100%;padding:6px 9px;font-size:12px;" />
+      <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+        <input type="search" id="quotaFollowUpSearch" placeholder="Search name, order/acct #, contact #, barangay..." style="flex:1;min-width:0;padding:6px 9px;font-size:12px;" />
+        <button type="button" id="quotaFollowUpSearchBtn" class="secondary" style="padding:6px 10px;font-size:11.5px;min-height:0;flex-shrink:0;" title="Search Aged Accounts">🔍 Search</button>
+        <button type="button" id="quotaFollowUpClearSearchBtn" class="secondary hidden" style="padding:6px 8px;font-size:11.5px;min-height:0;flex-shrink:0;" title="Clear Search">✕</button>
       </div>
       <div id="quotaFollowUpAgingPills" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;"></div>
       <div id="quotaFollowUpActionHeader" style="margin-bottom:8px;padding:9px 11px;border-radius:8px;background:#151b23;border:1px solid #28313e;border-left:3px solid #b89446;"></div>
@@ -2022,6 +2024,11 @@
         <button type="button" id="closeQuotaDrillBtn" class="secondary" style="padding:5px 10px;">✕</button>
       </div>
       <div id="quotaDrillFormula" style="margin-bottom:8px;padding:9px 11px;border-radius:8px;background:#151b23;border:1px solid #28313e;border-left:3px solid #b89446;font-size:11.5px;color:#cbd5e1;line-height:1.45;"></div>
+      <div id="quotaDrillSearchWrap" class="hidden" style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+        <input type="search" id="quotaDrillSearch" placeholder="Search name, order/acct #, contact #..." style="flex:1;min-width:0;padding:6px 9px;font-size:12px;" />
+        <button type="button" id="quotaDrillSearchBtn" class="secondary" style="padding:6px 10px;font-size:11.5px;min-height:0;flex-shrink:0;" title="Search Accounts">🔍 Search</button>
+        <button type="button" id="quotaDrillClearSearchBtn" class="secondary hidden" style="padding:6px 8px;font-size:11.5px;min-height:0;flex-shrink:0;" title="Clear Search">✕</button>
+      </div>
       <div id="quotaDrillBody" class="table-wrap" style="max-height:60vh;overflow-y:auto;"></div>
     </div>
   </div>
