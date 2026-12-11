@@ -18800,13 +18800,115 @@ function buildDailyInventoryReportData(productType, reportDateStr, movementsList
   return { branchLabel, year, monthIndex, asOfDay, daysInMonth, monthName, activeItems, groups, dailyTotals };
 }
 
-function generateInventoryPdfForType(productType, reportDateStr, movementsList = [], blankQuantities = false) {
+function extractRepoBrand(itemText, matchedProd = null) {
+  if (matchedProd?.brand) return String(matchedProd.brand).trim().toUpperCase();
+  const up = String(itemText || '').toUpperCase();
+  for (const b of PDF_BRAND_ORDER) {
+    if (new RegExp(`\\b${b.toUpperCase()}\\b`).test(up)) return b.toUpperCase();
+  }
+  const firstTok = up.replace(/ACCT\s*#.*$/i, '').replace(/[^A-Z0-9 ]+/g, ' ').trim().split(/\s+/)[0] || 'OTHER';
+  return firstTok;
+}
+
+function buildRepoDailyInventoryReportData(reportDateStr, allRepos = null, lifecycleMap = null) {
+  const dateParts = String(reportDateStr || todayStr).split('-').map(Number);
+  const year = dateParts[0] || new Date().getFullYear();
+  const monthIndex = (dateParts[1] || new Date().getMonth() + 1) - 1;
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const asOfDay = Math.min(daysInMonth, Math.max(1, dateParts[2] || new Date().getDate()));
+  const monthKey = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+  const monthStart = `${monthKey}-01`;
+  const monthEnd = `${monthKey}-${String(daysInMonth).padStart(2, '0')}`;
+  const monthName = new Date(year, monthIndex, 1).toLocaleDateString('en-US', { month: 'long' });
+
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const branchFilter = document.getElementById('globalBranch')?.value || '';
+  const branchLabel = branchFilter ? (branchNames[branchFilter] || branchFilter) : 'All Branches';
+
+  const reposSrc = Array.isArray(allRepos) ? allRepos : (state.quotasData?.repos || ghBundleCache?.allRepos || []);
+  const lm = lifecycleMap || (typeof getRepoLifecycleMap === 'function' ? getRepoLifecycleMap() : {});
+  const branchRepos = reposSrc.filter((r) => !branchFilter || r.branch_id === branchFilter);
+  const withStatus = branchRepos.map((r) => ({
+    raw: r,
+    st: typeof getRepoLifecycleStatus === 'function' ? getRepoLifecycleStatus(r, lm) : 'untagged',
+  }));
+  const inInvOnly = withStatus.filter((x) => x.st === 'in_inventory');
+  const activePool = (inInvOnly.length > 0 ? inInvOnly : withStatus.filter((x) => x.st === 'untagged')).map((x) => x.raw);
+
+  const pdByAcct = new Map();
+  for (const pd of state.quotasData?.pastDues || ghBundleCache?.allPastDues || []) {
+    const k = `${pd.branch_id || ''}::${String(pd.account_no || '').trim().toUpperCase()}`;
+    if (pd.account_no && !pdByAcct.has(k)) pdByAcct.set(k, pd);
+  }
+  const instByAcct = new Map();
+  for (const inst of ghBundleCache?.allInstallments || state.quotasData?.installments || []) {
+    const k = `${inst.branch_id || ''}::${String(inst.account_no || '').trim().toUpperCase()}`;
+    if (inst.account_no && !instByAcct.has(k)) instByAcct.set(k, inst);
+  }
+  const amortOv = typeof getRepoAmortOverrides === 'function' ? getRepoAmortOverrides() : {};
+
+  const aggMap = new Map();
+  for (const r of activePool) {
+    const rDate = String(r.repo_date || '').slice(0, 10);
+    if (rDate && rDate > monthEnd) continue;
+    const row = computeRepoPricingRow(r, pdByAcct, instByAcct, amortOv);
+    const matchedProd = matchNewProductForRepo(r.item);
+    const brand = extractRepoBrand(row.cleanModel, matchedProd);
+    const model = row.cleanModel || String(r.item || '').trim() || 'Repo Unit';
+    const price = Number(row.suggestedSrp) || 0;
+    const key = `${brand}::${model.toUpperCase()}::${price}`;
+    if (!aggMap.has(key)) {
+      aggMap.set(key, {
+        brand,
+        model,
+        name: model,
+        category: 'Cellphones',
+        product_type: 'Cellphones',
+        base_price: price,
+        exportQty: 0,
+        daily: new Array(daysInMonth).fill(null).map((_, idx) => (idx < asOfDay ? 0 : null)),
+        hasPositiveDay: false,
+      });
+    }
+    const entry = aggMap.get(key);
+    const startDay = (!rDate || rDate < monthStart) ? 1 : Math.min(asOfDay, Math.max(1, Number(rDate.slice(8, 10)) || 1));
+    if (!rDate || rDate <= `${monthKey}-${String(asOfDay).padStart(2, '0')}`) {
+      entry.exportQty += 1;
+      entry.hasPositiveDay = true;
+      for (let d = startDay; d <= asOfDay; d++) {
+        entry.daily[d - 1] = (entry.daily[d - 1] || 0) + 1;
+      }
+    }
+  }
+
+  const activeItems = Array.from(aggMap.values()).filter((i) => i.hasPositiveDay || i.exportQty > 0);
+  const groups = groupInventoryForPdf(activeItems);
+  const dailyTotals = new Array(daysInMonth).fill(0);
+  for (const it of activeItems) {
+    it.daily.forEach((val, idx) => {
+      if (val !== null && val > 0) dailyTotals[idx] += val;
+    });
+  }
+
+  return {
+    branchLabel,
+    year,
+    monthIndex,
+    asOfDay,
+    daysInMonth,
+    monthName,
+    activeItems,
+    groups,
+    dailyTotals,
+    usedFallbackUntagged: inInvOnly.length === 0 && activePool.length > 0,
+  };
+}
+
+function renderDailyInventoryPdfDocument({ branchLabel, productType, year, asOfDay, daysInMonth, monthName, groups, dailyTotals, fileName, blankQuantities = false }) {
   const jspdfNs = window.jspdf;
   if (!jspdfNs || typeof jspdfNs.jsPDF !== 'function') {
     throw new Error('PDF generator library is still loading. Please try again in a second.');
   }
-  const { branchLabel, year, asOfDay, daysInMonth, monthName, groups, dailyTotals } =
-    buildDailyInventoryReportData(productType, reportDateStr, movementsList);
 
   const doc = new jspdfNs.jsPDF({
     orientation: 'portrait',
@@ -18987,13 +19089,55 @@ function generateInventoryPdfForType(productType, reportDateStr, movementsList =
     });
   });
 
-  const branchSlug = branchLabel.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '');
-  const dateSlug = reportDateStr || todayStr;
-  const suffix = blankQuantities ? 'Blank_Count_Sheet' : 'Daily_Stock_Balances';
-  const fileName = `AB_Gadgetz_${branchSlug}_${productType}_${suffix}_${dateSlug}.pdf`;
   doc.save(fileName);
   return fileName;
 }
+
+function generateInventoryPdfForType(productType, reportDateStr, movementsList = [], blankQuantities = false) {
+  const report = buildDailyInventoryReportData(productType, reportDateStr, movementsList);
+  const branchSlug = report.branchLabel.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '');
+  const dateSlug = reportDateStr || todayStr;
+  const suffix = blankQuantities ? 'Blank_Count_Sheet' : 'Daily_Stock_Balances';
+  const fileName = `AB_Gadgetz_${branchSlug}_${productType}_${suffix}_${dateSlug}.pdf`;
+  return renderDailyInventoryPdfDocument({ ...report, productType, fileName, blankQuantities });
+}
+
+async function downloadRepoDailyInventoryPdf(blankQuantities = false) {
+  try {
+    if (!state.quotasData) {
+      state.quotasData = await api('/api/quotas').catch(() => state.quotasData);
+    }
+    if (!state.inventory?.items?.length) {
+      state.inventory = await api('/api/inventory').catch(() => state.inventory);
+    }
+    const scope = document.getElementById('repoScopeFilter')?.value || 'ALL_ACTIVE';
+    const pickedMonth = document.getElementById('repoMonthInput')?.value || todayStr.slice(0, 7);
+    let reportDateStr = document.getElementById('inventoryReportDate')?.value || todayStr;
+    if (scope === 'MONTH' && /^\d{4}-\d{2}$/.test(pickedMonth)) {
+      if (pickedMonth === todayStr.slice(0, 7)) {
+        reportDateStr = todayStr;
+      } else {
+        const [yy, mm] = pickedMonth.split('-').map(Number);
+        const lastD = new Date(yy, mm, 0).getDate();
+        reportDateStr = `${pickedMonth}-${String(lastD).padStart(2, '0')}`;
+      }
+    }
+    const report = buildRepoDailyInventoryReportData(reportDateStr);
+    if (!report.activeItems.length) {
+      alert('No repo units in inventory to export for this branch/month.');
+      return;
+    }
+    const branchSlug = report.branchLabel.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '');
+    const suffix = blankQuantities ? 'Blank_Count_Sheet' : 'Daily_Stock_Balances';
+    const fileName = `AB_Gadgetz_${branchSlug}_Repo_Cellphones_${suffix}_${reportDateStr}.pdf`;
+    renderDailyInventoryPdfDocument({ ...report, productType: 'Repo Cellphones', fileName, blankQuantities });
+  } catch (err) {
+    alert(err.message || 'Unable to generate Repo Daily Inventory PDF.');
+  }
+}
+
+document.getElementById('downloadRepoDailyPdfBtn')?.addEventListener('click', () => downloadRepoDailyInventoryPdf(false));
+document.getElementById('downloadRepoBlankPdfBtn')?.addEventListener('click', () => downloadRepoDailyInventoryPdf(true));
 
 async function downloadInventoryPdf(blankQuantities = false) {
   try {
