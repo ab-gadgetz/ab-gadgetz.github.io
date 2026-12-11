@@ -1702,6 +1702,193 @@ async function staticGhApi(url, opts = {}) {
       recentExpenses: expRows,
     };
   }
+function isInstCanceled(st) {
+  return /^(canceled|cancelled|void)$/i.test(String(st || '').trim());
+}
+
+function isInstSettled(st) {
+  return /^(paid|fully paid|closed|canceled|cancelled|void|repo)$/i.test(String(st || '').trim());
+}
+
+function computeCurrentArMetrics(installments = [], pastDues = [], branchFilter = '') {
+  const branches = [
+    { id: 'br-molave', name: 'Molave' },
+    { id: 'br-tambulig', name: 'Tambulig' },
+    { id: 'br-bonifacio', name: 'Bonifacio' },
+  ];
+  const hasLiveBalances = (installments || []).some((i) => Number(i.balance) > 0);
+  const nowMs = new Date(`${typeof todayStr !== 'undefined' ? todayStr : new Date().toISOString().slice(0, 10)}T00:00:00Z`).getTime();
+
+  const branchMap = new Map(
+    branches.map((b) => [
+      b.id,
+      {
+        branchId: b.id,
+        branchName: b.name,
+        installmentCount: 0,
+        activeCount: 0,
+        openBal: 0,
+        olderPastDueBal: 0,
+        portfolio: 0,
+        allTimeOriginated: 0,
+        principal: 0,
+        monthlyExpected: 0,
+        dueAccounts: 0,
+      },
+    ])
+  );
+  const openAcctSet = new Set();
+  let totalPortfolio = 0;
+  let allTimeOriginated = 0;
+  let totalPrincipal = 0;
+  let totalDeposits = 0;
+  let totalMonthlyExpected = 0;
+  let activeCount = 0;
+  let installmentCount = 0;
+
+  for (const i of installments || []) {
+    if (branchFilter && i.branch_id !== branchFilter) continue;
+    if (isInstCanceled(i.status)) continue;
+    const amt = Number(i.amount) || 0;
+    const prin = Number(i.principal_amount) || 0;
+    const dep = Number(i.deposit) || 0;
+    const mo = Number(i.monthly) || 0;
+    const bal = Number(i.balance) || 0;
+
+    installmentCount++;
+    allTimeOriginated += amt;
+    totalPrincipal += prin;
+    totalDeposits += dep;
+
+    const bs = branchMap.get(i.branch_id);
+    if (bs) {
+      bs.installmentCount++;
+      bs.allTimeOriginated += amt;
+      bs.principal += prin;
+    }
+
+    let isOpen = false;
+    let contribBal = 0;
+    if (hasLiveBalances) {
+      isOpen = bal > 0 && !isInstSettled(i.status);
+      contribBal = bal;
+    } else if (!isInstSettled(i.status)) {
+      const sd = String(i.sale_date || '').slice(0, 10);
+      const term = Math.max(1, Number(i.term) || 6);
+      const elapsedMo = /^\d{4}-\d{2}-\d{2}$/.test(sd)
+        ? (nowMs - new Date(`${sd}T00:00:00Z`).getTime()) / (86400000 * 30)
+        : 0;
+      isOpen = elapsedMo <= term + 0.5;
+      contribBal = amt;
+    }
+
+    if (isOpen) {
+      activeCount++;
+      totalPortfolio += contribBal;
+      totalMonthlyExpected += mo;
+      if (bs) {
+        bs.activeCount++;
+        bs.openBal += contribBal;
+        bs.monthlyExpected += mo;
+      }
+      if (i.account_no) openAcctSet.add(`${i.branch_id}::${String(i.account_no).trim().toUpperCase()}`);
+      else if (i.customer_name) openAcctSet.add(`${i.branch_id}::NM::${String(i.customer_name).trim().toUpperCase()}`);
+    }
+  }
+
+  let dueAccountsCount = 0;
+  let olderPastDueBal = 0;
+  const scopedPds = [];
+  for (const d of pastDues || []) {
+    if (branchFilter && d.branch_id !== branchFilter) continue;
+    scopedPds.push(d);
+    dueAccountsCount++;
+    const bs = branchMap.get(d.branch_id);
+    if (bs) bs.dueAccounts++;
+
+    const pdBal = Number(d.balance) || 0;
+    const ak = d.account_no ? `${d.branch_id}::${String(d.account_no).trim().toUpperCase()}` : '';
+    const nk = d.customer_name ? `${d.branch_id}::NM::${String(d.customer_name).trim().toUpperCase()}` : '';
+    const alreadyInOpen = (ak && openAcctSet.has(ak)) || (nk && openAcctSet.has(nk));
+    if (hasLiveBalances && !alreadyInOpen && pdBal > 0) {
+      olderPastDueBal += pdBal;
+      totalPortfolio += pdBal;
+      if (bs) bs.olderPastDueBal += pdBal;
+    }
+  }
+
+  for (const bs of branchMap.values()) {
+    bs.portfolio = bs.openBal + bs.olderPastDueBal;
+  }
+
+  const aging = typeof computeAgingAllowance === 'function' ? computeAgingAllowance(scopedPds) : { totalPastDue: 0, requiredAllowance: 0, buckets: [] };
+  const netRealizable = Math.max(0, totalPortfolio - aging.requiredAllowance);
+
+  return {
+    totals: {
+      installmentCount,
+      activeCount,
+      totalPortfolio,
+      openInstBal: totalPortfolio - olderPastDueBal,
+      olderPastDueBal,
+      netRealizable,
+      allTimeOriginated,
+      totalPrincipal,
+      totalDeposits,
+      totalMonthlyExpected,
+      dueAccountsCount,
+    },
+    byBranch: Array.from(branchMap.values()),
+    aging,
+    hasLiveBalances,
+  };
+}
+
+function buildSettledEndDateMap(payments = [], repos = []) {
+  const m = new Map();
+  for (const p of payments || []) {
+    const dt = String(p.payment_date || '').slice(0, 10);
+    if (!p.account_no || !/^\d{4}-\d{2}-\d{2}$/.test(dt)) continue;
+    const k = `${p.branch_id || ''}::${String(p.account_no).trim().toUpperCase()}`;
+    const prev = m.get(k);
+    if (!prev || dt > prev) m.set(k, dt);
+  }
+  for (const r of repos || []) {
+    const dt = String(r.repo_date || '').slice(0, 10);
+    if (!r.account_no || !/^\d{4}-\d{2}-\d{2}$/.test(dt)) continue;
+    const k = `${r.branch_id || ''}::${String(r.account_no).trim().toUpperCase()}`;
+    const prev = m.get(k);
+    if (!prev || dt < prev) m.set(k, dt);
+  }
+  return m;
+}
+
+function computeAccruedInterestOverlap(inst, startMs, endNextMs, settledEndMap = null) {
+  if (!inst || isInstCanceled(inst.status)) return 0;
+  const saleDate = String(inst.sale_date || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(saleDate)) return 0;
+  const saleMs = new Date(`${saleDate}T00:00:00Z`).getTime();
+  const term = Math.max(1, Number(inst.term) || 6);
+  const monthly = Number(inst.monthly) || 0;
+  const principal = Number(inst.principal_amount) || 0;
+  const fc = Math.max(0, monthly * term - principal);
+  if (fc <= 0) return 0;
+  const contractEndMs = saleMs + term * 30 * 86400000;
+  let effectiveEndMs = contractEndMs;
+  if (settledEndMap && /^(paid|fully paid|closed|repo)$/i.test(String(inst.status || '').trim())) {
+    const k = `${inst.branch_id || ''}::${String(inst.account_no || '').trim().toUpperCase()}`;
+    const closedDate = settledEndMap.get(k);
+    if (closedDate && closedDate >= saleDate) {
+      effectiveEndMs = Math.min(effectiveEndMs, new Date(`${closedDate}T00:00:00Z`).getTime() + 86400000);
+    }
+  }
+  const overlapStart = Math.max(startMs, saleMs);
+  const overlapEnd = Math.min(endNextMs, effectiveEndMs);
+  if (overlapEnd <= overlapStart) return 0;
+  const monthsEarned = Math.min(term, (overlapEnd - overlapStart) / (86400000 * 30));
+  return (fc / term) * monthsEarned;
+}
+
   if (pathname === '/api/receivables/summary') {
     const [, workerRec] = await Promise.all([
       ensureGhChunk(bundle, 'history-installments'),
@@ -1713,21 +1900,10 @@ async function staticGhApi(url, opts = {}) {
     const dueRows = (bundle.allPastDues || []).filter((d) => !branchId || d.branch_id === branchId);
     const repoRows = (bundle.allRepos || []).filter((r) => !branchId || r.branch_id === branchId);
     const payRows = (bundle.allPayments || []).filter((p) => !branchId || p.branch_id === branchId);
-    let totalPortfolio = 0, totalPrincipal = 0, totalDeposits = 0, totalMonthlyExpected = 0;
-    const branchMap = new Map(bundle.inventory.branches.map((b) => [b.id, { branchId: b.id, branchName: b.name, installmentCount: 0, portfolio: 0, principal: 0, monthlyExpected: 0, dueAccounts: 0 }]));
-    for (const i of instRows) {
-      totalPortfolio += i.amount; totalPrincipal += i.principal_amount;
-      totalDeposits += i.deposit; totalMonthlyExpected += i.monthly;
-      const bs = branchMap.get(i.branch_id);
-      if (bs) { bs.installmentCount++; bs.portfolio += i.amount; bs.principal += i.principal_amount; bs.monthlyExpected += Number(i.monthly) || 0; }
-    }
-    for (const d of dueRows) {
-      const bs = branchMap.get(d.branch_id);
-      if (bs) bs.dueAccounts++;
-    }
+    const ar = computeCurrentArMetrics(instRows, dueRows, branchId);
     return {
-      totals: { installmentCount: instRows.length, totalPortfolio, totalPrincipal, totalDeposits, totalMonthlyExpected, dueAccountsCount: dueRows.length },
-      byBranch: Array.from(branchMap.values()),
+      totals: ar.totals,
+      byBranch: ar.byBranch,
       pastDues: dueRows,
       installments: instRows,
       repos: repoRows,
@@ -9602,7 +9778,7 @@ function computeConsolidatedPnlMetrics(sd, start, end, badDebtOverride = null) {
       .filter((p) => (bid === 'ALL' || p.branch_id === bid))
       .reduce((s, p) => s + (Number(p.principal) || 0), 0);
     const downpayments = (sd.receivables?.installments || [])
-      .filter((inst) => (bid === 'ALL' || inst.branch_id === bid) && String(inst.sale_date || '').slice(0, 10) >= start && String(inst.sale_date || '').slice(0, 10) <= end)
+      .filter((inst) => !isInstCanceled(inst.status) && (bid === 'ALL' || inst.branch_id === bid) && String(inst.sale_date || '').slice(0, 10) >= start && String(inst.sale_date || '').slice(0, 10) <= end)
       .reduce((s, inst) => s + (Number(inst.deposit) || 0), 0);
     const recycledIn = principalCollected + c.gp + i.abWebCashInterest + downpayments;
     const capitalOut = i.estCogs + exp;
@@ -9677,12 +9853,10 @@ function computeReceivablesHealthMetrics(rec, paymentsInput = null) {
     if (p.customer_name) paidByName.set(nk, (paidByName.get(nk) || 0) + amt);
   }
 
-  for (const b of rec?.byBranch || []) {
-    if (expectedByBranch[b.branchId] != null && Number(b.monthlyExpected) > 0) {
-      expectedByBranch[b.branchId] = Number(b.monthlyExpected);
-    }
+  const arHealth = computeCurrentArMetrics(installments, pastDues);
+  for (const b of arHealth.byBranch) {
+    if (expectedByBranch[b.branchId] != null) expectedByBranch[b.branchId] = Number(b.monthlyExpected) || 0;
   }
-  const hasPrecomputedExp = branchIds.some((bid) => expectedByBranch[bid] > 0);
 
   const pdByKey = new Map();
   for (const pd of pastDues) {
@@ -9700,16 +9874,14 @@ function computeReceivablesHealthMetrics(rec, paymentsInput = null) {
   for (const inst of installments) {
     const bid = inst.branch_id;
     if (!cohortByBranch[bid]) continue;
-    if (!hasPrecomputedExp && !/closed|paid|void|cancel|repo/i.test(String(inst.status || ''))) {
-      expectedByBranch[bid] += Number(inst.monthly) || 0;
-    }
+    if (isInstSettled(inst.status)) continue;
     const saleDate = String(inst.sale_date || '').slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(saleDate)) continue;
     const ageDays = Math.round((dNow - new Date(`${saleDate}T00:00:00Z`).getTime()) / 86400000);
     if (ageDays < 35 || ageDays > 120) continue;
-    if (/closed|paid|void|cancel/i.test(String(inst.status || ''))) continue;
 
     cohortByBranch[bid].cohortCount++;
+    if (/^(partially paid|deposited)$/i.test(String(inst.status || '').trim())) continue;
     const ak = `${bid}::${String(inst.account_no || '').trim().toUpperCase()}`;
     const nk = `${bid}::${String(inst.customer_name || '').trim().toUpperCase()}`;
     const pd = (inst.account_no ? pdByKey.get(ak) : null) || (inst.customer_name ? pdByKey.get(nk) : null);
@@ -9835,11 +10007,10 @@ function computeBalanceSheetSnapshot(branchFilter = '') {
   }
 
   const rec = state.salesFullCache?.receivables || state.receivables || { pastDues: ghBundleCache?.allPastDues || [], installments: ghBundleCache?.allInstallments || [], repos: ghBundleCache?.allRepos || [] };
-  const scopedInst = (rec.installments || []).filter((i) => !branchFilter || i.branch_id === branchFilter);
-  const scopedPds = (rec.pastDues || []).filter((pd) => !branchFilter || pd.branch_id === branchFilter);
-  const grossPortfolio = scopedInst.reduce((s, i) => s + (Number(i.amount) || 0), 0);
-  const aging = computeAgingAllowance(scopedPds);
-  const netAr = Math.max(0, grossPortfolio - aging.requiredAllowance);
+  const arSnap = computeCurrentArMetrics(rec.installments || [], rec.pastDues || [], branchFilter);
+  const grossPortfolio = arSnap.totals.totalPortfolio;
+  const aging = arSnap.aging;
+  const netAr = arSnap.totals.netRealizable;
 
   const reposList = (rec.repos || state.quotasData?.repos || ghBundleCache?.allRepos || []).filter((r) => !branchFilter || r.branch_id === branchFilter);
   let repoResale = 0;
@@ -14408,15 +14579,17 @@ function computeAgingAllowance(pastDues = []) {
 function renderReceivables() {
   const data = state.receivables;
   if (!data) return;
-  const t = data.totals;
+  const globalBranchId = document.getElementById('globalBranch')?.value || '';
+  const ar = computeCurrentArMetrics(data.installments || [], data.pastDues || [], globalBranchId);
+  const t = ar.totals;
   const q = document.getElementById('recSearchInput').value.trim().toLowerCase();
-  const aging = computeAgingAllowance(data.pastDues || []);
+  const aging = ar.aging;
 
   document.getElementById('receivablesKpiGrid').innerHTML = `
     <div class="summary-box">
       INSTALLMENT PORTFOLIO
       <strong>${fmtCurrency(t.totalPortfolio)}</strong>
-      <span class="summary-note">Net Realizable: ${fmtCurrency(Math.max(0, t.totalPortfolio - aging.requiredAllowance))}</span>
+      <span class="summary-note">Net Realizable: ${fmtCurrency(t.netRealizable)}${t.allTimeOriginated > t.totalPortfolio ? ` • All-Time Released: ${fmtCurrency(t.allTimeOriginated)}` : ''}</span>
     </div>
     <div class="summary-box">
       PRINCIPAL FINANCED
@@ -14426,7 +14599,7 @@ function renderReceivables() {
     <div class="summary-box">
       EXPECTED MONTHLY
       <strong style="color:var(--green);">${fmtCurrency(t.totalMonthlyExpected)}</strong>
-      <span class="summary-note">${fmtNum(t.installmentCount)} active contract(s)</span>
+      <span class="summary-note">${fmtNum(t.activeCount)} open contract(s) (${fmtNum(t.installmentCount)} total)</span>
     </div>
     <div class="summary-box rec-aging-click" data-bucket="ALL" style="cursor:pointer;border-color:#f59e0b;" title="Click to view customer-by-customer allowance computation per branch">
       OPENING ALLOWANCE (AGING) ↗
@@ -14512,11 +14685,12 @@ function renderReceivables() {
     healthBody.innerHTML = showRows.map((r) => renderHealthRow(r, r.branchId === 'ALL')).join('');
   }
 
-  document.querySelector('#receivablesBranchTable tbody').innerHTML = data.byBranch
+  document.querySelector('#receivablesBranchTable tbody').innerHTML = (ar.hasLiveBalances ? ar.byBranch : data.byBranch)
+    .filter((b) => !globalBranchId || b.branchId === globalBranchId)
     .map((b) => `
       <tr>
         <td><strong>${b.branchName}</strong></td>
-        <td>${fmtNum(b.installmentCount)}</td>
+        <td>${fmtNum(b.activeCount ?? b.installmentCount)} <span class="small muted">/ ${fmtNum(b.installmentCount)}</span></td>
         <td><strong>${fmtCurrency(b.portfolio)}</strong></td>
         <td>${fmtCurrency(b.principal)}</td>
         <td><span class="badge badge-warn">${fmtNum(b.dueAccounts)}</span></td>
@@ -14823,6 +14997,7 @@ async function loadSalesSummary(forceRefresh = false) {
       api(`/api/activity?start=${encodeURIComponent(fetchStart)}&end=${encodeURIComponent(fetchEnd)}`).catch(() => ({ allMovements: [] })),
       api(`/api/finance/summary?start=${encodeURIComponent(fetchStart)}&end=${encodeURIComponent(fetchEnd)}`).catch(() => null),
       api('/api/receivables/summary').catch(() => null),
+      !state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve(),
     ]);
     state.salesFullCache = {
       ts: Date.now(),
@@ -14902,6 +15077,7 @@ function buildCashFlowEntries() {
     entries.push({ date: dt, branchId: tx.branch_id, kind: 'cash_sale', label: `Cash Sale • ${tx.order_no || ''}`, amount: amt });
   }
   for (const inst of c.receivables?.installments || []) {
+    if (isInstCanceled(inst.status)) continue;
     const dt = String(inst.sale_date || '').slice(0, 10);
     const amt = Number(inst.deposit) || 0;
     if (!dt || !bNames[inst.branch_id] || amt <= 0) continue;
@@ -15783,10 +15959,9 @@ function computeSalesInstStats(sd, start, end, finance, badDebtPct) {
   const allInst = sd.receivables?.installments || [];
   const allPastDues = sd.receivables?.pastDues || [];
 
-  const d1 = new Date(`${start}T00:00:00Z`);
-  const d2 = new Date(`${end}T00:00:00Z`);
-  const periodDays = Math.max(1, Math.round((d2 - d1) / 86400000) + 1);
-  const periodMonths = Math.max(0.1, periodDays / 30);
+  const d1Ms = new Date(`${start}T00:00:00Z`).getTime();
+  const d2NextMs = new Date(`${end}T00:00:00Z`).getTime() + 86400000;
+  const settledEndMap = buildSettledEndDateMap(sd.histFinance?.recentPayments || [], sd.receivables?.repos || []);
 
   const stats = {};
   for (const bid of branchIds) {
@@ -15814,11 +15989,9 @@ function computeSalesInstStats(sd, start, end, finance, badDebtPct) {
 
   for (const inst of allInst) {
     const bid = inst.branch_id;
-    if (!stats[bid]) continue;
+    if (!stats[bid] || isInstCanceled(inst.status)) continue;
     const s = stats[bid];
     const saleDate = String(inst.sale_date || '').slice(0, 10);
-    const term = Math.max(1, Number(inst.term) || 6);
-    const monthly = Number(inst.monthly) || 0;
     const principal = Number(inst.principal_amount) || 0;
     const deposit = Number(inst.deposit) || 0;
     const cashEquivSrp = deposit + principal > 0 ? deposit + principal : Number(inst.amount) || 0;
@@ -15834,23 +16007,7 @@ function computeSalesInstStats(sd, start, end, finance, badDebtPct) {
     }
 
     if (saleDate <= end) {
-      const startObj = new Date(`${saleDate}T00:00:00Z`);
-      const totalFinanceCharge = Math.max(0, monthly * term - principal);
-      const monthlyEarnedInt = totalFinanceCharge / term;
-      if (periodMonths <= 1.5) {
-        const monthsElapsed = (d2 - startObj) / (86400000 * 30);
-        if (monthsElapsed >= 0 && monthsElapsed <= term + 0.5) {
-          s.accruedInterest += monthlyEarnedInt * Math.min(periodMonths, 1);
-        }
-      } else {
-        const contractEndMs = startObj.getTime() + term * 30 * 86400000;
-        const overlapStart = Math.max(d1.getTime(), startObj.getTime());
-        const overlapEnd = Math.min(d2.getTime() + 86400000, contractEndMs);
-        if (overlapEnd > overlapStart) {
-          const monthsEarned = Math.min(term, (overlapEnd - overlapStart) / (86400000 * 30));
-          s.accruedInterest += monthlyEarnedInt * monthsEarned;
-        }
-      }
+      s.accruedInterest += computeAccruedInterestOverlap(inst, d1Ms, d2NextMs, settledEndMap);
     }
   }
 
@@ -16099,12 +16256,11 @@ function renderHistoricalRestatedNetIncome() {
   }
 
   // 2. Installment Merchandising GP + Monthly Accrued Interest per month
+  const histSettledEndMap = buildSettledEndDateMap(sd.histFinance?.recentPayments || [], sd.receivables?.repos || []);
   for (const inst of sd.receivables?.installments || []) {
-    if (!matchBranch(inst.branch_id)) continue;
+    if (!matchBranch(inst.branch_id) || isInstCanceled(inst.status)) continue;
     const saleDate = String(inst.sale_date || '').slice(0, 10);
     const saleMo = saleDate.slice(0, 7);
-    const term = Math.max(1, Number(inst.term) || 6);
-    const monthly = Number(inst.monthly) || 0;
     const principal = Number(inst.principal_amount) || 0;
     const deposit = Number(inst.deposit) || 0;
     const srp = deposit + principal > 0 ? deposit + principal : Number(inst.amount) || 0;
@@ -16115,16 +16271,12 @@ function renderHistoricalRestatedNetIncome() {
       rowMap.get(saleMo).instIncome += Math.max(0, srp - cost);
     }
 
-    const totalFc = Math.max(0, monthly * term - principal);
-    const moInt = totalFc / term;
-    const startObj = new Date(`${saleDate}T00:00:00Z`);
     for (const mo of months) {
       const [y, m] = mo.split('-').map(Number);
-      const moEnd = new Date(Date.UTC(y, m, 0));
-      const elapsed = (moEnd - startObj) / (86400000 * 30);
-      if (elapsed >= 0 && elapsed <= term + 0.5) {
-        rowMap.get(mo).instIncome += moInt;
-      }
+      const moStartMs = Date.UTC(y, m - 1, 1);
+      const moNextMs = Date.UTC(y, m, 1);
+      const acc = computeAccruedInterestOverlap(inst, moStartMs, moNextMs, histSettledEndMap);
+      if (acc > 0) rowMap.get(mo).instIncome += acc;
     }
   }
 
@@ -16268,6 +16420,7 @@ function renderSalesChartsTool() {
       ensure(k)[ev.branch_id].inst += ev.trueFinInc;
     }
     for (const inst of sd.receivables?.installments || []) {
+      if (isInstCanceled(inst.status)) continue;
       const k = keyOf(inst.sale_date);
       if (!validKey(k) || !['br-molave', 'br-tambulig', 'br-bonifacio'].includes(inst.branch_id)) continue;
       const dp = Number(inst.deposit) || 0;
@@ -17520,8 +17673,9 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
     }
   } else if (kind === 'installment') {
     const rawBd = document.getElementById('accrualBadDebtPct')?.value;
-  const badDebtPct = Math.max(0, Math.min(30, rawBd === '' || rawBd == null ? 5 : Number(rawBd))) / 100;
+    const badDebtPct = Math.max(0, Math.min(30, rawBd === '' || rawBd == null ? 5 : Number(rawBd))) / 100;
     const rows = (sd.receivables?.installments || []).filter((i) => {
+      if (isInstCanceled(i.status)) return false;
       const dt = String(i.sale_date || '').slice(0, 10);
       return dt >= sd.start && dt <= sd.end && matchBranch(i.branch_id);
     });
@@ -17545,16 +17699,12 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
       `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="3">TOTAL (${rows.length} contracts)</td><td>${fmtCurrency(sDp)}</td><td>${fmtCurrency(sPrin)}</td><td>${fmtCurrency(sSrp)}</td><td>${fmtCurrency(sCost)}</td><td style="color:var(--green);">${fmtCurrency(sGp)}</td></tr>`;
     formulaEl.innerHTML = `<strong>Formula:</strong> Merchandising GP = Cash-Equiv SRP (<code>${fmtCurrency(sSrp)}</code>) − Unit Cost (<code>${fmtCurrency(sCost)}</code>) = <strong>${fmtCurrency(sGp)}</strong>. Prospective Monthly Bad Debt (${(badDebtPct * 100).toFixed(1)}% of Principal <code>${fmtCurrency(sPrin)}</code>) = <strong>${fmtCurrency(sBd)}</strong>.`;
   } else if (kind === 'accrued_interest') {
-    const d1 = new Date(`${sd.start}T00:00:00Z`);
-    const d2 = new Date(`${sd.end}T00:00:00Z`);
-    const periodMonths = Math.max(0.1, (Math.max(1, Math.round((d2 - d1) / 86400000) + 1)) / 30);
-    const active = (sd.receivables?.installments || []).filter((i) => {
-      const dt = String(i.sale_date || '').slice(0, 10);
-      if (dt > sd.end || !matchBranch(i.branch_id)) return false;
-      const term = Math.max(1, Number(i.term) || 6);
-      const elapsed = (d2 - new Date(`${dt}T00:00:00Z`)) / (86400000 * 30);
-      return elapsed >= 0 && elapsed <= term + 0.5;
-    });
+    const d1Ms = new Date(`${sd.start}T00:00:00Z`).getTime();
+    const d2NextMs = new Date(`${sd.end}T00:00:00Z`).getTime() + 86400000;
+    const settledMap = buildSettledEndDateMap(sd.histFinance?.recentPayments || [], sd.receivables?.repos || []);
+    const active = (sd.receivables?.installments || [])
+      .map((i) => ({ ...i, _acc: computeAccruedInterestOverlap(i, d1Ms, d2NextMs, settledMap) }))
+      .filter((i) => matchBranch(i.branch_id) && i._acc > 0.005);
     let sFc = 0, sAcc = 0;
     thead.innerHTML = '<tr><th>Sale Date</th><th>Branch</th><th>Unit</th><th>Principal</th><th>Monthly × Term</th><th>Total Finance Chg</th><th>Period Accrued Int.</th></tr>';
     tbody.innerHTML =
@@ -17565,14 +17715,14 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
               const mo = Number(i.monthly) || 0;
               const prin = Number(i.principal_amount) || 0;
               const fc = Math.max(0, mo * term - prin);
-              const acc = (fc / term) * Math.min(periodMonths, 1);
+              const acc = i._acc;
               sFc += fc; sAcc += acc;
               return `<tr><td>${i.sale_date}</td><td>${bNames[i.branch_id] || i.branch_name || ''}</td><td><strong>${i.unit}</strong></td><td>${fmtCurrency(prin)}</td><td>${fmtCurrency(mo)} × ${term}m</td><td>${fmtCurrency(fc)}</td><td style="color:var(--green);"><strong>${fmtCurrency(acc)}</strong></td></tr>`;
             })
             .join('')
         : '<tr><td colspan="7" class="muted">No active installment contracts accruing interest in this period.</td></tr>') +
       `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="5">TOTAL (${active.length} active contracts)</td><td>${fmtCurrency(sFc)}</td><td style="color:var(--green);">${fmtCurrency(sAcc)}</td></tr>`;
-    formulaEl.innerHTML = `<strong>Accrual Formula:</strong> Monthly Interest = <code>((Monthly × Term) − Principal) ÷ Term</code> × Period Factor (${Math.min(periodMonths, 1).toFixed(2)} mo) = <strong>${fmtCurrency(sAcc)}</strong>.`;
+    formulaEl.innerHTML = `<strong>Accrual Formula:</strong> Proportional overlap across active non-canceled term days: <code>((Monthly × Term − Principal) ÷ Term) × (Overlap Days ÷ 30)</code> = <strong>${fmtCurrency(sAcc)}</strong>.`;
   } else if (kind === 'expenses') {
     const exps = (sd.finance?.recentExpenses || []).filter((e) => matchBranch(e.branch_id));
     let sAmt = 0;

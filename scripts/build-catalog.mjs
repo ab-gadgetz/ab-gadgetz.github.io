@@ -845,6 +845,16 @@ async function main() {
       if (Array.isArray(prevBundle?.portal_online_payments)) {
         prevOnlinePayments = prevBundle.portal_online_payments;
       }
+      if (Array.isArray(prevBundle?.allPayments) && prevBundle.allPayments.length > 0) {
+        const payKey = (p) => p?.pay_id
+          ? `id:${p.pay_id}`
+          : `${p.branch_id || ''}|${String(p.payment_date || '').slice(0, 10)}|${String(p.account_no || '').trim().toUpperCase()}|${Math.round(Number(p.amount) || 0)}`;
+        const pMap = new Map(allPayments.map((p) => [payKey(p), p]));
+        for (const p of prevBundle.allPayments) {
+          if (p?.payment_date) pMap.set(payKey(p), p);
+        }
+        allPayments = [...pMap.values()];
+      }
       if (prevBundle?.liveSynced && Array.isArray(prevBundle.inventory?.items)) {
         for (const item of prevBundle.inventory.items) {
           for (const b of BRANCHES) {
@@ -929,7 +939,23 @@ async function main() {
         allInstallments = fetchedInstallments.sort((a, b) => String(b.sale_date).localeCompare(String(a.sale_date)));
       }
       if (fetchedPayments.length > 0) {
-        allPayments = fetchedPayments.sort((a, b) => String(b.payment_date).localeCompare(String(a.payment_date)));
+        const minFetchedPayDate = fetchedPayments.reduce((min, p) => {
+          const d = String(p.payment_date || '').slice(0, 10);
+          return d && (!min || d < min) ? d : min;
+        }, '');
+        const payBoundaryKey = (p) => `${p.branch_id || ''}|${String(p.payment_date || '').slice(0, 10)}|${String(p.account_no || '').trim().toUpperCase()}|${Math.round(Number(p.amount) || 0)}`;
+        const boundaryKeys = new Set(
+          fetchedPayments
+            .filter((p) => String(p.payment_date || '').slice(0, 10) === minFetchedPayDate)
+            .map(payBoundaryKey)
+        );
+        const priorPayments = minFetchedPayDate
+          ? allPayments.filter((p) => {
+              const d = String(p.payment_date || '').slice(0, 10);
+              return d && (d < minFetchedPayDate || (d === minFetchedPayDate && !boundaryKeys.has(payBoundaryKey(p))));
+            })
+          : [];
+        allPayments = [...priorPayments, ...fetchedPayments].sort((a, b) => String(b.payment_date).localeCompare(String(a.payment_date)));
       }
       if (fetchedExpenses.length > 0) {
         allExpenses = fetchedExpenses.sort((a, b) => String(b.expense_date).localeCompare(String(a.expense_date)));
@@ -1547,7 +1573,7 @@ async function main() {
   const cutoff120d = new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
   const keepInCoreInst = (i) =>
     String(i.sale_date || '') >= cutoff120d ||
-    !/^(paid|fully paid|closed|cancelled|void|repo)/i.test(String(i.status || '').trim());
+    !/^(paid|fully paid|closed|canceled|cancelled|void|repo)$/i.test(String(i.status || '').trim());
   const recentInstallments = (adminBundle.allInstallments || []).filter(keepInCoreInst);
   const historyInstallments = (adminBundle.allInstallments || []).filter((i) => !keepInCoreInst(i));
   const staffBundle = {
