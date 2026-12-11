@@ -224,6 +224,9 @@ let workerQuotasCache = null;
 let workerQuotasFetchedAt = 0;
 let workerPhotosCache = null;
 let workerPhotosFetchedAt = 0;
+const workerKvCache = new Map();
+const CLOUD_KV_TIMERS = new Map();
+const CLOUD_KV_MEM = new Map();
 
 const ghChunkCache = new Map();
 const ghChunkPromises = new Map();
@@ -369,6 +372,9 @@ async function fetchWorkerState(key, force = false) {
   if (!force && isPhotos && workerPhotosCache && Date.now() - workerPhotosFetchedAt < 25000) {
     return workerPhotosCache;
   }
+  const cachedKv = !force ? workerKvCache.get(key) : null;
+  if (cachedKv && Date.now() - cachedKv.ts < 25000) return cachedKv.data;
+
   const data = await fetchWorkerJson(`/api/state/${encodeURIComponent(key)}?_=${Date.now()}`, {}, 8000);
   if (isFollowups && data && typeof data === 'object') {
     workerFollowupsCache = data;
@@ -379,6 +385,8 @@ async function fetchWorkerState(key, force = false) {
   } else if (isPhotos && data && typeof data === 'object') {
     workerPhotosCache = data;
     workerPhotosFetchedAt = Date.now();
+  } else if (data && typeof data === 'object') {
+    workerKvCache.set(key, { data, ts: Date.now() });
   }
   return data;
 }
@@ -394,8 +402,128 @@ async function putWorkerState(key, value) {
   } else if (key === 'branch_quotas') {
     workerQuotasCache = value;
     workerQuotasFetchedAt = Date.now();
+  } else if (value && typeof value === 'object') {
+    workerKvCache.set(key, { data: value, ts: Date.now() });
   }
   return res;
+}
+
+function readLocalJson(storageKey, fallback = null) {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLocalJson(storageKey, value) {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(value));
+  } catch {}
+}
+
+async function syncCloudKvState(workerKey, storageKey, { force = false, onApplied } = {}) {
+  const localObj = readLocalJson(storageKey, null);
+  const localTs = Date.parse(localObj?.updatedAt || 0) || 0;
+  try {
+    const remote = await fetchWorkerState(workerKey, force).catch(() => null);
+    if (remote && typeof remote === 'object') {
+      const remoteTs = Date.parse(remote.updatedAt || 0) || 0;
+      const remoteHasData = remoteTs > 0 || Object.keys(remote).some((k) => k !== 'updatedAt');
+      if (remoteHasData && (remoteTs >= localTs || localTs === 0)) {
+        writeLocalJson(storageKey, remote);
+        CLOUD_KV_MEM.set(workerKey, remote);
+        if (typeof onApplied === 'function') onApplied(remote);
+        return remote;
+      }
+      if (localObj && Object.keys(localObj).length > 0 && (!remoteHasData || localTs > remoteTs)) {
+        putWorkerState(workerKey, { ...localObj, updatedAt: localObj.updatedAt || new Date().toISOString() }).catch(() => {});
+      }
+    }
+  } catch {}
+  return localObj;
+}
+
+function saveCloudKvState(workerKey, storageKey, obj, { immediate = false } = {}) {
+  if (!obj || typeof obj !== 'object') return null;
+  const payload = { ...obj, updatedAt: new Date().toISOString() };
+  writeLocalJson(storageKey, payload);
+  CLOUD_KV_MEM.set(workerKey, payload);
+  const prevTimer = CLOUD_KV_TIMERS.get(workerKey);
+  if (prevTimer) clearTimeout(prevTimer);
+  if (immediate) {
+    putWorkerState(workerKey, payload).catch(() => {});
+    return payload;
+  }
+  CLOUD_KV_TIMERS.set(
+    workerKey,
+    setTimeout(() => {
+      CLOUD_KV_TIMERS.delete(workerKey);
+      const latest = CLOUD_KV_MEM.get(workerKey) || payload;
+      putWorkerState(workerKey, latest).catch(() => {});
+    }, 650)
+  );
+  return payload;
+}
+
+function getCfOnlineAdjMap() {
+  const raw = readLocalJson('ab_cf_online_adj_v1', {});
+  return raw?.entries && typeof raw.entries === 'object' ? raw.entries : (raw && typeof raw === 'object' ? raw : {});
+}
+
+function saveCfOnlineAdjMap(entriesMap) {
+  saveCloudKvState('cf_online_adj', 'ab_cf_online_adj_v1', { entries: entriesMap }, { immediate: true });
+}
+
+function getCfRemittancesMap() {
+  const raw = readLocalJson('ab_cf_remittances_v1', {});
+  return raw?.entries && typeof raw.entries === 'object' ? raw.entries : (raw && typeof raw === 'object' ? raw : {});
+}
+
+function saveCfRemittancesMap(entriesMap) {
+  saveCloudKvState('cf_remittances', 'ab_cf_remittances_v1', { entries: entriesMap }, { immediate: true });
+}
+
+function getEquitySnapshotsMap() {
+  const raw = readLocalJson('ab_equity_snapshots_v1', {});
+  return raw?.snapshots && typeof raw.snapshots === 'object' ? raw.snapshots : {};
+}
+
+function saveEquitySnapshotsMap(snapshotsMap) {
+  return saveCloudKvState('equity_snapshots', 'ab_equity_snapshots_v1', { snapshots: snapshotsMap }, { immediate: true });
+}
+
+async function syncFinancialCloudStores(force = false) {
+  await Promise.all([
+    syncCloudKvState('order_funds', 'abg_order_funds_v1', {
+      force,
+      onApplied: (remote) => {
+        state.orderFunds = remote;
+        if (state.activeTab === 'inventory' && state.activeInvTool === 'restock') renderOrderFundsPanel();
+        if (state.activeTab === 'finance' && typeof renderFinanceExecutivePanels === 'function') renderFinanceExecutivePanels();
+      },
+    }),
+    syncCloudKvState('cf_online_adj', 'ab_cf_online_adj_v1', {
+      force,
+      onApplied: () => {
+        if (state.activeTab === 'cashflow') renderCashFlow();
+      },
+    }),
+    syncCloudKvState('cf_remittances', 'ab_cf_remittances_v1', {
+      force,
+      onApplied: () => {
+        if (state.activeTab === 'cashflow') renderCashFlow();
+        if (state.activeTab === 'finance' && typeof renderFinanceExecutivePanels === 'function') renderFinanceExecutivePanels();
+      },
+    }),
+    syncCloudKvState('equity_snapshots', 'ab_equity_snapshots_v1', {
+      force,
+      onApplied: () => {
+        if (state.activeTab === 'finance' && typeof renderFinanceExecutivePanels === 'function') renderFinanceExecutivePanels();
+      },
+    }),
+  ]);
 }
 
 function entryTsMs(x) {
@@ -990,7 +1118,9 @@ async function staticGhApi(url, opts = {}) {
     workerFollowupsFetchedAt = 0;
     workerQuotasFetchedAt = 0;
     workerPhotosFetchedAt = 0;
+    workerKvCache.clear();
     state._quotasLoadedAt = 0;
+    syncFinancialCloudStores(true).catch(() => {});
     const [b, rec] = await Promise.all([
       getGhBundle(true),
       fetchWorkerLiveReceivables(true).catch(() => null),
@@ -1581,13 +1711,15 @@ async function staticGhApi(url, opts = {}) {
     const branchId = u.searchParams.get('branchId') || '';
     const instRows = (bundle.allInstallments || []).filter((i) => !branchId || i.branch_id === branchId);
     const dueRows = (bundle.allPastDues || []).filter((d) => !branchId || d.branch_id === branchId);
+    const repoRows = (bundle.allRepos || []).filter((r) => !branchId || r.branch_id === branchId);
+    const payRows = (bundle.allPayments || []).filter((p) => !branchId || p.branch_id === branchId);
     let totalPortfolio = 0, totalPrincipal = 0, totalDeposits = 0, totalMonthlyExpected = 0;
-    const branchMap = new Map(bundle.inventory.branches.map((b) => [b.id, { branchId: b.id, branchName: b.name, installmentCount: 0, portfolio: 0, principal: 0, dueAccounts: 0 }]));
+    const branchMap = new Map(bundle.inventory.branches.map((b) => [b.id, { branchId: b.id, branchName: b.name, installmentCount: 0, portfolio: 0, principal: 0, monthlyExpected: 0, dueAccounts: 0 }]));
     for (const i of instRows) {
       totalPortfolio += i.amount; totalPrincipal += i.principal_amount;
       totalDeposits += i.deposit; totalMonthlyExpected += i.monthly;
       const bs = branchMap.get(i.branch_id);
-      if (bs) { bs.installmentCount++; bs.portfolio += i.amount; bs.principal += i.principal_amount; }
+      if (bs) { bs.installmentCount++; bs.portfolio += i.amount; bs.principal += i.principal_amount; bs.monthlyExpected += Number(i.monthly) || 0; }
     }
     for (const d of dueRows) {
       const bs = branchMap.get(d.branch_id);
@@ -1598,6 +1730,8 @@ async function staticGhApi(url, opts = {}) {
       byBranch: Array.from(branchMap.values()),
       pastDues: dueRows,
       installments: instRows,
+      repos: repoRows,
+      payments: payRows,
     };
   }
   if (pathname === '/api/supplier-catalog') {
@@ -6534,21 +6668,25 @@ async function downloadReorderPlanExcel(overrideOrder = null) {
 }
 
 async function loadPlanning() {
-  try {
-    const [planning, budget, act] = await Promise.all([
-      api('/api/planning'),
-      api('/api/budget'),
-      state.planningActivity ? Promise.resolve(state.planningActivity) : api('/api/activity?start=2024-01-01&end=2099-12-31').catch(() => null),
-      loadSavedPurchaseOrders(),
-      loadAbDeliveries(),
-      loadSupplierCatalog(),
-    ]);
-    state.planning = planning;
-    state.budget = budget;
-    if (act) state.planningActivity = act;
-  } catch {
-    await Promise.all([loadSavedPurchaseOrders(), loadAbDeliveries()]);
-  }
+  await Promise.all([
+    syncCloudKvState('order_funds', 'abg_order_funds_v1', {
+      onApplied: (remote) => { state.orderFunds = remote; },
+    }),
+    ...(() => {
+      try {
+        return [
+          api('/api/planning').then((v) => { state.planning = v; }).catch(() => {}),
+          api('/api/budget').then((v) => { state.budget = v; }).catch(() => {}),
+          (state.planningActivity ? Promise.resolve(state.planningActivity) : api('/api/activity?start=2024-01-01&end=2099-12-31').catch(() => null)).then((act) => { if (act) state.planningActivity = act; }),
+          loadSavedPurchaseOrders(),
+          loadAbDeliveries(),
+          loadSupplierCatalog(),
+        ];
+      } catch {
+        return [loadSavedPurchaseOrders(), loadAbDeliveries()];
+      }
+    })(),
+  ]);
   if (IS_STATIC_GH && reconcileStaticOrdersWithDeliveries() > 0) {
     await loadSavedPurchaseOrders();
   }
@@ -6589,12 +6727,9 @@ function getOrderFundsState() {
   return state.orderFunds;
 }
 
-function saveOrderFundsState() {
-  try {
-    localStorage.setItem('abg_order_funds_v1', JSON.stringify(getOrderFundsState()));
-  } catch {
-    // ignore
-  }
+function saveOrderFundsState(immediate = false) {
+  const cur = getOrderFundsState();
+  state.orderFunds = saveCloudKvState('order_funds', 'abg_order_funds_v1', cur, { immediate }) || cur;
 }
 
 function parseMoneyInput(val) {
@@ -6757,14 +6892,14 @@ function renderOrderFundsPanel() {
           row.deposited = false;
           f.metrobank = Math.max(0, Number(((Number(f.metrobank) || 0) - amt).toFixed(2)));
         }
-        saveOrderFundsState();
+        saveOrderFundsState(true);
         renderOrderFundsPanel();
       });
     });
     uList.querySelectorAll('.fund-undep-del').forEach((el) => {
       el.addEventListener('click', (e) => {
         f.undeposited.splice(Number(e.target.dataset.idx), 1);
-        saveOrderFundsState();
+        saveOrderFundsState(true);
         renderOrderFundsPanel();
       });
     });
@@ -9416,121 +9551,681 @@ document.getElementById('saveCostBtn')?.addEventListener('click', async () => {
   } catch (err) { msg.textContent = err.message; }
 });
 
-async function loadFinance() {
-  const start = document.getElementById('finStart').value;
-  const end = document.getElementById('finEnd').value;
+function getPreviousMatchingRange(start, end) {
+  const s = String(start || '').slice(0, 10);
+  const e = String(end || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !/^\d{4}-\d{2}-\d{2}$/.test(e)) {
+    return { start: '', end: '', label: 'Prior Period' };
+  }
+  const sYm = s.slice(0, 7);
+  const eYm = e.slice(0, 7);
+  if (sYm === eYm && s.endsWith('-01')) {
+    const [yr, mo] = sYm.split('-').map(Number);
+    const curMonthEnd = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+    const prevDate = new Date(Date.UTC(yr, mo - 2, 1));
+    const pYm = prevDate.toISOString().slice(0, 7);
+    const pLast = new Date(Date.UTC(prevDate.getUTCFullYear(), prevDate.getUTCMonth() + 1, 0)).getUTCDate();
+    const eDay = Math.min(Number(e.slice(8, 10)) || pLast, pLast);
+    const prevEnd = Number(e.slice(8, 10)) >= curMonthEnd
+      ? `${pYm}-${String(pLast).padStart(2, '0')}`
+      : `${pYm}-${String(eDay).padStart(2, '0')}`;
+    return { start: `${pYm}-01`, end: prevEnd, label: `${pYm}-01 → ${prevEnd}` };
+  }
+  const d1 = new Date(`${s}T00:00:00Z`).getTime();
+  const d2 = new Date(`${e}T00:00:00Z`).getTime();
+  const spanDays = Math.max(1, Math.round((d2 - d1) / 86400000) + 1);
+  const pEndMs = d1 - 86400000;
+  const pStartMs = pEndMs - (spanDays - 1) * 86400000;
+  const pStart = new Date(pStartMs).toISOString().slice(0, 10);
+  const pEnd = new Date(pEndMs).toISOString().slice(0, 10);
+  return { start: pStart, end: pEnd, label: `${pStart} → ${pEnd}` };
+}
+
+function computeConsolidatedPnlMetrics(sd, start, end, badDebtOverride = null) {
+  if (!sd) return null;
+  const rawBd = badDebtOverride != null ? badDebtOverride : document.getElementById('accrualBadDebtPct')?.value;
+  const badDebtPct = Math.max(0, Math.min(30, rawBd === '' || rawBd == null ? 5 : Number(rawBd))) / 100;
+  const fin = buildScopedFinanceFromCache(sd.histFinance, start, end);
+  const cashData = computeSalesCashStats(sd, start, end, fin);
+  const instData = computeSalesInstStats(sd, start, end, fin, badDebtPct);
+  const branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio'];
+  const finByBranch = new Map((fin?.byBranch || []).map((b) => [b.branchId, b]));
+
+  const buildCol = (bid, c, i, exp, finRec) => {
+    const instContrib = i.merchGp + i.accruedInterest + (i.penalties || 0) - (i.detectedRebates || 0) - i.badDebtProvision;
+    const totalGrossContrib = c.gp + instContrib;
+    const realAccrualNet = totalGrossContrib - exp;
+    const cashBasisTotalGross = c.gp + i.merchGp + i.abWebCashInterest;
+    const realCashInterestNet = cashBasisTotalGross - exp;
+    const collections = Number(finRec?.collections) || 0;
+    const principalCollected = (fin.recentPayments || [])
+      .filter((p) => (bid === 'ALL' || p.branch_id === bid))
+      .reduce((s, p) => s + (Number(p.principal) || 0), 0);
+    const downpayments = (sd.receivables?.installments || [])
+      .filter((inst) => (bid === 'ALL' || inst.branch_id === bid) && String(inst.sale_date || '').slice(0, 10) >= start && String(inst.sale_date || '').slice(0, 10) <= end)
+      .reduce((s, inst) => s + (Number(inst.deposit) || 0), 0);
+    const recycledIn = principalCollected + c.gp + i.abWebCashInterest + downpayments;
+    const capitalOut = i.estCogs + exp;
+    return {
+      branchId: bid,
+      cashGross: c.gross,
+      cashDisc: c.disc,
+      cashNet: c.net,
+      cashCogs: c.cogs,
+      cashGp: c.gp,
+      instRev: i.contractSales,
+      instCogs: i.estCogs,
+      instGp: i.merchGp,
+      accruedInt: i.accruedInterest,
+      penalties: i.penalties || 0,
+      detectedRebates: i.detectedRebates || 0,
+      unrecordedPrincipalLoss: i.unrecordedPrincipalLoss || 0,
+      badDebt: i.badDebtProvision,
+      openingAllowance: i.openingAllowance || 0,
+      instContrib,
+      totalGrossContrib,
+      expenses: exp,
+      realAccrualNet,
+      abWebCashInt: i.abWebCashInterest,
+      realCashInterestNet,
+      collections,
+      principalCollected,
+      downpayments,
+      abWebCashInflow: downpayments + c.net + collections,
+      recycledIn,
+      capitalOut,
+      loanPoolNet: recycledIn - capitalOut,
+    };
+  };
+
+  const byBranch = {};
+  for (const bid of branchIds) {
+    const finRec = finByBranch.get(bid);
+    byBranch[bid] = buildCol(bid, cashData.stats[bid], instData.stats[bid], Number(finRec?.expenses) || 0, finRec);
+  }
+  const totExp = branchIds.reduce((s, bid) => s + byBranch[bid].expenses, 0);
+  const totCollections = branchIds.reduce((s, bid) => s + byBranch[bid].collections, 0);
+  const total = buildCol('ALL', cashData.tot, instData.tot, totExp, { collections: totCollections });
+  return { byBranch, total, cashData, instData, fin, badDebtPct };
+}
+
+function computeReceivablesHealthMetrics(rec, paymentsInput = null) {
+  const branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio'];
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const installments = rec?.installments || [];
+  const pastDues = rec?.pastDues || [];
+  const repos = rec?.repos || state.quotasData?.repos || ghBundleCache?.allRepos || [];
+  const payments = paymentsInput || rec?.payments || state.salesFullCache?.histFinance?.recentPayments || ghBundleCache?.allPayments || [];
+
+  const curYm = todayStr.slice(0, 7);
+  const dNow = new Date(`${todayStr}T00:00:00Z`).getTime();
+
+  const paidByAcct = new Map();
+  const paidByName = new Map();
+  const paidMonthByBranch = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+  const expectedByBranch = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+
+  for (const p of payments) {
+    const bid = p.branch_id;
+    const amt = (Number(p.amount) || 0) + (Number(p.penalties) || 0);
+    if (String(p.payment_date || '').slice(0, 7) === curYm && paidMonthByBranch[bid] != null) {
+      paidMonthByBranch[bid] += amt;
+    }
+    const ak = `${bid}::${String(p.account_no || '').trim().toUpperCase()}`;
+    const nk = `${bid}::${String(p.customer_name || '').trim().toUpperCase()}`;
+    if (p.account_no) paidByAcct.set(ak, (paidByAcct.get(ak) || 0) + amt);
+    if (p.customer_name) paidByName.set(nk, (paidByName.get(nk) || 0) + amt);
+  }
+
+  for (const b of rec?.byBranch || []) {
+    if (expectedByBranch[b.branchId] != null && Number(b.monthlyExpected) > 0) {
+      expectedByBranch[b.branchId] = Number(b.monthlyExpected);
+    }
+  }
+  const hasPrecomputedExp = branchIds.some((bid) => expectedByBranch[bid] > 0);
+
+  const pdByKey = new Map();
+  for (const pd of pastDues) {
+    const bid = pd.branch_id;
+    if (pd.account_no) pdByKey.set(`${bid}::${String(pd.account_no).trim().toUpperCase()}`, pd);
+    if (pd.customer_name) pdByKey.set(`${bid}::${String(pd.customer_name).trim().toUpperCase()}`, pd);
+  }
+
+  const cohortByBranch = {};
+  for (const bid of branchIds) {
+    cohortByBranch[bid] = { cohortCount: 0, fpdCount: 0, fpdBal: 0, repoCount: 0, repoMatchedCount: 0, repoUnpaidBal: 0, repoResaleTotal: 0, repoCashResaleAll: 0, repoLoss: 0 };
+  }
+  const fpdAccounts = [];
+
+  for (const inst of installments) {
+    const bid = inst.branch_id;
+    if (!cohortByBranch[bid]) continue;
+    if (!hasPrecomputedExp && !/closed|paid|void|cancel|repo/i.test(String(inst.status || ''))) {
+      expectedByBranch[bid] += Number(inst.monthly) || 0;
+    }
+    const saleDate = String(inst.sale_date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(saleDate)) continue;
+    const ageDays = Math.round((dNow - new Date(`${saleDate}T00:00:00Z`).getTime()) / 86400000);
+    if (ageDays < 35 || ageDays > 120) continue;
+    if (/closed|paid|void|cancel/i.test(String(inst.status || ''))) continue;
+
+    cohortByBranch[bid].cohortCount++;
+    const ak = `${bid}::${String(inst.account_no || '').trim().toUpperCase()}`;
+    const nk = `${bid}::${String(inst.customer_name || '').trim().toUpperCase()}`;
+    const pd = (inst.account_no ? pdByKey.get(ak) : null) || (inst.customer_name ? pdByKey.get(nk) : null);
+    const paidSum = (inst.account_no ? (paidByAcct.get(ak) || 0) : 0) || (inst.customer_name ? (paidByName.get(nk) || 0) : 0);
+    const daysDue = pd ? getEffectiveDaysDue(pd) : 0;
+    const prinRef = Number(inst.principal_amount) || Number(inst.amount) || 0;
+    const curBal = Number(pd?.balance) || 0;
+    if (pd && daysDue >= 15 && paidSum <= 0 && (prinRef <= 0 || curBal >= prinRef * 0.9)) {
+      cohortByBranch[bid].fpdCount++;
+      cohortByBranch[bid].fpdBal += curBal;
+      fpdAccounts.push({
+        branch_id: bid,
+        branch_name: branchNames[bid],
+        sale_date: saleDate,
+        account_no: inst.account_no || pd.account_no || '',
+        customer_name: inst.customer_name || pd.customer_name || '',
+        unit: inst.unit || pd.unit || '',
+        days_due: daysDue,
+        balance: curBal,
+      });
+    }
+  }
+
+  const instByAcct = new Map();
+  for (const inst of installments) {
+    if (!inst.account_no) continue;
+    const k = `${inst.branch_id || ''}::${String(inst.account_no).trim().toUpperCase()}`;
+    if (!instByAcct.has(k)) instByAcct.set(k, inst);
+  }
+  const prinPaidByAcct = new Map();
+  for (const p of payments) {
+    if (!p.account_no) continue;
+    const k = `${p.branch_id || ''}::${String(p.account_no).trim().toUpperCase()}`;
+    prinPaidByAcct.set(k, (prinPaidByAcct.get(k) || 0) + (Number(p.principal) || 0));
+  }
+
+  for (const r of repos) {
+    const bid = r.branch_id;
+    if (!cohortByBranch[bid]) continue;
+    const b = cohortByBranch[bid];
+    b.repoCount++;
+    const row = typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r, pdByKey, instByAcct) : { cashPrice: 0 };
+    const cashVal = Number(row.cashPrice) || 0;
+    b.repoCashResaleAll += cashVal;
+
+    const k = `${bid}::${String(r.account_no || '').trim().toUpperCase()}`;
+    const pd = pdByKey.get(k);
+    const inst = instByAcct.get(k);
+    let unpaidBal = Number(r.balance) > 0 ? Number(r.balance) : (Number(pd?.balance) > 0 ? Number(pd.balance) : 0);
+    if (unpaidBal <= 0 && inst && Number(inst.principal_amount) > 0) {
+      unpaidBal = Math.max(0, (Number(inst.principal_amount) || 0) - (prinPaidByAcct.get(k) || 0));
+    }
+    if (unpaidBal > 0) {
+      b.repoMatchedCount++;
+      b.repoUnpaidBal += unpaidBal;
+      b.repoResaleTotal += cashVal;
+      b.repoLoss += Math.max(0, unpaidBal - cashVal);
+    }
+  }
+
+  const rows = branchIds.map((bid) => {
+    const b = cohortByBranch[bid];
+    const expMo = expectedByBranch[bid];
+    const colMo = paidMonthByBranch[bid];
+    return {
+      branchId: bid,
+      branchName: branchNames[bid],
+      ...b,
+      fpdPct: b.cohortCount > 0 ? (b.fpdCount / b.cohortCount) * 100 : 0,
+      collectedMo: colMo,
+      expectedMo: expMo,
+      efficiencyPct: expMo > 0 ? (colMo / expMo) * 100 : 0,
+      repoLossPct: b.repoUnpaidBal > 0 ? (b.repoLoss / b.repoUnpaidBal) * 100 : 0,
+    };
+  });
+
+  const tot = rows.reduce(
+    (acc, r) => {
+      acc.cohortCount += r.cohortCount;
+      acc.fpdCount += r.fpdCount;
+      acc.fpdBal += r.fpdBal;
+      acc.collectedMo += r.collectedMo;
+      acc.expectedMo += r.expectedMo;
+      acc.repoCount += r.repoCount;
+      acc.repoMatchedCount += r.repoMatchedCount;
+      acc.repoUnpaidBal += r.repoUnpaidBal;
+      acc.repoResaleTotal += r.repoResaleTotal;
+      acc.repoCashResaleAll += r.repoCashResaleAll;
+      acc.repoLoss += r.repoLoss;
+      return acc;
+    },
+    { branchId: 'ALL', branchName: 'All Branches', cohortCount: 0, fpdCount: 0, fpdBal: 0, collectedMo: 0, expectedMo: 0, repoCount: 0, repoMatchedCount: 0, repoUnpaidBal: 0, repoResaleTotal: 0, repoCashResaleAll: 0, repoLoss: 0 }
+  );
+  tot.fpdPct = tot.cohortCount > 0 ? (tot.fpdCount / tot.cohortCount) * 100 : 0;
+  tot.efficiencyPct = tot.expectedMo > 0 ? (tot.collectedMo / tot.expectedMo) * 100 : 0;
+  tot.repoLossPct = tot.repoUnpaidBal > 0 ? (tot.repoLoss / tot.repoUnpaidBal) * 100 : 0;
+
+  return { rows, total: tot, fpdAccounts, curYm };
+}
+
+function computeBalanceSheetSnapshot(branchFilter = '') {
+  const funds = getOrderFundsState();
+  const ft = computeOrderFundsTotals(funds);
+  const bankCash = (Number(funds.metrobank) || 0) + (Number(funds.maribank) || 0) + (Number(funds.gcash) || 0);
+  const undepositedCash = ft.undeposited;
+
+  const invItems = state.inventory?.items || ghBundleCache?.inventory?.items || [];
+  const invBranches = state.inventory?.branches || ghBundleCache?.inventory?.branches || [
+    { id: 'br-molave' }, { id: 'br-tambulig' }, { id: 'br-bonifacio' },
+  ];
+  const targetBids = branchFilter ? [branchFilter] : invBranches.map((b) => b.id);
+  let inventoryCost = 0;
+  let inventoryUnits = 0;
+  for (const item of invItems) {
+    const unitCost = Number(item.cost_price) || 0;
+    for (const bid of targetBids) {
+      const qty = Number(item.byBranch?.[bid]?.qtyOnHand) || 0;
+      if (qty > 0) {
+        inventoryUnits += qty;
+        inventoryCost += qty * unitCost;
+      }
+    }
+  }
+
+  const rec = state.salesFullCache?.receivables || state.receivables || { pastDues: ghBundleCache?.allPastDues || [], installments: ghBundleCache?.allInstallments || [], repos: ghBundleCache?.allRepos || [] };
+  const scopedInst = (rec.installments || []).filter((i) => !branchFilter || i.branch_id === branchFilter);
+  const scopedPds = (rec.pastDues || []).filter((pd) => !branchFilter || pd.branch_id === branchFilter);
+  const grossPortfolio = scopedInst.reduce((s, i) => s + (Number(i.amount) || 0), 0);
+  const aging = computeAgingAllowance(scopedPds);
+  const netAr = Math.max(0, grossPortfolio - aging.requiredAllowance);
+
+  const reposList = (rec.repos || state.quotasData?.repos || ghBundleCache?.allRepos || []).filter((r) => !branchFilter || r.branch_id === branchFilter);
+  let repoResale = 0;
+  for (const r of reposList) {
+    const row = typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r) : { cashPrice: 0 };
+    repoResale += Number(row.cashPrice) || 0;
+  }
+
+  const cashScopeNote = branchFilter ? '(Company-wide bank/bills)' : '';
+  const totalAssets = bankCash + undepositedCash + inventoryCost + netAr + repoResale;
+  const ccBills = (funds.creditCards || []).reduce((s, c) => s + (Number(c.amount) || 0), 0);
+  const otherBills = (funds.deductions || []).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+  const totalLiabilities = ccBills + otherBills;
+  const netEquity = totalAssets - totalLiabilities;
+
+  const snaps = getEquitySnapshotsMap();
+  const prevKeys = Object.keys(snaps).filter((k) => /^\d{4}-\d{2}$/.test(k) && k < todayStr.slice(0, 7)).sort((a, b) => b.localeCompare(a));
+  const lastSnapKey = prevKeys[0] || Object.keys(snaps).filter((k) => /^\d{4}-\d{2}$/.test(k)).sort((a, b) => b.localeCompare(a))[0] || '';
+  const lastSnap = lastSnapKey ? snaps[lastSnapKey] : null;
+  const equityDelta = lastSnap ? netEquity - (Number(lastSnap.netEquity) || 0) : null;
+
+  return {
+    asOf: todayStr,
+    bankCash,
+    undepositedCash,
+    inventoryCost,
+    inventoryUnits,
+    grossPortfolio,
+    agingAllowance: aging.requiredAllowance,
+    netAr,
+    repoResale,
+    repoCount: reposList.length,
+    totalAssets,
+    ccBills,
+    otherBills,
+    totalLiabilities,
+    netEquity,
+    cashScopeNote,
+    lastSnapKey,
+    lastSnap,
+    equityDelta,
+  };
+}
+
+function computeBreakEvenAnalysis(sd, targetYm, branchFilter = '') {
+  const [yr, mo] = targetYm.split('-').map(Number);
+  const daysInMo = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+  const curDay = targetYm === todayStr.slice(0, 7) ? Math.min(daysInMo, Number(todayStr.slice(8, 10)) || 1) : daysInMo;
+  const remainingDays = Math.max(0, daysInMo - curDay);
+
+  const mStart = `${targetYm}-01`;
+  const mEnd = targetYm === todayStr.slice(0, 7) ? todayStr : `${targetYm}-${String(daysInMo).padStart(2, '0')}`;
+  const mPnl = computeConsolidatedPnlMetrics(sd, mStart, mEnd);
+  const mCol = mPnl ? (branchFilter && mPnl.byBranch[branchFilter] ? mPnl.byBranch[branchFilter] : mPnl.total) : null;
+
+  const prevDt = new Date(Date.UTC(yr, mo - 2, 1));
+  const pYm = prevDt.toISOString().slice(0, 7);
+  const pDays = new Date(Date.UTC(prevDt.getUTCFullYear(), prevDt.getUTCMonth() + 1, 0)).getUTCDate();
+  const pPnl = computeConsolidatedPnlMetrics(sd, `${pYm}-01`, `${pYm}-${String(pDays).padStart(2, '0')}`);
+  const pCol = pPnl ? (branchFilter && pPnl.byBranch[branchFilter] ? pPnl.byBranch[branchFilter] : pPnl.total) : null;
+
+  const gpMtd = Number(mCol?.totalGrossContrib) || 0;
+  const opExMtd = Number(mCol?.expenses) || 0;
+  const projectedFullOpEx = (targetYm === todayStr.slice(0, 7) && (Number(pCol?.expenses) || 0) > opExMtd)
+    ? Number(pCol.expenses)
+    : opExMtd;
+  const pctActualCovered = opExMtd > 0 ? Math.min(200, (gpMtd / opExMtd) * 100) : (gpMtd > 0 ? 100 : 0);
+  const pctProjCovered = projectedFullOpEx > 0 ? Math.min(200, (gpMtd / projectedFullOpEx) * 100) : (gpMtd > 0 ? 100 : 0);
+  const remainingToBreakEven = Math.max(0, projectedFullOpEx - gpMtd);
+  const neededPerDay = remainingDays > 0 ? remainingToBreakEven / remainingDays : remainingToBreakEven;
+  const dailyAvgGp = curDay > 0 ? gpMtd / curDay : gpMtd;
+
+  return {
+    targetYm,
+    pYm,
+    curDay,
+    daysInMo,
+    remainingDays,
+    gpMtd,
+    opExMtd,
+    projectedFullOpEx,
+    pctActualCovered,
+    pctProjCovered,
+    remainingToBreakEven,
+    neededPerDay,
+    dailyAvgGp,
+    mtdNet: gpMtd - opExMtd,
+    projectedMonthNet: (dailyAvgGp * daysInMo) - projectedFullOpEx,
+  };
+}
+
+function renderFinanceExecutivePanels() {
+  const bsEl = document.getElementById('financeBalanceSheetCard');
+  const beEl = document.getElementById('financeBreakEvenCard');
+  const branchFilter = document.getElementById('finBranchFilter')?.value ?? (document.getElementById('globalBranch')?.value || '');
+  const end = document.getElementById('finEnd')?.value || todayStr;
+  const sd = state.finSalesContext || state.salesData;
+
+  if (bsEl) {
+    const bs = computeBalanceSheetSnapshot(branchFilter);
+    const deltaHtml = bs.lastSnap
+      ? `<span style="font-size:11px;font-weight:700;color:${bs.equityDelta >= 0 ? 'var(--green)' : 'var(--danger)'};">${bs.equityDelta >= 0 ? '▲' : '▼'} ${fmtCurrency(Math.abs(bs.equityDelta))} vs ${bs.lastSnapKey}</span>`
+      : '<span class="small muted">Save your 1st snapshot to track monthly growth</span>';
+
+    bsEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <div>
+          <h3 style="margin:0;color:var(--gold-bright);">Business Net Worth (Balance Sheet)</h3>
+          <div style="margin-top:3px;">${deltaHtml}</div>
+        </div>
+        <button type="button" id="finSaveEquitySnapBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;" title="Save current Net Worth snapshot for ${todayStr.slice(0, 7)} in Cloudflare D1">📸 Save Snapshot</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr auto;gap:5px 12px;font-size:12px;margin-bottom:10px;">
+        <span class="muted">Bank &amp; GCash ${bs.cashScopeNote}</span><strong>${fmtCurrency(bs.bankCash)}</strong>
+        <span class="muted">Undeposited Branch Cash ${bs.cashScopeNote}</span><strong>${fmtCurrency(bs.undepositedCash)}</strong>
+        <span class="muted">Inventory at Cost (${fmtNum(bs.inventoryUnits)} pcs)</span><strong>${fmtCurrency(bs.inventoryCost)}</strong>
+        <span class="muted">Net Collectible AR <span class="small muted">(${fmtCurrency(bs.grossPortfolio)} − ${fmtCurrency(bs.agingAllowance)} allow.)</span></span><strong>${fmtCurrency(bs.netAr)}</strong>
+        <span class="muted">Repo Resale Value (${fmtNum(bs.repoCount)} units)</span><strong>${fmtCurrency(bs.repoResale)}</strong>
+        <span style="border-top:1px solid var(--border-soft);padding-top:4px;font-weight:700;">TOTAL BUSINESS ASSETS</span><strong style="border-top:1px solid var(--border-soft);padding-top:4px;color:var(--green);">${fmtCurrency(bs.totalAssets)}</strong>
+        <span class="muted">Less: Credit Cards &amp; Bills ${bs.cashScopeNote}</span><strong style="color:var(--danger);">−${fmtCurrency(bs.totalLiabilities)}</strong>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-radius:8px;background:rgba(214,190,122,0.12);border:1px solid rgba(214,190,122,0.45);">
+        <strong style="font-size:12.5px;color:#dfd09b;">EST. BUSINESS NET EQUITY</strong>
+        <strong style="font-size:16px;color:var(--gold-bright);">${fmtCurrency(bs.netEquity)}</strong>
+      </div>
+    `;
+    bsEl.querySelector('#finSaveEquitySnapBtn')?.addEventListener('click', () => {
+      const snaps = { ...getEquitySnapshotsMap() };
+      const ym = todayStr.slice(0, 7);
+      snaps[ym] = {
+        date: todayStr,
+        bankCash: bs.bankCash,
+        undepositedCash: bs.undepositedCash,
+        inventoryCost: bs.inventoryCost,
+        netAr: bs.netAr,
+        repoResale: bs.repoResale,
+        totalAssets: bs.totalAssets,
+        totalLiabilities: bs.totalLiabilities,
+        netEquity: bs.netEquity,
+      };
+      saveEquitySnapshotsMap(snaps);
+      renderFinanceExecutivePanels();
+    });
+  }
+
+  if (beEl && sd) {
+    const targetYm = end.slice(0, 7);
+    const be = computeBreakEvenAnalysis(sd, targetYm, branchFilter);
+    const barPct = Math.min(100, Math.round(be.pctProjCovered));
+    const pnl = state.finLastPnl;
+    const col = pnl ? (branchFilter && pnl.byBranch[branchFilter] ? pnl.byBranch[branchFilter] : pnl.total) : null;
+    beEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div>
+          <h3 style="margin:0;color:var(--gold-bright);">Monthly Break-Even &amp; Cash Pace (${be.targetYm})</h3>
+          <span class="small muted">Day ${be.curDay} of ${be.daysInMo} • Avg Daily Gross Contrib: <strong>${fmtCurrency(be.dailyAvgGp)}</strong>/day</span>
+        </div>
+        <span class="badge ${be.pctProjCovered >= 100 ? 'badge-ok' : 'badge-warn'}">${be.pctProjCovered.toFixed(0)}% Covered</span>
+      </div>
+      <div style="height:10px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;margin-bottom:8px;">
+        <div style="height:100%;width:${barPct}%;background:${be.pctProjCovered >= 100 ? 'var(--green)' : 'var(--gold)'};border-radius:999px;"></div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr auto;gap:5px 12px;font-size:12px;margin-bottom:10px;">
+        <span class="muted">MTD Gross Contribution <span class="small muted">(Cash + Inst + Int − BD)</span></span><strong style="color:var(--green);">${fmtCurrency(be.gpMtd)}</strong>
+        <span class="muted">Actual MTD OpEx (so far)</span><strong style="color:var(--danger);">−${fmtCurrency(be.opExMtd)}</strong>
+        <span class="muted">Est. Full-Month OpEx <span class="small muted">(vs ${be.pYm} actual)</span></span><strong>${fmtCurrency(be.projectedFullOpEx)}</strong>
+        <span class="muted">${be.remainingToBreakEven > 0 ? `Still needed (${be.remainingDays}d left)` : 'Surplus above Full-Mo OpEx'}</span>
+        <strong style="color:${be.remainingToBreakEven > 0 ? '#f59e0b' : 'var(--green)'};">${be.remainingToBreakEven > 0 ? `${fmtCurrency(be.remainingToBreakEven)} (${fmtCurrency(be.neededPerDay)}/day)` : `+${fmtCurrency(Math.max(0, be.gpMtd - be.projectedFullOpEx))} ✓`}</strong>
+      </div>
+      ${col ? `
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid var(--border-soft);font-size:12px;">
+        <div>
+          <div style="font-weight:700;">Loan Pool Cash Recycling (${sd.start} → ${sd.end})</div>
+          <div class="small muted">Returned ${fmtCurrency(col.recycledIn)} vs. New Credit Cost + OpEx ${fmtCurrency(col.capitalOut)}</div>
+        </div>
+        <strong style="color:${col.loanPoolNet >= 0 ? 'var(--green)' : '#f59e0b'};font-size:13.5px;">${col.loanPoolNet >= 0 ? '+' : '−'}${fmtCurrency(Math.abs(col.loanPoolNet))}</strong>
+      </div>` : ''}
+    `;
+  }
+}
+
+async function loadFinance(forceRefresh = false) {
+  const start = document.getElementById('finStart').value || monthStartStr;
+  const end = document.getElementById('finEnd').value || todayStr;
   const finBranchEl = document.getElementById('finBranchFilter');
   const globalBranch = document.getElementById('globalBranch').value;
   const branchId = finBranchEl ? finBranchEl.value : globalBranch;
-  // Fetch all branches for comparative table, plus apply branchId filter for KPIs & details
-  const [allData, scopedData] = await Promise.all([
-    api(`/api/finance/summary?start=${start}&end=${end}`),
-    branchId ? api(`/api/finance/summary?start=${start}&end=${end}&branchId=${branchId}`) : Promise.resolve(null),
-  ]);
-  const data = scopedData || allData;
 
-  const t = data.totals;
+  await Promise.all([
+    loadSalesSummary(forceRefresh),
+    syncFinancialCloudStores(forceRefresh).catch(() => {}),
+    (!state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve()),
+    (!state.receivables ? loadReceivables().catch(() => {}) : Promise.resolve()),
+  ]);
+
+  const cache = state.salesFullCache;
+  if (!cache) return;
+  const sd = {
+    start,
+    end,
+    transactions: cache.transactions || [],
+    allMovements: cache.allMovements || [],
+    finance: buildScopedFinanceFromCache(cache.histFinance, start, end),
+    histFinance: cache.histFinance,
+    receivables: cache.receivables,
+  };
+  state.finSalesContext = sd;
+
+  const pnl = computeConsolidatedPnlMetrics(sd, start, end);
+  state.finLastPnl = pnl;
+  const activeCol = (branchId && pnl?.byBranch?.[branchId]) ? pnl.byBranch[branchId] : pnl.total;
+
+  const expRowsCur = (cache.histFinance?.recentExpenses || []).filter(
+    (e) => e.expense_date >= start && e.expense_date <= end && (!branchId || e.branch_id === branchId)
+  );
+  const payRowsCur = (cache.histFinance?.recentPayments || []).filter(
+    (p) => p.payment_date >= start && p.payment_date <= end && (!branchId || p.branch_id === branchId)
+  );
+
+  const prevRange = getPreviousMatchingRange(start, end);
+  const expRowsPrev = prevRange.start
+    ? (cache.histFinance?.recentExpenses || []).filter(
+        (e) => e.expense_date >= prevRange.start && e.expense_date <= prevRange.end && (!branchId || e.branch_id === branchId)
+      )
+    : [];
+
   document.getElementById('financeKpiGrid').innerHTML = `
     <div class="summary-box">
       CASH + COLLECTIONS INFLOW
-      <strong>${fmtCurrency(t.abWebCashInflow ?? t.collections)}</strong>
-      <span class="summary-note">Cash Sales: ${fmtCurrency(t.cashNetSales || 0)} • DP: ${fmtCurrency(t.downpayments || 0)} • Coll: ${fmtCurrency(t.collections)}</span>
+      <strong>${fmtCurrency(activeCol.abWebCashInflow)}</strong>
+      <span class="summary-note">Cash: ${fmtCurrency(activeCol.cashNet)} • DP: ${fmtCurrency(activeCol.downpayments)} • Coll: ${fmtCurrency(activeCol.collections)}</span>
     </div>
     <div class="summary-box">
-      CASH GROSS PROFIT + FIN. INCOME
-      <strong style="color:var(--green);">${fmtCurrency((t.cashGrossProfit || 0) + t.financingIncome)}</strong>
-      <span class="summary-note">Cash GP: ${fmtCurrency(t.cashGrossProfit || 0)} • Fin. Inc: ${fmtCurrency(t.financingIncome)}</span>
+      TOTAL GROSS CONTRIBUTION
+      <strong style="color:var(--green);">${fmtCurrency(activeCol.totalGrossContrib)}</strong>
+      <span class="summary-note">Cash GP: ${fmtCurrency(activeCol.cashGp)} • Inst + Int − BD: ${fmtCurrency(activeCol.instContrib)}</span>
     </div>
     <div class="summary-box">
-      TOTAL OPERATING EXPENSES
-      <strong style="color:var(--danger);">${fmtCurrency(t.expenses)}</strong>
-      <span class="summary-note">${data.expensesByType.length} expense categories</span>
+      SHARED OPERATING EXPENSES
+      <strong style="color:var(--danger);">${fmtCurrency(activeCol.expenses)}</strong>
+      <span class="summary-note">${expRowsCur.length} expense voucher(s) • Cash Ref: ${fmtCurrency(activeCol.realCashInterestNet)}</span>
     </div>
     <div class="summary-box" style="border-color:var(--gold);">
-      NET INCOME (CASH GP + FIN − EXP)
-      <strong style="color:${(t.properNetIncome ?? t.netCashFlow) >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(t.properNetIncome ?? t.netCashFlow)}</strong>
-      <span class="summary-note">Net Cash Flow: ${fmtCurrency(t.netCashFlow)}</span>
+      REAL CONSOLIDATED NET INCOME
+      <strong style="color:${activeCol.realAccrualNet >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(activeCol.realAccrualNet)}</strong>
+      <span class="summary-note">Unified w/ Consolidated P&amp;L (Accrual)</span>
     </div>
   `;
 
-  // Render Comparative Income Statement
+  renderFinanceExecutivePanels();
+
   const stmtTbody = document.querySelector('#financeIncomeStmtTable tbody');
   const noteEl = document.getElementById('financeAnalysisNote');
-  if (stmtTbody && allData) {
-    const byId = new Map((allData.byBranch || []).map((b) => [b.branchId, b]));
-    const bon = byId.get('br-bonifacio') || {};
-    const mol = byId.get('br-molave') || {};
-    const tam = byId.get('br-tambulig') || {};
-    const tot = allData.totals || {};
-
-    const cols = branchId
-      ? [byId.get(branchId) || tot]
-      : [mol, tam, bon, tot];
+  if (stmtTbody && pnl) {
+    const branchCols = branchId
+      ? [pnl.byBranch[branchId] || pnl.total]
+      : [pnl.byBranch['br-molave'], pnl.byBranch['br-tambulig'], pnl.byBranch['br-bonifacio'], pnl.total];
+    const colBranches = branchId
+      ? [branchId]
+      : ['br-molave', 'br-tambulig', 'br-bonifacio', 'ALL'];
+    const branchLabelMap = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
 
     const theadRow = document.querySelector('#financeIncomeStmtTable thead tr');
     if (theadRow) {
       theadRow.innerHTML = branchId
-        ? `<th>Income Statement Line Item</th><th>${(byId.get(branchId)?.branchName || 'Selected Branch')}</th>`
-        : `<th>Income Statement Line Item</th><th>Molave</th><th>Tambulig</th><th>Bonifacio</th><th>Total (All Branches)</th>`;
+        ? `<th>Unified P&amp;L Line Item</th><th>${branchLabelMap[branchId] || 'Selected Branch'}</th>`
+        : `<th>Unified P&amp;L Line Item</th><th>Molave</th><th>Tambulig</th><th>Bonifacio</th><th>Total (All Branches)</th>`;
     }
 
-    const rowHtml = (label, getter, opts = {}) => {
+    const rowHtml = (label, fn, opts = {}) => {
       const style = opts.bold ? 'font-weight:700;background:rgba(255,255,255,0.03);' : '';
-      const valColor = opts.color || '';
-      return `<tr style="${style}"><td>${label}</td>${cols
-        .map((c) => {
-          const v = Number(getter(c)) || 0;
-          const clr = opts.autoColor ? (v >= 0 ? 'var(--green)' : 'var(--danger)') : valColor;
-          return `<td ${clr ? `style="color:${clr};"` : ''}>${opts.bold ? `<strong>${fmtCurrency(v)}</strong>` : fmtCurrency(v)}</td>`;
+      const drill = opts.drill || 'cash';
+      return `<tr style="${style}"><td>${label}</td>${branchCols
+        .map((c, idx) => {
+          const v = Number(fn(c)) || 0;
+          const bid = colBranches[idx];
+          const clr = opts.autoColor ? (v >= 0 ? 'var(--green)' : 'var(--danger)') : opts.color || '';
+          const dAttrs = `class="sales-drill-cell" data-drill-kind="${drill}" data-drill-branch="${bid}" data-drill-label="${label.replace(/"/g, '&quot;')}" title="Click to inspect supporting computation" style="cursor:pointer;text-decoration:underline dotted;${clr ? `color:${clr};` : ''}"`;
+          return `<td ${dAttrs}>${opts.bold ? `<strong>${fmtCurrency(v)}</strong>` : fmtCurrency(v)}</td>`;
         })
         .join('')}</tr>`;
     };
 
     stmtTbody.innerHTML = [
-      rowHtml('Gross Cash Sales (SRP)', (c) => c.cashGrossSrp),
-      rowHtml('Less: Cash Sales Discounts', (c) => -(c.cashDiscount || 0), { color: 'var(--muted)' }),
-      rowHtml('Net Cash Sales', (c) => c.cashNetSales, { bold: true }),
-      rowHtml('Less: Cash Cost of Goods Sold (FIFO)', (c) => -(c.cashCogs || 0), { color: 'var(--danger)' }),
-      rowHtml('Cash Sales Gross Profit', (c) => c.cashGrossProfit, { bold: true, color: 'var(--green)' }),
-      rowHtml('Add: Financing / Interest Income (Int + Pen − Rebates)', (c) => c.financingIncome, { color: 'var(--green)' }),
-      rowHtml('Total Recognized Gross Profit (Cash GP + Fin. Income)', (c) => (c.cashGrossProfit || 0) + (c.financingIncome || 0), { bold: true }),
-      rowHtml('Less: Operating Expenses', (c) => -(c.expenses || 0), { color: 'var(--danger)' }),
-      rowHtml('Net Operating Income (excl. Installment Unit Profit)', (c) => c.properNetIncome, { bold: true, autoColor: true }),
-      rowHtml('Memo: Installment Contract Sales (New Accounts)', (c) => c.installmentSales, { color: 'var(--muted)' }),
-      rowHtml('Memo: Downpayments Collected', (c) => c.downpayments, { color: 'var(--muted)' }),
-      rowHtml('Memo: Installment Payments Collected', (c) => c.collections, { color: 'var(--muted)' }),
-      rowHtml('Memo: AB Web "Gross Sales" (Total Cash Inflow = DP + Cash + Coll)', (c) => c.abWebCashInflow, { bold: true, color: 'var(--gold-bright)' }),
+      rowHtml('A. Gross Cash Sales (SRP)', (c) => c.cashGross, { drill: 'cash' }),
+      rowHtml('   Less: Cash Sales Discounts', (c) => -c.cashDisc, { color: 'var(--muted)', drill: 'cash' }),
+      rowHtml('   = Net Cash Sales', (c) => c.cashNet, { bold: true, drill: 'cash' }),
+      rowHtml('   Less: Cash Cost of Goods Sold (FIFO)', (c) => -c.cashCogs, { color: 'var(--danger)', drill: 'cash' }),
+      rowHtml('   = True Cash Sales Gross Profit', (c) => c.cashGp, { bold: true, color: 'var(--green)', drill: 'cash' }),
+      rowHtml('B. Installment Sales Revenue (Cash-Equiv SRP)', (c) => c.instRev, { drill: 'installment' }),
+      rowHtml('   Less: Est. Installment Unit COGS', (c) => -c.instCogs, { color: 'var(--danger)', drill: 'installment' }),
+      rowHtml('   = Installment Merchandising Gross Profit', (c) => c.instGp, { color: 'var(--green)', drill: 'installment' }),
+      rowHtml('   Add: Accrued Interest Income (Monthly Earned, Gross)', (c) => c.accruedInt, { color: 'var(--green)', drill: 'accrued_interest' }),
+      rowHtml('   Add: Late Payment Penalties Collected', (c) => c.penalties, { color: 'var(--green)', drill: 'penalties' }),
+      rowHtml('   Less: Early-Payment Rebates (2.5% Auto-Detected)', (c) => -c.detectedRebates, { color: '#f59e0b', drill: 'rebates_detected' }),
+      rowHtml(`   Less: Monthly Bad Debt Provision (${(pnl.badDebtPct * 100).toFixed(1)}% New Prin.)`, (c) => -c.badDebt, { color: '#f59e0b', drill: 'installment' }),
+      rowHtml('C. Total Consolidated Gross Contribution (A + B)', (c) => c.totalGrossContrib, { bold: true, drill: 'cash' }),
+      rowHtml('D. Less: Operating Expenses', (c) => -c.expenses, { color: 'var(--danger)', drill: 'expenses' }),
+      rowHtml('E. REAL CONSOLIDATED NET INCOME (Accrual Method)', (c) => c.realAccrualNet, { bold: true, autoColor: true, drill: 'expenses' }),
+      rowHtml('Reference: Net Income (Cash-Collected Interest Basis)', (c) => c.realCashInterestNet, { bold: true, color: 'var(--gold-bright)', drill: 'cash_interest' }),
+      rowHtml('Memo: AB Web "Gross Sales" (Cash Inflow = DP + Cash + Coll)', (c) => c.abWebCashInflow, { color: 'var(--muted)', drill: 'cash' }),
     ].join('');
 
     if (noteEl) {
-      noteEl.innerHTML = `<strong>Auditor Note on AB Web Differences:</strong> AB Web's dashboard labels <strong>Downpayments + Cash Sales + Installment Collections</strong> (${fmtCurrency(tot.abWebCashInflow)}) as <em>"GROSS SALES"</em> — that is actually <strong>Total Cash Inflow</strong>, not Revenue (it double-counts installment principal). Above is the proper Income Statement separating <strong>Cash Sales Revenue</strong>, <strong>FIFO COGS</strong>, <strong>Financing Income</strong>, and <strong>Operating Expenses</strong>.`;
+      noteEl.innerHTML = `<strong>Unified Audit Note:</strong> <strong>FINANCE &amp; P&amp;L</strong> now uses the exact same accrual &amp; 2.5% rebate-adjusted engine as <strong>SALES → Consolidated P&amp;L</strong> (${start} → ${end}). Real Accrual Net Income = <strong style="color:${activeCol.realAccrualNet >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(activeCol.realAccrualNet)}</strong> (vs. AB Web Cash Inflow of ${fmtCurrency(activeCol.abWebCashInflow)}, which includes installment principal return).`;
     }
   }
 
-  document.querySelector('#financeBranchTable tbody').innerHTML = data.byBranch
-    .map((b) => `
-      <tr>
-        <td><strong>${b.branchName}</strong></td>
-        <td>${fmtCurrency(b.collections)}</td>
-        <td style="color:var(--green);">${fmtCurrency(b.financingIncome)}</td>
-        <td style="color:var(--danger);">${fmtCurrency(b.expenses)}</td>
-        <td><strong style="color:${b.netCashFlow >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(b.netCashFlow)}</strong></td>
-      </tr>`)
+  document.querySelector('#financeBranchTable tbody').innerHTML = ['br-molave', 'br-tambulig', 'br-bonifacio']
+    .map((bid) => {
+      const c = pnl.byBranch[bid];
+      const names = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+      const cashNetFlow = c.abWebCashInflow - c.expenses;
+      return `
+        <tr>
+          <td><strong>${names[bid]}</strong></td>
+          <td>${fmtCurrency(c.collections)}</td>
+          <td style="color:var(--green);">${fmtCurrency(c.realAccrualNet)}<div class="small muted">GP: ${fmtCurrency(c.totalGrossContrib)}</div></td>
+          <td style="color:var(--danger);">${fmtCurrency(c.expenses)}</td>
+          <td><strong style="color:${cashNetFlow >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(cashNetFlow)}</strong></td>
+        </tr>`;
+    })
     .join('');
 
-  document.querySelector('#financeExpenseTypeTable tbody').innerHTML = data.expensesByType.length
-    ? data.expensesByType
-        .map((e) => `<tr><td>${e.expenseType}</td><td><strong>${fmtCurrency(e.amount)}</strong></td></tr>`)
-        .join('')
-    : '<tr><td colspan="2" class="muted">No expenses synced for this date range yet.</td></tr>';
+  // Upgraded Expenses by Category × Branch + Prior Period MoM Variance
+  const expCatMap = new Map();
+  const ensureCat = (cat) => {
+    const k = String(cat || 'General').trim() || 'General';
+    if (!expCatMap.has(k)) {
+      expCatMap.set(k, { expenseType: k, 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, total: 0, prev: 0 });
+    }
+    return expCatMap.get(k);
+  };
+  for (const e of expRowsCur) {
+    const row = ensureCat(e.expense_type);
+    const amt = Number(e.amount) || 0;
+    if (row[e.branch_id] != null) row[e.branch_id] += amt;
+    row.total += amt;
+  }
+  for (const e of expRowsPrev) {
+    const row = ensureCat(e.expense_type);
+    row.prev += Number(e.amount) || 0;
+  }
+  const expMatrix = Array.from(expCatMap.values())
+    .filter((r) => r.total > 0 || r.prev > 0)
+    .sort((a, b) => b.total - a.total);
+  state.finExpenseMatrix = { rows: expMatrix, prevRange };
 
-  document.querySelector('#financePaymentsTable tbody').innerHTML = data.recentPayments.length
-    ? data.recentPayments
+  const gpBase = Math.max(1, Number(activeCol.totalGrossContrib) || 0);
+  const expTbody = document.querySelector('#financeExpenseTypeTable tbody');
+  if (expTbody) {
+    expTbody.innerHTML = expMatrix.length
+      ? expMatrix
+          .map((e) => {
+            const diff = e.total - e.prev;
+            const pctChange = e.prev > 0 ? (diff / e.prev) * 100 : (e.total > 0 ? 100 : 0);
+            const isSpike = (e.prev > 0 && diff / e.prev >= 0.25 && diff >= 500) || (e.prev === 0 && e.total >= 1500);
+            const gpPct = activeCol.totalGrossContrib > 0 ? `${((e.total / gpBase) * 100).toFixed(1)}% GP` : '';
+            const varHtml = isSpike
+              ? `<span style="color:#fca5a5;font-weight:700;">▲ +${e.prev > 0 ? `${pctChange.toFixed(0)}%` : fmtCurrency(diff)} Spike</span>`
+              : e.prev > 0
+                ? `<span style="color:${diff <= 0 ? 'var(--green)' : '#cbd5e1'};">${diff >= 0 ? '+' : '−'}${Math.abs(pctChange).toFixed(0)}%</span>`
+                : '<span class="muted">New</span>';
+            return `
+              <tr class="sales-drill-cell" data-drill-kind="expense_category" data-drill-branch="${branchId || 'ALL'}" data-drill-label="Expense: ${e.expenseType.replace(/"/g, '&quot;')}" data-drill-mode="${e.expenseType.replace(/"/g, '&quot;')}" style="cursor:pointer;" title="Click to view itemized ${e.expenseType} vouchers">
+                <td><strong style="text-decoration:underline dotted;">${e.expenseType}</strong></td>
+                <td>${fmtCurrency(e['br-molave'])}</td>
+                <td>${fmtCurrency(e['br-tambulig'])}</td>
+                <td>${fmtCurrency(e['br-bonifacio'])}</td>
+                <td style="color:var(--danger);"><strong>${fmtCurrency(e.total)}</strong></td>
+                <td class="muted">${fmtCurrency(e.prev)}</td>
+                <td>${varHtml}${gpPct ? `<div class="small muted">${gpPct}</div>` : ''}</td>
+              </tr>`;
+          })
+          .join('')
+      : '<tr><td colspan="7" class="muted">No expenses synced for this date range yet.</td></tr>';
+  }
+
+  document.querySelector('#financePaymentsTable tbody').innerHTML = payRowsCur.length
+    ? payRowsCur
+        .slice(0, 60)
         .map((p) => `
           <tr>
             <td>${p.payment_date}</td>
-            <td>${p.branch_name}</td>
-            <td><strong>${p.customer_name}</strong><div class="small muted">${p.account_no}</div></td>
+            <td>${p.branch_name || ''}</td>
+            <td><strong>${p.customer_name || ''}</strong><div class="small muted">${p.account_no || ''}</div></td>
             <td><strong>${fmtCurrency(p.amount)}</strong></td>
             <td>${fmtCurrency(p.principal)}</td>
             <td style="color:var(--green);">${fmtCurrency(p.interest)}</td>
@@ -9538,14 +10233,15 @@ async function loadFinance() {
         .join('')
     : '<tr><td colspan="6" class="muted">No payments synced yet (click Sync Now).</td></tr>';
 
-  document.querySelector('#financeExpensesTable tbody').innerHTML = data.recentExpenses.length
-    ? data.recentExpenses
+  document.querySelector('#financeExpensesTable tbody').innerHTML = expRowsCur.length
+    ? expRowsCur
+        .slice(0, 80)
         .map((e) => `
           <tr>
             <td>${e.expense_date}</td>
-            <td>${e.branch_name}</td>
-            <td>${e.expense_type}</td>
-            <td>${e.particular}</td>
+            <td>${e.branch_name || ''}</td>
+            <td>${e.expense_type || ''}</td>
+            <td>${e.particular || ''}</td>
             <td style="color:var(--danger);"><strong>${fmtCurrency(e.amount)}</strong></td>
           </tr>`)
         .join('')
@@ -13778,6 +14474,44 @@ function renderReceivables() {
     });
   }
 
+  const healthBody = document.querySelector('#receivablesHealthTable tbody');
+  const calibBadge = document.getElementById('receivablesRepoCalibBadge');
+  if (healthBody) {
+    const health = computeReceivablesHealthMetrics(data);
+    state.lastRecHealth = health;
+    if (calibBadge) {
+      calibBadge.textContent = health.total.repoMatchedCount > 0
+        ? `Matched Repo Loss: ${health.total.repoLossPct.toFixed(1)}% (${fmtNum(health.total.repoMatchedCount)}/${fmtNum(health.total.repoCount)} repos) vs 5.0% Reserve`
+        : `${fmtNum(health.total.repoCount)} Repos • Est. Cash Resale: ${fmtCurrency(health.total.repoCashResaleAll)}`;
+    }
+    const renderHealthRow = (r, isTotal = false) => {
+      const fpdColor = r.fpdPct >= 15 ? 'var(--danger)' : r.fpdPct >= 8 ? '#f59e0b' : 'var(--green)';
+      const effColor = r.efficiencyPct >= 85 ? 'var(--green)' : r.efficiencyPct >= 65 ? '#dfd09b' : '#f59e0b';
+      const lossText = r.repoMatchedCount > 0
+        ? `${fmtCurrency(r.repoLoss)} loss (${r.repoLossPct.toFixed(1)}%)<div class="small muted">Bal ${fmtCurrency(r.repoUnpaidBal)} vs Resale ${fmtCurrency(r.repoResaleTotal)} (${r.repoMatchedCount}/${r.repoCount})</div>`
+        : `<span class="muted">Resale Est. ${fmtCurrency(r.repoCashResaleAll)}</span><div class="small muted">Unpaid bal. N/A (${r.repoCount})</div>`;
+      return `
+        <tr${isTotal ? ' style="background:rgba(255,255,255,0.04);font-weight:700;"' : ''}>
+          <td><strong>${r.branchName}</strong></td>
+          <td>${fmtNum(r.cohortCount)} accounts</td>
+          <td class="sales-drill-cell" data-drill-kind="fpd_list" data-drill-branch="${r.branchId}" data-drill-label="1st-Payment Defaults (${r.branchName})" style="cursor:pointer;" title="Click to inspect FPD customer accounts">
+            <strong style="color:${fpdColor};text-decoration:underline dotted;">${fmtNum(r.fpdCount)} (${r.fpdPct.toFixed(1)}%)</strong>
+            ${r.fpdBal > 0 ? `<div class="small muted">${fmtCurrency(r.fpdBal)} bal</div>` : ''}
+          </td>
+          <td>
+            <strong style="color:${effColor};">${r.efficiencyPct.toFixed(1)}%</strong>
+            <div class="small muted">${fmtCurrency(r.collectedMo)} / ${fmtCurrency(r.expectedMo)}</div>
+          </td>
+          <td>${fmtNum(r.repoCount)}</td>
+          <td>${lossText}</td>
+        </tr>`;
+    };
+    const showRows = document.getElementById('globalBranch')?.value
+      ? health.rows.filter((r) => r.branchId === document.getElementById('globalBranch').value)
+      : [...health.rows, health.total];
+    healthBody.innerHTML = showRows.map((r) => renderHealthRow(r, r.branchId === 'ALL')).join('');
+  }
+
   document.querySelector('#receivablesBranchTable tbody').innerHTML = data.byBranch
     .map((b) => `
       <tr>
@@ -14148,6 +14882,7 @@ async function loadCashFlow(forceRefresh = false) {
   const needSavedOrders = Boolean(document.getElementById('cfIncludeStockChk')?.checked) && !state.savedOrders;
   await Promise.all([
     loadSalesSummary(forceRefresh),
+    syncFinancialCloudStores(forceRefresh).catch(() => {}),
     needSavedOrders ? loadSavedOrders().catch(() => {}) : Promise.resolve(),
   ]);
   renderCashFlow();
@@ -14193,15 +14928,13 @@ function buildCashFlowEntries() {
       if (!dt || !bNames[o.branch_id] || amt <= 0) continue;
       entries.push({ date: dt, branchId: o.branch_id, kind: 'online_out', label: 'Online Payments (GCash / Bank — Not Cash on Hand)', amount: amt });
     }
-    try {
-      const adjMap = JSON.parse(localStorage.getItem('ab_cf_online_adj_v1') || '{}');
-      for (const [k, v] of Object.entries(adjMap || {})) {
-        const [dt, bid] = k.split('|');
-        const amt = Number(v) || 0;
-        if (!dt || !bNames[bid] || amt === 0) continue;
-        entries.push({ date: dt, branchId: bid, kind: 'online_out', label: 'Online Adjustment (Manual — e.g. Online Downpayment)', amount: amt });
-      }
-    } catch {}
+  const adjMap = getCfOnlineAdjMap();
+  for (const [k, v] of Object.entries(adjMap || {})) {
+    const [dt, bid] = k.split('|');
+    const amt = Number(v) || 0;
+    if (!dt || !bNames[bid] || amt === 0) continue;
+    entries.push({ date: dt, branchId: bid, kind: 'online_out', label: 'Online Adjustment (Manual — e.g. Online Downpayment)', amount: amt });
+  }
   }
   if (includeStock) {
     for (const o of state.savedOrders || []) {
@@ -14256,8 +14989,14 @@ function renderCashFlow() {
   const rangeByBranch = { 'br-molave': mkBucket(), 'br-tambulig': mkBucket(), 'br-bonifacio': mkBucket() };
   const dailyMap = new Map();
   const monthlyMap = new Map();
+  const branchDayMap = new Map();
 
   for (const e of entries) {
+    if (e.date && branchIds.includes(e.branchId)) {
+      const bdKey = `${e.date}|${e.branchId}`;
+      if (!branchDayMap.has(bdKey)) branchDayMap.set(bdKey, mkBucket());
+      addEntry(branchDayMap.get(bdKey), e);
+    }
     if (e.date === todayStr) {
       addEntry(todayByBranch[e.branchId], e);
       if (branchFilter === 'ALL' || e.branchId === branchFilter) addEntry(todayAll, e);
@@ -14316,15 +15055,110 @@ function renderCashFlow() {
     });
   }
 
-  const renderRows = (rows, tbodySel, badgeSel, unitWord, showOnlineNote = false) => {
+  const insightsRow = document.getElementById('cfInsightsRow');
+  const remitMap = getCfRemittancesMap();
+  if (insightsRow) {
+    const cfPnl = state.salesData ? computeConsolidatedPnlMetrics(state.salesData, box2Start, box2End) : null;
+    const recCol = cfPnl ? (branchFilter !== 'ALL' && cfPnl.byBranch[branchFilter] ? cfPnl.byBranch[branchFilter] : cfPnl.total) : null;
+    const stockOutRange = Number(rangeAll.stock) || 0;
+    const poolReturned = Number(recCol?.recycledIn) || 0;
+    const poolOut = (Number(recCol?.capitalOut) || 0) + stockOutRange;
+    const poolDiff = poolReturned - poolOut;
+    const recyclePct = recCol?.instCogs > 0 ? (((recCol.principalCollected + recCol.downpayments) / recCol.instCogs) * 100) : 100;
+
+    const endMs = new Date(`${(end > todayStr ? todayStr : end)}T00:00:00Z`).getTime();
+    const lookbackStart = new Date(endMs - 13 * 86400000).toISOString().slice(0, 10);
+    const unremitted = [];
+    const remittedRecent = [];
+    for (const [bdKey, b] of branchDayMap.entries()) {
+      const [dt, bid] = bdKey.split('|');
+      if (dt < lookbackStart || dt > (end > todayStr ? todayStr : end)) continue;
+      if (branchFilter !== 'ALL' && bid !== branchFilter) continue;
+      const cashOnlyNet = b.cashIn - b.online - b.cashOut;
+      if (cashOnlyNet <= 1) continue;
+      if (remitMap[bdKey]?.remitted) remittedRecent.push({ key: bdKey, date: dt, branchId: bid, net: cashOnlyNet });
+      else unremitted.push({ key: bdKey, date: dt, branchId: bid, net: cashOnlyNet });
+    }
+    unremitted.sort((a, b) => b.date.localeCompare(a.date) || a.branchId.localeCompare(b.branchId));
+    remittedRecent.sort((a, b) => b.date.localeCompare(a.date));
+    const totalUnremitted = unremitted.reduce((s, x) => s + x.net, 0);
+    const fundsUndep = computeOrderFundsTotals(getOrderFundsState()).undeposited;
+
+    insightsRow.innerHTML = `
+      <div class="sub-panel" style="padding:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+          <strong style="color:var(--gold-bright);font-size:12.5px;">Loan Pool Cash Recycling (${box2Start} → ${box2End})</strong>
+          <span class="badge ${poolDiff >= 0 ? 'badge-ok' : 'badge-warn'}">${poolDiff >= 0 ? 'Self-Funding ✓' : 'Capital Absorbed'}</span>
+        </div>
+        ${recCol ? `
+        <div style="display:grid;grid-template-columns:1fr auto;gap:4px 10px;font-size:12px;">
+          <span class="muted">Returned (Principal + Cash GP + Fin. Inc + DP)</span><strong style="color:var(--green);">${fmtCurrency(poolReturned)}</strong>
+          <span class="muted">Deployed (New Loan COGS + OpEx${stockOutRange > 0 ? ' + Stock' : ''})</span><strong style="color:var(--danger);">−${fmtCurrency(poolOut)}</strong>
+          <span style="border-top:1px solid var(--border-soft);padding-top:4px;font-weight:700;">Net Loan Pool Cash (${recyclePct.toFixed(0)}% recycled)</span>
+          <strong style="border-top:1px solid var(--border-soft);padding-top:4px;color:${poolDiff >= 0 ? 'var(--green)' : '#f59e0b'};">${poolDiff >= 0 ? '+' : '−'}${fmtCurrency(Math.abs(poolDiff))}</strong>
+        </div>` : '<div class="small muted">Loading recycling metrics...</div>'}
+      </div>
+      <div class="sub-panel" style="padding:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+          <div>
+            <strong style="color:var(--gold-bright);font-size:12.5px;">Unremitted Branch Cash (Last 14d)</strong>
+            <div class="small muted">Unremitted: <strong style="color:#f59e0b;">${fmtCurrency(totalUnremitted)}</strong> (${unremitted.length}) • Order Funds Undep.: <strong>${fmtCurrency(fundsUndep)}</strong></div>
+          </div>
+          ${unremitted.length ? `<button type="button" id="cfSyncRemitToFundsBtn" class="secondary" style="padding:4px 8px;font-size:11px;min-height:0;" title="Copy unremitted cash days into Order Funds Undeposited list">Sync → Funds ↗</button>` : '<span class="badge badge-ok">All Remitted ✓</span>'}
+        </div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;max-height:76px;overflow-y:auto;">
+          ${unremitted.slice(0, 12).map((u) => `
+            <button type="button" class="secondary cf-remit-chip" data-rkey="${u.key}" data-amt="${u.net.toFixed(2)}" style="padding:3px 7px;font-size:11px;min-height:0;border-color:rgba(245,158,11,0.45);color:#fde68a;" title="Click to mark ${branchNames[u.branchId]} ${u.date} (${fmtCurrency(u.net)}) as Remitted/Deposited">
+              ${u.date.slice(5)} ${branchNames[u.branchId]} ${fmtCurrency(u.net)} ✓
+            </button>`).join('')}
+          ${unremitted.length > 12 ? `<span class="small muted">+${unremitted.length - 12} more</span>` : ''}
+          ${remittedRecent.slice(0, 3).map((r) => `
+            <button type="button" class="secondary cf-remit-chip" data-rkey="${r.key}" data-undo="1" style="padding:3px 7px;font-size:11px;min-height:0;border-color:rgba(77,158,122,0.4);color:#8ecfb0;" title="Remitted • Click to undo">
+              ✓ ${r.date.slice(5)} ${branchNames[r.branchId]}
+            </button>`).join('')}
+        </div>
+      </div>
+    `;
+
+    insightsRow.querySelectorAll('.cf-remit-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextMap = { ...getCfRemittancesMap() };
+        const rk = btn.dataset.rkey;
+        if (btn.dataset.undo === '1' || nextMap[rk]?.remitted) delete nextMap[rk];
+        else nextMap[rk] = { remitted: true, amount: Number(btn.dataset.amt) || 0, at: new Date().toISOString() };
+        saveCfRemittancesMap(nextMap);
+        renderCashFlow();
+      });
+    });
+
+    insightsRow.querySelector('#cfSyncRemitToFundsBtn')?.addEventListener('click', () => {
+      const f = getOrderFundsState();
+      if (!Array.isArray(f.undeposited)) f.undeposited = [];
+      for (const u of unremitted) {
+        const bName = branchNames[u.branchId] || u.branchId;
+        const existing = f.undeposited.find((x) => x.branch === bName && x.date === u.date && !x.deposited);
+        if (existing) existing.amount = Number(u.net.toFixed(2));
+        else f.undeposited.push({ branch: bName, date: u.date, amount: Number(u.net.toFixed(2)), deposited: false });
+      }
+      saveOrderFundsState(true);
+      renderCashFlow();
+    });
+  }
+
+  const renderRows = (rows, tbodySel, badgeSel, unitWord, showOnlineNote = false, isDailyTable = false) => {
     const badge = document.getElementById(badgeSel);
     if (badge) badge.textContent = `${rows.length} ${unitWord}${rows.length === 1 ? '' : 's'}`;
     const tbody = document.querySelector(`${tbodySel} tbody`);
     if (!tbody) return;
     tbody.innerHTML = rows.length
       ? rows
-          .map(
-            ([per, b]) => `
+          .map(([per, b]) => {
+            const singleRemitKey = isDailyTable && branchFilter !== 'ALL' ? `${per}|${branchFilter}` : '';
+            const isRem = singleRemitKey ? Boolean(remitMap[singleRemitKey]?.remitted) : false;
+            const remitToggleHtml = singleRemitKey && b.net > 1
+              ? ` <button type="button" class="secondary cf-row-remit-btn" data-rkey="${singleRemitKey}" data-amt="${b.net.toFixed(2)}" style="margin-left:5px;padding:1px 6px;font-size:10px;min-height:0;border-color:${isRem ? 'rgba(77,158,122,0.6)' : 'rgba(245,158,11,0.5)'};color:${isRem ? '#8ecfb0' : '#fde68a'};">${isRem ? '✓ Remitted' : 'Mark Remitted'}</button>`
+              : '';
+            return `
             <tr class="sales-cash-cell" data-period="${per}" data-label="Cash Flow (${per})" title="Click for supporting inflows & outflows">
               <td><strong>${per}</strong></td>
               <td>${fmtCurrency(b.cashSale)}</td>
@@ -14334,15 +15168,29 @@ function renderCashFlow() {
               <td style="color:#60a5fa;">${fmtCurrency(b.online)}</td>
               <td style="color:var(--danger);">${fmtCurrency(b.expense)}</td>
               <td style="color:#f59e0b;">${fmtCurrency(b.stock)}</td>
-              <td style="color:${b.net >= 0 ? 'var(--green)' : 'var(--danger)'};"><strong>${fmtCurrency(b.net)}</strong>${showOnlineNote ? `<div class="small muted">${separateOnline ? (b.online > 0 ? 'Cash Only (Online excl.)' : 'Cash Only') : 'incl. Online Payments'}</div>` : ''}</td>
-            </tr>`
-          )
+              <td style="color:${b.net >= 0 ? 'var(--green)' : 'var(--danger)'};"><strong>${fmtCurrency(b.net)}</strong>${remitToggleHtml}${showOnlineNote ? `<div class="small muted">${separateOnline ? (b.online > 0 ? 'Cash Only (Online excl.)' : 'Cash Only') : 'incl. Online Payments'}</div>` : ''}</td>
+            </tr>`;
+          })
           .join('')
       : '<tr><td colspan="9" class="muted">No cash flow entries recorded in this period.</td></tr>';
+
+    if (isDailyTable) {
+      tbody.querySelectorAll('.cf-row-remit-btn').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const nextMap = { ...getCfRemittancesMap() };
+          const rk = btn.dataset.rkey;
+          if (nextMap[rk]?.remitted) delete nextMap[rk];
+          else nextMap[rk] = { remitted: true, amount: Number(btn.dataset.amt) || 0, at: new Date().toISOString() };
+          saveCfRemittancesMap(nextMap);
+          renderCashFlow();
+        });
+      });
+    }
   };
 
-  renderRows([...dailyMap.entries()].sort((a, b) => b[0].localeCompare(a[0])), '#cfDailyTable', 'cfDailyCountBadge', 'day', true);
-  renderRows([...monthlyMap.entries()].sort((a, b) => b[0].localeCompare(a[0])), '#cfMonthlyTable', 'cfMonthlyCountBadge', 'month', true);
+  renderRows([...dailyMap.entries()].sort((a, b) => b[0].localeCompare(a[0])), '#cfDailyTable', 'cfDailyCountBadge', 'day', true, true);
+  renderRows([...monthlyMap.entries()].sort((a, b) => b[0].localeCompare(a[0])), '#cfMonthlyTable', 'cfMonthlyCountBadge', 'month', true, false);
 }
 
 function openCashFlowDrilldown(branchId, periodFilter, label) {
@@ -14484,8 +15332,7 @@ document.getElementById('cfOnlineAdjBtn')?.addEventListener('click', () => {
   const defaultDate = document.getElementById('cfEnd')?.value || todayStr;
   const dateStr = (window.prompt(`Date for ${bLabels[branchId]} Online Adjustment (YYYY-MM-DD):`, defaultDate) || '').trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return;
-  let adjMap = {};
-  try { adjMap = JSON.parse(localStorage.getItem('ab_cf_online_adj_v1') || '{}') || {}; } catch {}
+  const adjMap = { ...getCfOnlineAdjMap() };
   const key = `${dateStr}|${branchId}`;
   const curVal = Number(adjMap[key]) || 0;
   const raw = window.prompt(`Online Adjustment ₱ for ${bLabels[branchId]} on ${dateStr} (e.g. 1000 for GCash downpayment, 0 to clear):`, String(curVal));
@@ -14494,7 +15341,7 @@ document.getElementById('cfOnlineAdjBtn')?.addEventListener('click', () => {
   if (!Number.isFinite(amt)) return;
   if (amt === 0) delete adjMap[key];
   else adjMap[key] = Number(amt.toFixed(2));
-  localStorage.setItem('ab_cf_online_adj_v1', JSON.stringify(adjMap));
+  saveCfOnlineAdjMap(adjMap);
   renderCashFlow();
 });
 document.getElementById('cfBranchFilter')?.addEventListener('change', renderCashFlow);
@@ -15087,43 +15934,8 @@ function renderSalesConsolidatedTool() {
   if (!sd || !cashData || !instData || !tbody) return;
 
   const branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio'];
-  const finByBranch = new Map((sd.finance?.byBranch || []).map((b) => [b.branchId, b]));
-
-  const buildCol = (c, i, exp) => {
-    const instContrib = i.merchGp + i.accruedInterest + (i.penalties || 0) - (i.detectedRebates || 0) - i.badDebtProvision;
-    const totalGrossContrib = c.gp + instContrib;
-    const realAccrualNet = totalGrossContrib - exp;
-    const cashBasisTotalGross = c.gp + i.merchGp + i.abWebCashInterest;
-    const realCashInterestNet = cashBasisTotalGross - exp;
-    return {
-      cashGross: c.gross,
-      cashDisc: c.disc,
-      cashNet: c.net,
-      cashCogs: c.cogs,
-      cashGp: c.gp,
-      instRev: i.contractSales,
-      instCogs: i.estCogs,
-      instGp: i.merchGp,
-      accruedInt: i.accruedInterest,
-      penalties: i.penalties || 0,
-      detectedRebates: i.detectedRebates || 0,
-      unrecordedPrincipalLoss: i.unrecordedPrincipalLoss || 0,
-      badDebt: i.badDebtProvision,
-      openingAllowance: i.openingAllowance || 0,
-      instContrib,
-      totalGrossContrib,
-      expenses: exp,
-      realAccrualNet,
-      abWebCashInt: i.abWebCashInterest,
-      realCashInterestNet,
-    };
-  };
-
-  const cols = branchIds.map((bid) =>
-    buildCol(cashData.stats[bid], instData.stats[bid], Number(finByBranch.get(bid)?.expenses) || 0)
-  );
-  const totExp = cols.reduce((s, x) => s + x.expenses, 0);
-  cols.push(buildCol(cashData.tot, instData.tot, totExp));
+  const pnl = computeConsolidatedPnlMetrics(sd, sd.start, sd.end, instData.badDebtPct * 100);
+  const cols = [...branchIds.map((bid) => pnl.byBranch[bid]), pnl.total];
 
   const colBranches = ['br-molave', 'br-tambulig', 'br-bonifacio', 'ALL'];
   const row = (label, fn, opts = {}) => {
@@ -16599,16 +17411,17 @@ document.getElementById('salesMonthlyToggle')?.addEventListener('click', () => {
 
 document.getElementById('accrualBadDebtPct')?.addEventListener('input', renderSalesInstallmentAccrualTool);
 
-function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverride = '') {
-  const sd = state.salesData;
+function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverride = '', sdOverride = null) {
+  const sd = sdOverride || (state.activeTab === 'finance' && state.finSalesContext ? state.finSalesContext : state.salesData);
   const modal = document.getElementById('salesDrilldownModal');
-  if (!sd || !modal) return;
+  if (kind !== 'fpd_list' && (!sd || !modal)) return;
+  if (!modal) return;
   const bNames = { 'br-bonifacio': 'Bonifacio', 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', ALL: 'All Branches' };
   const branchLabel = bNames[branchId] || branchId;
   const matchBranch = (bid) => branchId === 'ALL' || bid === branchId;
 
   document.getElementById('salesDrilldownTitle').textContent = `${label} — ${branchLabel}`;
-  document.getElementById('salesDrilldownSub').textContent = periodFilter && periodFilter !== 'ALL' ? `Period: ${periodFilter}` : `Period: ${sd.start} → ${sd.end}`;
+  document.getElementById('salesDrilldownSub').textContent = periodFilter && periodFilter !== 'ALL' ? `Period: ${periodFilter}` : `Period: ${sd?.start || todayStr} → ${sd?.end || todayStr}`;
   const formulaEl = document.getElementById('salesDrilldownFormula');
   const thead = document.querySelector('#salesDrilldownTable thead');
   const tbody = document.querySelector('#salesDrilldownTable tbody');
@@ -16856,6 +17669,41 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
         : '<tr><td colspan="8" class="muted">No payments synced in this period.</td></tr>') +
       `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="3">TOTAL (${ra.events.length} payment events)</td><td>${fmtCurrency(sAmt)}</td><td>${fmtCurrency(sInt)}</td><td style="color:var(--green);">${fmtCurrency(sPen)}</td><td style="color:#f59e0b;">${fmtCurrency(-sPrinLoss)}</td><td style="color:var(--green);">${fmtCurrency(sFin)}</td></tr>`;
     formulaEl.innerHTML = `<strong>Formula:</strong> True Cash-Basis Financing Income = AB Web Interest (<code>${fmtCurrency(sInt)}</code>) + Penalties (<code>${fmtCurrency(sPen)}</code>) − Hidden 2.5% Rebate Principal Loss (<code>${fmtCurrency(sPrinLoss)}</code>) = <strong>${fmtCurrency(sFin)}</strong>.`;
+  } else if (kind === 'expense_category') {
+    const cat = String(modeOverride || '').trim();
+    const exps = (sd.finance?.recentExpenses || []).filter(
+      (e) => matchBranch(e.branch_id) && (!cat || (String(e.expense_type || 'General').trim() || 'General') === cat)
+    );
+    let sAmt = 0;
+    thead.innerHTML = '<tr><th>Date</th><th>Branch</th><th>Category</th><th>Particular / Note</th><th>Amount</th></tr>';
+    tbody.innerHTML =
+      (exps.length
+        ? exps
+            .map((e) => {
+              const a = Number(e.amount) || 0;
+              sAmt += a;
+              return `<tr><td>${e.expense_date}</td><td>${e.branch_name || bNames[e.branch_id] || ''}</td><td>${e.expense_type || ''}</td><td>${e.particular || ''}</td><td style="color:var(--danger);"><strong>${fmtCurrency(a)}</strong></td></tr>`;
+            })
+            .join('')
+        : '<tr><td colspan="5" class="muted">No vouchers found for this expense category.</td></tr>') +
+      `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="4">TOTAL (${exps.length} vouchers)</td><td style="color:var(--danger);">${fmtCurrency(sAmt)}</td></tr>`;
+    formulaEl.innerHTML = `<strong>Category Audit:</strong> All <strong>${cat || 'General'}</strong> expense vouchers (${exps.length}) for ${sd.start} → ${sd.end} totaling <strong>${fmtCurrency(sAmt)}</strong>.`;
+  } else if (kind === 'fpd_list') {
+    const health = state.lastRecHealth || (state.receivables ? computeReceivablesHealthMetrics(state.receivables) : null);
+    const accts = (health?.fpdAccounts || []).filter((a) => matchBranch(a.branch_id)).sort((a, b) => b.days_due - a.days_due);
+    let sBal = 0;
+    thead.innerHTML = '<tr><th>Release Date</th><th>Branch</th><th>Account &amp; Customer</th><th>Unit</th><th>Days Due</th><th>Unpaid Balance</th></tr>';
+    tbody.innerHTML =
+      (accts.length
+        ? accts
+            .map((a) => {
+              sBal += Number(a.balance) || 0;
+              return `<tr><td>${a.sale_date}</td><td>${a.branch_name}</td><td><strong>${a.customer_name}</strong><div class="small muted">${a.account_no}</div></td><td>${a.unit}</td><td><strong style="color:var(--danger);">${a.days_due}d</strong></td><td><strong>${fmtCurrency(a.balance)}</strong></td></tr>`;
+            })
+            .join('')
+        : '<tr><td colspan="6" class="muted">Zero First-Payment Default accounts in the 35–120d cohort!</td></tr>') +
+      `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="5">TOTAL FPD (${accts.length} accounts)</td><td style="color:var(--danger);">${fmtCurrency(sBal)}</td></tr>`;
+    formulaEl.innerHTML = `<strong>First-Payment Default Definition:</strong> Contracts released 35–120 days ago that have <strong>0 recorded payments</strong> and are ≥15 days past due with ≥90% balance unpaid.`;
   }
 
   modal.classList.remove('hidden');
@@ -16931,17 +17779,337 @@ function openReceivablesAllowanceModal(bucketKey = 'ALL', branchFilter = 'ALL') 
   modal.classList.remove('hidden');
 }
 
-document.getElementById('tab-sales')?.addEventListener('click', (e) => {
-  const cell = e.target.closest('.sales-drill-cell');
-  if (!cell) return;
-  openSalesDrilldown(
-    cell.dataset.drillKind,
-    cell.dataset.drillBranch,
-    cell.dataset.drillLabel,
-    cell.dataset.drillPeriod || '',
-    cell.dataset.drillMode || ''
-  );
+['tab-sales', 'tab-finance', 'tab-receivables'].forEach((tid) => {
+  document.getElementById(tid)?.addEventListener('click', (e) => {
+    const cell = e.target.closest('.sales-drill-cell');
+    if (!cell) return;
+    openSalesDrilldown(
+      cell.dataset.drillKind,
+      cell.dataset.drillBranch,
+      cell.dataset.drillLabel,
+      cell.dataset.drillPeriod || '',
+      cell.dataset.drillMode || '',
+      tid === 'tab-finance' ? state.finSalesContext : null
+    );
+  });
 });
+document.getElementById('finOpenSalesBtn')?.addEventListener('click', () => {
+  const fStart = document.getElementById('finStart')?.value;
+  const fEnd = document.getElementById('finEnd')?.value;
+  if (fStart && document.getElementById('salesStart')) document.getElementById('salesStart').value = fStart;
+  if (fEnd && document.getElementById('salesEnd')) document.getElementById('salesEnd').value = fEnd;
+  switchTab('sales');
+});
+
+async function collectFinancialReportData(sourceTab = 'finance') {
+  await Promise.all([
+    state.salesFullCache ? Promise.resolve() : loadSalesSummary(false).catch(() => {}),
+    !state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve(),
+    !state.receivables ? loadReceivables().catch(() => {}) : Promise.resolve(),
+    syncFinancialCloudStores(false).catch(() => {}),
+  ]);
+  const cache = state.salesFullCache;
+  if (!cache) throw new Error('Financial data is still loading.');
+
+  let start = document.getElementById('finStart')?.value || monthStartStr;
+  let end = document.getElementById('finEnd')?.value || todayStr;
+  let branchFilter = document.getElementById('finBranchFilter')?.value ?? (document.getElementById('globalBranch')?.value || '');
+  if (sourceTab === 'sales') {
+    start = document.getElementById('salesStart')?.value || monthStartStr;
+    end = document.getElementById('salesEnd')?.value || todayStr;
+    branchFilter = document.getElementById('globalBranch')?.value || '';
+  } else if (sourceTab === 'cashflow') {
+    start = document.getElementById('cfStart')?.value || monthStartStr;
+    end = document.getElementById('cfEnd')?.value || todayStr;
+    branchFilter = document.getElementById('globalBranch')?.value || '';
+  }
+  if (branchFilter === 'ALL') branchFilter = '';
+  const sd = {
+    start,
+    end,
+    transactions: cache.transactions || [],
+    allMovements: cache.allMovements || [],
+    finance: buildScopedFinanceFromCache(cache.histFinance, start, end),
+    histFinance: cache.histFinance,
+    receivables: cache.receivables,
+  };
+  const pnl = computeConsolidatedPnlMetrics(sd, start, end);
+  const prevRange = getPreviousMatchingRange(start, end);
+  const expCur = (cache.histFinance?.recentExpenses || []).filter(
+    (e) => e.expense_date >= start && e.expense_date <= end && (!branchFilter || e.branch_id === branchFilter)
+  );
+  const expPrev = prevRange.start
+    ? (cache.histFinance?.recentExpenses || []).filter(
+        (e) => e.expense_date >= prevRange.start && e.expense_date <= prevRange.end && (!branchFilter || e.branch_id === branchFilter)
+      )
+    : [];
+  const expCatMap = new Map();
+  const ensureCat = (cat) => {
+    const k = String(cat || 'General').trim() || 'General';
+    if (!expCatMap.has(k)) expCatMap.set(k, { expenseType: k, 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, total: 0, prev: 0 });
+    return expCatMap.get(k);
+  };
+  for (const e of expCur) {
+    const r = ensureCat(e.expense_type);
+    const a = Number(e.amount) || 0;
+    if (r[e.branch_id] != null) r[e.branch_id] += a;
+    r.total += a;
+  }
+  for (const e of expPrev) {
+    const r = ensureCat(e.expense_type);
+    r.prev += Number(e.amount) || 0;
+  }
+  const expMatrix = Array.from(expCatMap.values()).filter((r) => r.total > 0 || r.prev > 0).sort((a, b) => b.total - a.total);
+
+  const cfEntries = buildCashFlowEntries();
+  const remitMap = getCfRemittancesMap();
+  const dailyCf = new Map();
+  const monthlyCf = new Map();
+  const mkCf = () => ({ cashSale: 0, downpayment: 0, collection: 0, cashIn: 0, online: 0, expense: 0, stock: 0, cashOut: 0, net: 0 });
+  const pushCf = (b, e) => {
+    if (e.kind === 'cash_sale') { b.cashSale += e.amount; b.cashIn += e.amount; }
+    else if (e.kind === 'downpayment') { b.downpayment += e.amount; b.cashIn += e.amount; }
+    else if (e.kind === 'collection') { b.collection += e.amount; b.cashIn += e.amount; }
+    else if (e.kind === 'online_out') { b.online += e.amount; }
+    else if (e.kind === 'expense') { b.expense += e.amount; b.cashOut += e.amount; }
+    else if (e.kind === 'stock') { b.stock += e.amount; b.cashOut += e.amount; }
+    b.net = b.cashIn - b.online - b.cashOut;
+  };
+  for (const e of cfEntries) {
+    if (branchFilter && e.branchId !== branchFilter) continue;
+    if (e.date >= start && e.date <= end) {
+      if (!dailyCf.has(e.date)) dailyCf.set(e.date, mkCf());
+      pushCf(dailyCf.get(e.date), e);
+    }
+    const mo = e.date.slice(0, 7);
+    if (!monthlyCf.has(mo)) monthlyCf.set(mo, mkCf());
+    pushCf(monthlyCf.get(mo), e);
+  }
+
+  const bs = computeBalanceSheetSnapshot(branchFilter);
+  const be = computeBreakEvenAnalysis(sd, end.slice(0, 7), branchFilter);
+  const health = computeReceivablesHealthMetrics(state.receivables || sd.receivables, cache.histFinance?.recentPayments);
+  const bNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const branchLabel = branchFilter ? (bNames[branchFilter] || branchFilter) : 'All Branches';
+  return {
+    start, end, prevRange, branchFilter, branchLabel, sd, pnl, bs, be, health, expMatrix, expCur,
+    cfDailyRows: [...dailyCf.entries()].sort((a, b) => b[0].localeCompare(a[0])),
+    cfMonthlyRows: [...monthlyCf.entries()].sort((a, b) => b[0].localeCompare(a[0])),
+    remitMap,
+  };
+}
+
+async function downloadFinancialExcel(sourceTab = 'finance') {
+  try {
+    if (!window.ExcelJS) throw new Error('Excel generator library is still loading. Please try again in a second.');
+    const rep = await collectFinancialReportData(sourceTab);
+    const wb = new window.ExcelJS.Workbook();
+    wb.creator = 'AB Gadgetz Owner Portal';
+    wb.created = new Date();
+    const phpFmt = '#,##0.00';
+
+    const styleHeader = (row) => {
+      row.font = { bold: true, color: { argb: 'FFF6D34B' } };
+      row.eachCell((c) => {
+        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1B1913' } };
+      });
+    };
+
+    // Sheet 1: Executive & Balance Sheet
+    const sExec = wb.addWorksheet('Executive & Balance Sheet');
+    sExec.getColumn(1).width = 42;
+    sExec.getColumn(2).width = 22;
+    sExec.getColumn(3).width = 34;
+    sExec.addRow([`AB Gadgetz — Executive Financial Summary (${rep.branchLabel})`]).font = { bold: true, size: 13 };
+    sExec.addRow([`Period: ${rep.start} to ${rep.end}`, `Generated: ${todayStr}`]);
+    sExec.addRow([]);
+    styleHeader(sExec.addRow(['Balance Sheet Item', 'Amount (PHP)', 'Notes']));
+    const bsRows = [
+      ['Cash in Bank & GCash', rep.bs.bankCash, rep.bs.cashScopeNote || 'Metrobank + MariBank + GCash'],
+      ['Undeposited Branch Cash', rep.bs.undepositedCash, 'Order Funds'],
+      ['Inventory Valuation (at Cost)', rep.bs.inventoryCost, `${fmtNum(rep.bs.inventoryUnits)} pcs`],
+      ['Net Collectible Receivables', rep.bs.netAr, `Gross ${fmtCurrency(rep.bs.grossPortfolio)} less ${fmtCurrency(rep.bs.agingAllowance)} allowance`],
+      ['Active Repo Resale Value', rep.bs.repoResale, `${fmtNum(rep.bs.repoCount)} active repo units`],
+      ['TOTAL ASSETS', rep.bs.totalAssets, ''],
+      ['Less: Credit Cards & Bills Payable', -rep.bs.totalLiabilities, 'Liabilities'],
+      ['ESTIMATED NET BUSINESS EQUITY', rep.bs.netEquity, rep.bs.lastSnap ? `Prior (${rep.bs.lastSnapKey}): ${fmtCurrency(rep.bs.lastSnap.netEquity)}` : ''],
+      [],
+      [`Break-Even Month (${rep.be.targetYm})`, rep.be.mtdNet, `${rep.be.pctProjCovered.toFixed(1)}% of full-month OpEx covered`],
+      ['Loan Pool Cash Recycling (Net)', (rep.pnl.byBranch[rep.branchFilter] || rep.pnl.total).loanPoolNet, 'Returned Principal + Profit - New Credit Cost & OpEx'],
+    ];
+    for (const r of bsRows) {
+      const row = sExec.addRow(r);
+      if (typeof r[1] === 'number') row.getCell(2).numFmt = phpFmt;
+      if (String(r[0]).startsWith('TOTAL') || String(r[0]).startsWith('ESTIMATED')) row.font = { bold: true };
+    }
+
+    // Sheet 2: Consolidated P&L
+    const sPnl = wb.addWorksheet('Consolidated P&L');
+    sPnl.getColumn(1).width = 48;
+    [2, 3, 4, 5].forEach((ci) => { sPnl.getColumn(ci).width = 18; });
+    styleHeader(sPnl.addRow([`Income Statement (${rep.start} to ${rep.end})`, 'Molave', 'Tambulig', 'Bonifacio', 'Total All Branches']));
+    const pCols = [rep.pnl.byBranch['br-molave'], rep.pnl.byBranch['br-tambulig'], rep.pnl.byBranch['br-bonifacio'], rep.pnl.total];
+    const pnlLines = [
+      ['Gross Cash Sales (SRP)', (c) => c.cashGross],
+      ['Less: Cash Sales Discounts', (c) => -c.cashDisc],
+      ['Net Cash Sales', (c) => c.cashNet, true],
+      ['Less: Cash COGS (FIFO)', (c) => -c.cashCogs],
+      ['True Cash Sales Gross Profit', (c) => c.cashGp, true],
+      ['Installment Sales Revenue (Cash-Equiv SRP)', (c) => c.instRev],
+      ['Less: Est. Installment Unit COGS', (c) => -c.instCogs],
+      ['Installment Merchandising Gross Profit', (c) => c.instGp, true],
+      ['Add: Accrued Interest Income', (c) => c.accruedInt],
+      ['Add: Late Payment Penalties Collected', (c) => c.penalties],
+      ['Less: 2.5% Early-Payment Rebates', (c) => -c.detectedRebates],
+      [`Less: Bad Debt Provision (${(rep.pnl.badDebtPct * 100).toFixed(1)}%)`, (c) => -c.badDebt],
+      ['Total Consolidated Gross Contribution', (c) => c.totalGrossContrib, true],
+      ['Less: Operating Expenses', (c) => -c.expenses],
+      ['REAL CONSOLIDATED NET INCOME (Accrual)', (c) => c.realAccrualNet, true],
+      ['Ref: Net Income (Cash-Interest Basis)', (c) => c.realCashInterestNet],
+      ['Memo: AB Web "Gross Sales" (Cash Inflow)', (c) => c.abWebCashInflow],
+    ];
+    for (const [label, fn, isBold] of pnlLines) {
+      const row = sPnl.addRow([label, ...pCols.map((c) => Number(fn(c)) || 0)]);
+      if (isBold) row.font = { bold: true };
+      [2, 3, 4, 5].forEach((ci) => { row.getCell(ci).numFmt = phpFmt; });
+    }
+
+    // Sheet 3: Cash Flow Daily & Monthly
+    const sCf = wb.addWorksheet('Cash Flow');
+    sCf.getColumn(1).width = 14;
+    [2, 3, 4, 5, 6, 7, 8, 9].forEach((ci) => { sCf.getColumn(ci).width = 15; });
+    styleHeader(sCf.addRow(['Date', 'Cash Sales', 'Downpayments', 'Collections', 'Total Cash In', 'Online Excl.', 'OpEx', 'Stock Paid', 'Net Cash (Cash Only)']));
+    for (const [dt, b] of rep.cfDailyRows) {
+      const row = sCf.addRow([dt, b.cashSale, b.downpayment, b.collection, b.cashIn, b.online, b.expense, b.stock, b.net]);
+      for (let ci = 2; ci <= 9; ci++) row.getCell(ci).numFmt = phpFmt;
+    }
+    sCf.addRow([]);
+    styleHeader(sCf.addRow(['Month', 'Cash Sales', 'Downpayments', 'Collections', 'Total Cash In', 'Online Excl.', 'OpEx', 'Stock Paid', 'Net Cash (Cash Only)']));
+    for (const [mo, b] of rep.cfMonthlyRows) {
+      const row = sCf.addRow([mo, b.cashSale, b.downpayment, b.collection, b.cashIn, b.online, b.expense, b.stock, b.net]);
+      for (let ci = 2; ci <= 9; ci++) row.getCell(ci).numFmt = phpFmt;
+    }
+
+    // Sheet 4: Expenses Matrix
+    const sExp = wb.addWorksheet('Expenses & MoM');
+    sExp.getColumn(1).width = 28;
+    [2, 3, 4, 5, 6, 7].forEach((ci) => { sExp.getColumn(ci).width = 16; });
+    styleHeader(sExp.addRow(['Expense Category', 'Molave', 'Tambulig', 'Bonifacio', 'Total Cur.', `Prior (${rep.prevRange.start}..${rep.prevRange.end})`, 'Variance (PHP)']));
+    for (const e of rep.expMatrix) {
+      const row = sExp.addRow([e.expenseType, e['br-molave'], e['br-tambulig'], e['br-bonifacio'], e.total, e.prev, e.total - e.prev]);
+      for (let ci = 2; ci <= 7; ci++) row.getCell(ci).numFmt = phpFmt;
+    }
+
+    // Sheet 5: Credit Health & Repos
+    const sHealth = wb.addWorksheet('Credit Health & Repos');
+    [1, 2, 3, 4, 5, 6].forEach((ci) => { sHealth.getColumn(ci).width = 18; });
+    styleHeader(sHealth.addRow(['Branch', 'Cohort (35-120d)', 'FPD Count', 'FPD %', 'Mo. Coll. Eff %', 'Est. Repo Loss']));
+    for (const r of [...rep.health.rows, rep.health.total]) {
+      const row = sHealth.addRow([r.branchName, r.cohortCount, r.fpdCount, `${r.fpdPct.toFixed(1)}%`, `${r.efficiencyPct.toFixed(1)}%`, r.repoLoss]);
+      row.getCell(6).numFmt = phpFmt;
+    }
+
+    const buf = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `AB_Gadgetz_FinancialPack_${rep.start}_to_${rep.end}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    alert(err.message || 'Unable to generate Financial Excel workbook.');
+  }
+}
+
+async function downloadFinancialPdf(sourceTab = 'finance') {
+  try {
+    const jspdfNs = window.jspdf;
+    if (!jspdfNs || typeof jspdfNs.jsPDF !== 'function') throw new Error('PDF library is still loading. Please try again in a second.');
+    const rep = await collectFinancialReportData(sourceTab);
+    const doc = new jspdfNs.jsPDF({ orientation: 'portrait', unit: 'in', format: [8.5, 13], compress: true });
+    const margin = 24 / 72;
+    const fmtPhp = (n) => `PHP ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(27, 25, 19);
+    doc.text(`AB Gadgetz (${rep.branchLabel}) — Executive Financial Statement`, margin, 32 / 72);
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(79, 73, 58);
+    doc.text(`Period: ${rep.start} to ${rep.end} • Generated: ${todayStr} • Accrual & Rebate-Adjusted Method`, margin, 48 / 72);
+
+    const pCols = [rep.pnl.byBranch['br-molave'], rep.pnl.byBranch['br-tambulig'], rep.pnl.byBranch['br-bonifacio'], rep.pnl.total];
+    doc.autoTable({
+      startY: 58 / 72,
+      margin: { left: margin, right: margin },
+      head: [['Unified P&L Line Item', 'Molave', 'Tambulig', 'Bonifacio', 'Total All']],
+      body: [
+        ['Net Cash Sales', ...pCols.map((c) => fmtPhp(c.cashNet))],
+        ['True Cash Sales Gross Profit', ...pCols.map((c) => fmtPhp(c.cashGp))],
+        ['Installment Merchandising GP', ...pCols.map((c) => fmtPhp(c.instGp))],
+        ['Accrued Interest + Pen. − Rebates', ...pCols.map((c) => fmtPhp(c.accruedInt + c.penalties - c.detectedRebates))],
+        [`Bad Debt Provision (${(rep.pnl.badDebtPct * 100).toFixed(1)}%)`, ...pCols.map((c) => fmtPhp(-c.badDebt))],
+        ['Total Consolidated Gross Contrib.', ...pCols.map((c) => fmtPhp(c.totalGrossContrib))],
+        ['Operating Expenses', ...pCols.map((c) => fmtPhp(-c.expenses))],
+        ['REAL NET INCOME (Accrual)', ...pCols.map((c) => fmtPhp(c.realAccrualNet))],
+        ['Ref: Cash-Interest Net Income', ...pCols.map((c) => fmtPhp(c.realCashInterestNet))],
+      ],
+      theme: 'grid',
+      styles: { font: 'helvetica', fontSize: 7.8, cellPadding: 2.8 / 72, textColor: [27, 25, 19] },
+      headStyles: { fillColor: [27, 25, 19], textColor: [246, 211, 75], fontStyle: 'bold' },
+    });
+
+    const y2 = (doc.lastAutoTable?.finalY || 3) + 12 / 72;
+    doc.autoTable({
+      startY: y2,
+      margin: { left: margin, right: margin },
+      head: [['Balance Sheet & Health Snapshot', 'Amount / Metric', 'Details']],
+      body: [
+        ['Bank, GCash & Undeposited', fmtPhp(rep.bs.bankCash + rep.bs.undepositedCash), `Bank ${fmtPhp(rep.bs.bankCash)} • Undep ${fmtPhp(rep.bs.undepositedCash)}`],
+        ['Inventory Valuation (at Cost)', fmtPhp(rep.bs.inventoryCost), `${fmtNum(rep.bs.inventoryUnits)} pcs across branches`],
+        ['Net Collectible AR', fmtPhp(rep.bs.netAr), `Gross ${fmtPhp(rep.bs.grossPortfolio)} − ${fmtPhp(rep.bs.agingAllowance)} Allow.`],
+        ['Repo Resale Value', fmtPhp(rep.bs.repoResale), `${fmtNum(rep.bs.repoCount)} repo units`],
+        ['Less: Credit Cards & Payables', fmtPhp(-rep.bs.totalLiabilities), 'Order Funds liabilities'],
+        ['ESTIMATED NET BUSINESS EQUITY', fmtPhp(rep.bs.netEquity), rep.bs.lastSnap ? `Prior (${rep.bs.lastSnapKey}): ${fmtPhp(rep.bs.lastSnap.netEquity)}` : ''],
+        [`Break-Even (${rep.be.targetYm})`, `${rep.be.pctProjCovered.toFixed(0)}% Covered`, `MTD GP ${fmtPhp(rep.be.gpMtd)} vs Est. OpEx ${fmtPhp(rep.be.projectedFullOpEx)}`],
+        ['1st-Payment Default & Coll. Eff.', `FPD ${rep.health.total.fpdPct.toFixed(1)}% | Eff ${rep.health.total.efficiencyPct.toFixed(1)}%`, `${rep.health.total.fpdCount}/${rep.health.total.cohortCount} FPD (35-120d)`],
+      ],
+      theme: 'grid',
+      styles: { font: 'helvetica', fontSize: 7.8, cellPadding: 2.8 / 72, textColor: [27, 25, 19] },
+      headStyles: { fillColor: [27, 25, 19], textColor: [246, 211, 75], fontStyle: 'bold' },
+    });
+
+    if (rep.expMatrix.length) {
+      const y3 = (doc.lastAutoTable?.finalY || 6) + 12 / 72;
+      doc.autoTable({
+        startY: y3,
+        margin: { left: margin, right: margin },
+        head: [['Top Expense Categories', 'Molave', 'Tambulig', 'Bonifacio', 'Total', 'Prior Period']],
+        body: rep.expMatrix.slice(0, 12).map((e) => [
+          e.expenseType, fmtPhp(e['br-molave']), fmtPhp(e['br-tambulig']), fmtPhp(e['br-bonifacio']), fmtPhp(e.total), fmtPhp(e.prev),
+        ]),
+        theme: 'grid',
+        styles: { font: 'helvetica', fontSize: 7.5, cellPadding: 2.5 / 72, textColor: [27, 25, 19] },
+        headStyles: { fillColor: [27, 25, 19], textColor: [246, 211, 75], fontStyle: 'bold' },
+      });
+    }
+
+    doc.save(`AB_Gadgetz_Executive_Financial_${todayStr}.pdf`);
+  } catch (err) {
+    alert(err.message || 'Unable to generate Financial PDF.');
+  }
+}
+
+document.getElementById('finPdfBtn')?.addEventListener('click', () => downloadFinancialPdf('finance'));
+document.getElementById('finExcelBtn')?.addEventListener('click', () => downloadFinancialExcel('finance'));
+document.getElementById('salesPdfBtn')?.addEventListener('click', () => downloadFinancialPdf('sales'));
+document.getElementById('salesExcelBtn')?.addEventListener('click', () => downloadFinancialExcel('sales'));
+document.getElementById('cfPdfBtn')?.addEventListener('click', () => downloadFinancialPdf('cashflow'));
+document.getElementById('cfExcelBtn')?.addEventListener('click', () => downloadFinancialExcel('cashflow'));
 document.getElementById('closeSalesDrilldownBtn')?.addEventListener('click', () => {
   document.getElementById('salesDrilldownModal')?.classList.add('hidden');
 });
@@ -17952,6 +19120,7 @@ async function bootApp() {
   Promise.all([
     state.inventory ? Promise.resolve() : loadInventory().catch(() => {}),
     state.syncState ? Promise.resolve() : loadSyncLogs().catch(() => {}),
+    syncFinancialCloudStores().catch(() => {}),
   ]);
 }
 

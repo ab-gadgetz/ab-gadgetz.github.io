@@ -101,10 +101,14 @@
               <input type="checkbox" id="cfIncludeStockChk" />
               <span aria-hidden="true">📦</span>
             </label>
+            <button type="button" id="cfPdfBtn" class="secondary cf-apply-icon-btn" title="Download Cash Flow Executive PDF" aria-label="Download Cash Flow PDF" style="font-size:11px;font-weight:800;color:#fca5a5;">PDF</button>
+            <button type="button" id="cfExcelBtn" class="secondary cf-apply-icon-btn" title="Download Financial Workbook (Excel)" aria-label="Download Financial Excel" style="font-size:11px;font-weight:800;color:#8ecfb0;">XLS</button>
             <button type="button" id="cfRefreshBtn" class="secondary cf-apply-icon-btn" title="Refresh Cash Flow" aria-label="Refresh Cash Flow">🔄</button>
           </div>
           <div id="salesHeaderActions" class="cf-top-actions hidden">
             <button type="button" id="salesApplyBtn" class="cf-apply-icon-btn" title="Apply Date Range" aria-label="Apply Date Range">✓</button>
+            <button type="button" id="salesPdfBtn" class="secondary cf-apply-icon-btn" title="Download Financial P&amp;L PDF" aria-label="Download P&amp;L PDF" style="font-size:11px;font-weight:800;color:#fca5a5;">PDF</button>
+            <button type="button" id="salesExcelBtn" class="secondary cf-apply-icon-btn" title="Download Consolidated Financial Excel" aria-label="Download P&amp;L Excel" style="font-size:11px;font-weight:800;color:#8ecfb0;">XLS</button>
             <button type="button" id="salesRefreshBtn" class="secondary cf-apply-icon-btn" title="Refresh Sales" aria-label="Refresh Sales">🔄</button>
             <div style="position:relative;display:inline-block;margin-bottom:0;">
               <button type="button" id="salesToolsMenuBtn" class="grid-menu-btn inv-tools-icon-btn" aria-expanded="false" aria-controls="salesToolsMenu" title="Sales Tools" aria-label="Sales Tools">
@@ -1262,7 +1266,9 @@
           <button type="button" id="cfOnlineAdjBtn" class="secondary" style="padding:3px 8px;font-size:11px;min-height:0;white-space:nowrap;" title="Adjust Online Payments (e.g., GCash downpayment not visible on franchise portal)">+ Online Adj.</button>
         </div>
 
-        <div class="sales-big-grid" id="cfKpiGrid" style="margin-bottom:14px;"></div>
+        <div class="sales-big-grid" id="cfKpiGrid" style="margin-bottom:12px;"></div>
+
+        <div class="grid-2" id="cfInsightsRow" style="margin-bottom:14px;"></div>
 
         <div class="sub-panel restock-section" style="margin-bottom:12px;">
           <div id="cfDailyToggle" class="restock-section-head">
@@ -1424,6 +1430,31 @@
         </div>
       </div>
 
+      <div class="sub-panel" id="receivablesHealthPanel" style="margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <h3 style="margin:0;">Collection Efficiency, First-Payment Default (FPD) &amp; Repo Loss Calibration</h3>
+            <p class="muted small" style="margin:3px 0 0;">Measures recent releases (35–120d) with 0 payments, monthly collection efficiency vs. expected amortizations, and actual repo recovery loss vs. the 5% reserve.</p>
+          </div>
+          <div id="receivablesRepoCalibBadge" class="badge badge-warn" style="font-size:11.5px;"></div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="receivablesHealthTable">
+            <thead>
+              <tr>
+                <th>Branch</th>
+                <th>Recent Cohort (35–120d)</th>
+                <th>1st-Payment Defaults (FPD)</th>
+                <th>Collection Efficiency (Mo)</th>
+                <th>Active Repos</th>
+                <th>Repo Balance vs. Resale Loss</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="sub-panel">
         <h3>Branch Receivables Breakdown</h3>
         <div class="table-wrap">
@@ -1509,18 +1540,42 @@
               <input type="date" id="finEnd" style="width:auto;" />
             </div>
             <button type="button" id="refreshFinanceBtn">APPLY DATES</button>
+            <div class="download-actions" aria-label="Download financial report">
+              <button type="button" id="finPdfBtn" class="download-icon" title="Download Executive P&amp;L &amp; Balance Sheet PDF" aria-label="Download Financial PDF">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="#bd3b32" d="M4 2h11l5 5v15H4z"/>
+                  <path fill="#fff" d="M14 2v6h6"/>
+                  <text x="5.5" y="17" fill="#fff" font-size="6.5" font-family="Arial" font-weight="700">PDF</text>
+                </svg>
+                <span>PDF</span>
+              </button>
+              <button type="button" id="finExcelBtn" class="download-icon admin-only-el" title="Download Full Financial Excel Pack" aria-label="Download Financial Excel">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="#1f7244" d="M4 2h11l5 5v15H4z"/>
+                  <path fill="#fff" d="M14 2v6h6"/>
+                  <text x="5" y="17" fill="#fff" font-size="6" font-family="Arial" font-weight="700">XLS</text>
+                </svg>
+                <span>EXCEL</span>
+              </button>
+            </div>
           </div>
         </div>
 
         <div class="summary-grid" id="financeKpiGrid" style="grid-template-columns:repeat(4,minmax(0,1fr));"></div>
       </div>
 
+      <div class="grid-2" id="financeExecGrid" style="margin-bottom:14px;">
+        <div class="sub-panel" id="financeBalanceSheetCard"></div>
+        <div class="sub-panel" id="financeBreakEvenCard"></div>
+      </div>
+
       <div class="sub-panel" id="financeIncomeStatementCard" style="margin-bottom:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
           <div>
-            <h3 style="margin:0;">Comparative Income Statement (Proper P&amp;L vs AB Web Dashboard)</h3>
-            <p class="muted small" style="margin:3px 0 0;">Separates true Sales Revenue, COGS, Financing Income, and Expenses—and spots why AB Web's "Gross Sales" differs (Cash Inflow vs Revenue).</p>
+            <h3 style="margin:0;">Unified Consolidated P&amp;L vs. AB Web (Click Any Row to Audit)</h3>
+            <p class="muted small" style="margin:3px 0 0;">Synced with Sales Consolidated P&amp;L (Accrual &amp; Cash-Interest Rebate methods) and highlights why AB Web "Gross Sales" differs.</p>
           </div>
+          <button type="button" id="finOpenSalesBtn" class="secondary" style="padding:5px 10px;font-size:11.5px;min-height:0;">Open Annual &amp; Charts in Sales ↗</button>
         </div>
         <div id="financeAnalysisNote" class="sub-panel" style="padding:10px 12px;margin-bottom:10px;font-size:12px;border-left:3px solid var(--gold);"></div>
         <div class="table-wrap">
@@ -1559,13 +1614,21 @@
         </div>
 
         <div class="sub-panel">
-          <h3>Expenses by Category</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <h3 style="margin:0;">Expenses by Category &amp; Prior-Period Variance</h3>
+            <span class="small muted">Click any row to inspect vouchers</span>
+          </div>
           <div class="table-wrap">
             <table class="data-table" id="financeExpenseTypeTable">
               <thead>
                 <tr>
-                  <th>Expense Type</th>
-                  <th>Total Amount</th>
+                  <th>Expense Category</th>
+                  <th>Molave</th>
+                  <th>Tambulig</th>
+                  <th>Bonifacio</th>
+                  <th>Total</th>
+                  <th>Prior Period</th>
+                  <th>Change / % GP</th>
                 </tr>
               </thead>
               <tbody></tbody>
