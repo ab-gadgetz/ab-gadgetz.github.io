@@ -106,7 +106,7 @@ function switchTab(tab) {
   document.getElementById('salesHeaderActions')?.classList.toggle('hidden', tab !== 'sales' || state.userRole !== 'ADMIN');
   document.getElementById('quotaHeaderActions')?.classList.toggle('hidden', tab !== 'quotas');
 
-  document.querySelectorAll('.mnav-btn[data-tab]').forEach((mb) => {
+  document.querySelectorAll('.mnav-btn[data-tab], .cashier-switch-btn[data-tab]').forEach((mb) => {
     mb.classList.toggle('active', mb.dataset.tab === tab);
   });
 
@@ -118,7 +118,7 @@ document.querySelectorAll('.tab').forEach((btn) => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
 
-document.querySelectorAll('.mnav-btn[data-tab]').forEach((mb) => {
+document.querySelectorAll('.mnav-btn[data-tab], .cashier-switch-btn[data-tab]').forEach((mb) => {
   mb.addEventListener('click', () => switchTab(mb.dataset.tab));
 });
 
@@ -19541,7 +19541,7 @@ function applyRolePermissions() {
           ? ['quotas']
           : ['inventory', 'sales', 'cashflow', 'activity', 'finance', 'receivables', 'quotas', 'catalogs', 'websiteStock', 'staffPins'];
 
-  document.querySelectorAll('.tab[data-tab], .mnav-btn[data-tab]').forEach((btn) => {
+  document.querySelectorAll('.tab[data-tab], .mnav-btn[data-tab], .cashier-switch-btn[data-tab]').forEach((btn) => {
     const t = btn.dataset.tab;
     btn.classList.toggle('hidden', !allowedTabs.includes(t));
   });

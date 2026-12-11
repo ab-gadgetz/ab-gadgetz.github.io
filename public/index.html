@@ -92,6 +92,10 @@
             <span id="menuHamburgerIcon" aria-hidden="true">☰</span>
             <span id="currentTabLabel">CASH FLOW</span>
           </button>
+          <div id="cashierTabSwitch" class="cashier-tab-switch cashier-only-el hidden" role="tablist" aria-label="Cashier sections">
+            <button type="button" class="cashier-switch-btn active" data-tab="inventory">📱 Inventory</button>
+            <button type="button" class="cashier-switch-btn" data-tab="repos">🏷️ Repo Units</button>
+          </div>
           <div id="cashFlowHeaderActions" class="cf-top-actions">
             <label class="restock-check-chip cf-icon-chip" title="Online Cash Flow (Cash Only) — Active: deduct Online Payments; Inactive: include Online money" aria-label="Online Cash Flow (Cash Only)">
               <input type="checkbox" id="cfSeparateOnlineChk" checked />

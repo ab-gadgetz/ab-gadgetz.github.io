@@ -1293,12 +1293,11 @@ body.role-staff #logoutBtn {
   font-size: 11px;
   min-height: 28px;
 }
-body.role-cashier #mobileBottomNav,
 body.role-auditor #mobileBottomNav {
   display: none !important;
 }
-body.role-cashier #menuHamburgerIcon,
-body.role-auditor #menuHamburgerIcon {
+body.role-auditor #menuHamburgerIcon,
+body.role-cashier #mobileMoreBtn {
   display: none !important;
 }
 
@@ -1359,26 +1358,55 @@ body.role-auditor #menuHamburgerIcon {
 }
 body.role-cashier #menuToggleBtn {
   background: transparent !important;
-  border: none !important;
+  border: 1px solid rgba(214, 190, 122, 0.35) !important;
   color: var(--gold-bright) !important;
-  padding: 2px 0 !important;
-  font-size: 16px;
+  padding: 5px 10px !important;
+  min-height: 36px;
+  font-size: 13px;
   font-weight: 800;
   letter-spacing: 0.6px;
-  cursor: default;
+  cursor: pointer;
   box-shadow: none !important;
+}
+.cashier-tab-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cashier-switch-btn {
+  padding: 6px 12px;
+  min-height: 36px;
+  border-radius: 9px;
+  border: 1px solid var(--border-soft);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cashier-switch-btn:hover {
+  color: var(--text);
+  border-color: rgba(214, 190, 122, 0.55);
+}
+.cashier-switch-btn.active {
+  background: var(--gold-btn);
+  color: #29261d;
+  border-color: #ffe27a;
 }
 body.role-cashier .nav-heading-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
   width: 100%;
 }
 body.role-cashier #cashierHeaderActions {
   display: flex;
   align-items: center;
   gap: 6px;
+  margin-left: auto;
 }
 body.role-cashier #cashierHeaderActions label[for="inventoryReportDate"] {
   display: none;
