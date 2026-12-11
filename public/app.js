@@ -215,10 +215,15 @@ let ghBundlePromise = null;
 let workerLiveCache = null;
 let workerLiveFetchedAt = 0;
 let workerLivePromise = null;
+let workerRecCache = null;
+let workerRecFetchedAt = 0;
+let workerRecPromise = null;
 let workerFollowupsCache = null;
 let workerFollowupsFetchedAt = 0;
 let workerQuotasCache = null;
 let workerQuotasFetchedAt = 0;
+let workerPhotosCache = null;
+let workerPhotosFetchedAt = 0;
 
 const ghChunkCache = new Map();
 const ghChunkPromises = new Map();
@@ -271,14 +276,98 @@ async function fetchWorkerLiveCashflow(force = false) {
   return p;
 }
 
+async function fetchWorkerLiveReceivables(force = false) {
+  if (!force && workerRecCache && Date.now() - workerRecFetchedAt < 90000) return workerRecCache;
+  if (!force && workerRecPromise) return workerRecPromise;
+  const qs = force ? `?force=1&_=${Date.now()}` : `?_=${Date.now()}`;
+  const p = fetchWorkerJson(`/api/live/receivables${qs}`, {}, 16000)
+    .then((data) => {
+      if (data && data.syncedAt) {
+        workerRecCache = data;
+        workerRecFetchedAt = Date.now();
+        try { localStorage.setItem('ab_worker_rec_v1', JSON.stringify(data)); } catch {}
+      }
+      return workerRecCache || data;
+    })
+    .catch(() => {
+      if (workerRecCache) return workerRecCache;
+      try {
+        const cached = JSON.parse(localStorage.getItem('ab_worker_rec_v1') || 'null');
+        if (cached && cached.syncedAt) return cached;
+      } catch {}
+      return null;
+    })
+    .finally(() => {
+      if (workerRecPromise === p) workerRecPromise = null;
+    });
+  if (!force) workerRecPromise = p;
+  return p;
+}
+
+function applyWorkerReceivablesToBundle(bundle, rec) {
+  if (!bundle || !rec || !rec.syncedAt) return bundle;
+  bundle._workerRec = rec;
+  if (!bundle._basePastDues) bundle._basePastDues = Array.isArray(bundle.allPastDues) ? bundle.allPastDues : [];
+  if (!bundle._baseRepos) bundle._baseRepos = Array.isArray(bundle.allRepos) ? bundle.allRepos : [];
+  const basePhonesByAcct = new Map();
+  for (const pd of bundle._basePastDues) {
+    const k = `${pd.branch_id}::${String(pd.account_no || pd.customer_name || '').trim().toUpperCase()}`;
+    if (pd.contact_no) basePhonesByAcct.set(k, pd.contact_no);
+  }
+  if (Array.isArray(rec.pastDues) && rec.pastDues.length) {
+    bundle.allPastDues = rec.pastDues.map((pd) => {
+      const k = `${pd.branch_id}::${String(pd.account_no || pd.customer_name || '').trim().toUpperCase()}`;
+      return pd.contact_no ? pd : { ...pd, contact_no: basePhonesByAcct.get(k) || '' };
+    });
+  }
+  if (Array.isArray(rec.repos) && rec.repos.length) {
+    bundle.allRepos = rec.repos;
+  }
+  if (rec.branchWebSummaries && Object.keys(rec.branchWebSummaries).length) {
+    bundle.branchWebSummaries = { ...(bundle.branchWebSummaries || {}), ...rec.branchWebSummaries };
+  }
+  bundle._recSyncedAt = rec.syncedAt;
+  bundle._workerRecApplied = true;
+  return bundle;
+}
+
+async function getOwnerSessionPin(promptIfMissing = true) {
+  let pin = '';
+  try { pin = sessionStorage.getItem('bs_gh_session_pin') || ''; } catch {}
+  if (!pin && promptIfMissing) {
+    const entered = window.prompt('Enter your 6-digit Owner PIN once to publish online:');
+    if (entered && await verifyGhOwnerPin(entered.trim())) {
+      pin = entered.trim();
+      try { sessionStorage.setItem('bs_gh_session_pin', pin); } catch {}
+    } else if (entered) {
+      throw new Error('Incorrect Owner PIN.');
+    }
+  }
+  return pin;
+}
+
+async function publishViaWorker(kind, payload = {}) {
+  const pin = await getOwnerSessionPin(true);
+  if (!pin) return null;
+  return await fetchWorkerJson(`/api/publish/${encodeURIComponent(kind)}`, {
+    method: 'POST',
+    headers: { 'X-AB-Pin': pin },
+    body: JSON.stringify(payload),
+  }, 15000);
+}
+
 async function fetchWorkerState(key, force = false) {
   const isFollowups = key === 'branch_followups';
   const isQuotas = key === 'branch_quotas';
+  const isPhotos = key === 'product_photos';
   if (!force && isFollowups && workerFollowupsCache && Date.now() - workerFollowupsFetchedAt < 25000) {
     return workerFollowupsCache;
   }
   if (!force && isQuotas && workerQuotasCache && Date.now() - workerQuotasFetchedAt < 25000) {
     return workerQuotasCache;
+  }
+  if (!force && isPhotos && workerPhotosCache && Date.now() - workerPhotosFetchedAt < 25000) {
+    return workerPhotosCache;
   }
   const data = await fetchWorkerJson(`/api/state/${encodeURIComponent(key)}?_=${Date.now()}`, {}, 8000);
   if (isFollowups && data && typeof data === 'object') {
@@ -287,6 +376,9 @@ async function fetchWorkerState(key, force = false) {
   } else if (isQuotas && data && typeof data === 'object') {
     workerQuotasCache = data;
     workerQuotasFetchedAt = Date.now();
+  } else if (isPhotos && data && typeof data === 'object') {
+    workerPhotosCache = data;
+    workerPhotosFetchedAt = Date.now();
   }
   return data;
 }
@@ -632,9 +724,21 @@ async function getGhChunk(name, force = false) {
 async function ensureGhChunk(bundle, kind) {
   if (!bundle) return;
   if (kind === 'inventory' && !(bundle.inventory?.items?.length)) {
-    const d = await getGhChunk('inventory-bundle').catch(() => null);
+    const [d, workerPhotos] = await Promise.all([
+      getGhChunk('inventory-bundle').catch(() => null),
+      fetchWorkerState('product_photos', false).catch(() => null),
+    ]);
     if (d?.inventory) bundle.inventory = d.inventory;
     if (d?.catalogRules) bundle.catalogRules = d.catalogRules;
+    if (d?.abSupplierCatalog) bundle.abSupplierCatalog = d.abSupplierCatalog;
+    if (workerPhotos?.photos && bundle.inventory?.items?.length) {
+      for (const it of bundle.inventory.items) {
+        if (Array.isArray(workerPhotos.photos[it.id])) {
+          it.imageUrls = workerPhotos.photos[it.id];
+          it.imageUrl = workerPhotos.photos[it.id][0] || '';
+        }
+      }
+    }
   } else if (kind === 'movements' && !(bundle.allMovements?.length)) {
     const d = await getGhChunk('movements-bundle').catch(() => null);
     if (d?.allMovements) bundle.allMovements = d.allMovements;
@@ -803,6 +907,7 @@ async function staticGhApi(url, opts = {}) {
     } else {
       const ok = await verifyGhOwnerPin(pin);
       if (!ok) throw new Error('Incorrect Owner PIN.');
+      try { sessionStorage.setItem('bs_gh_session_pin', pin); } catch {}
     }
     const effBranch = (role === 'ADMIN' || role === 'AUDITOR') ? '' : branchId;
     localStorage.setItem(`${prefix}auth`, '1');
@@ -816,6 +921,9 @@ async function staticGhApi(url, opts = {}) {
     localStorage.removeItem(`${prefix}auth`);
     localStorage.removeItem(`${prefix}role`);
     localStorage.removeItem(`${prefix}branch`);
+    if (!isStaffPath) {
+      try { sessionStorage.removeItem('bs_gh_session_pin'); } catch {}
+    }
     return { ok: true };
   }
   if (pathname === '/api/catalog/views') {
@@ -878,10 +986,16 @@ async function staticGhApi(url, opts = {}) {
   if (pathname === '/api/sync/now') {
     updateSyncPill({ ...(state.syncState || {}), isSyncing: true });
     workerLiveFetchedAt = 0;
+    workerRecFetchedAt = 0;
     workerFollowupsFetchedAt = 0;
     workerQuotasFetchedAt = 0;
+    workerPhotosFetchedAt = 0;
     state._quotasLoadedAt = 0;
-    const b = await getGhBundle(true);
+    const [b, rec] = await Promise.all([
+      getGhBundle(true),
+      fetchWorkerLiveReceivables(true).catch(() => null),
+    ]);
+    if (b && rec) applyWorkerReceivablesToBundle(b, rec);
     state.salesFullCache = null;
     updateSyncPill({
       running: false,
@@ -895,6 +1009,11 @@ async function staticGhApi(url, opts = {}) {
     return { ok: true, state: state.syncState };
   }
   if (pathname === '/api/catalog/publish-github' && method === 'POST') {
+    await pushPhoneOrdersToGh().catch(() => false);
+    const wRes = await publishViaWorker('rebuild', {}).catch(() => null);
+    if (wRes?.syncedToGh) {
+      return { ok: true, message: wRes.message || 'Live rebuild triggered via Cloudflare! New data will be ready in ~1 min. ✓' };
+    }
     let token = localStorage.getItem('bs_gh_pub_token') || '';
     if (!token) {
       const entered = window.prompt('Enter your GitHub Token once to sync phone plans & trigger a live rebuild on mobile:');
@@ -906,9 +1025,8 @@ async function staticGhApi(url, opts = {}) {
       }
     }
     if (!token) {
-      throw new Error('GitHub token required on mobile. Tap ☁️ again and paste your token (or save it in Staff PINs tab).');
+      throw new Error('GitHub token required on mobile (or add GITHUB_TOKEN secret to Worker).');
     }
-    await pushPhoneOrdersToGh().catch(() => false);
     const repo = 'ab-gadgetz/ab-gadgetz.github.io';
     const dispRes = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/deploy-catalog.yml/dispatches`, {
       method: 'POST',
@@ -943,13 +1061,20 @@ async function staticGhApi(url, opts = {}) {
       cachedProd.imageUrl = imageUrls[0] || '';
     }
     saveLocalPhotoOverride(productId, imageUrls);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (!token) {
-      document.getElementById('photoGhTokenWrap')?.classList.remove('hidden');
-      throw new Error('Saved locally. Enter your GitHub Token above once to save photo edits online.');
+    const wRes = await publishViaWorker('photos', { productId, imageUrls }).catch(() => null);
+    if (wRes?.syncedToGh) {
+      return { ok: true, syncedToGh: true, savedToCloud: true };
     }
-    await pushProductPhotosToGh(productId, imageUrls, token);
-    return { ok: true, syncedToGh: true };
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) {
+      await pushProductPhotosToGh(productId, imageUrls, token);
+      return { ok: true, syncedToGh: true, savedToCloud: Boolean(wRes?.savedToCloud) };
+    }
+    if (wRes?.savedToCloud) {
+      return { ok: true, savedToCloud: true, syncedToGh: false };
+    }
+    document.getElementById('photoGhTokenWrap')?.classList.remove('hidden');
+    throw new Error('Saved locally. Enter your GitHub Token above once to save photo edits online.');
   }
   if (pathname === '/api/followups' && method === 'GET') {
     const forceFollowups = u.searchParams.get('refresh') === '1';
@@ -1088,47 +1213,6 @@ async function staticGhApi(url, opts = {}) {
     const synced = await syncFollowupMutationWithWorker(apply, cur);
     return { ok: true, ...synced };
   }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
   if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
@@ -1144,121 +1228,6 @@ async function staticGhApi(url, opts = {}) {
     saveLocalBranchFollowups(cur);
     const synced = await syncFollowupMutationWithWorker(apply, cur);
     return { ok: true, ...synced };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/findings' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
-    const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
   }
   if (pathname === '/api/quotas/repo-verify' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
@@ -1276,252 +1245,6 @@ async function staticGhApi(url, opts = {}) {
     const synced = await syncFollowupMutationWithWorker(apply, cur);
     return { ok: true, ...synced };
   }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/findings' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
-    const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const acctKey = String(body.acctKey || body.key || '').trim();
-    const nowIso = new Date().toISOString();
-    const apply = (obj) => {
-      if (!obj.targetFulfilled) obj.targetFulfilled = {};
-      if (body.clear || body.fulfilled === false) delete obj.targetFulfilled[acctKey];
-      else obj.targetFulfilled[acctKey] = { fulfilled: true, at: nowIso, byRole: state.userRole || 'ADMIN' };
-    };
-    const cur = getLocalBranchFollowups();
-    apply(cur);
-    cur.updatedAt = nowIso;
-    saveLocalBranchFollowups(cur);
-    const synced = await syncFollowupMutationWithWorker(apply, cur);
-    return { ok: true, ...synced };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/findings' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
-    const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
   if (pathname === '/api/audits/payment' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const payKey = String(body.payKey || body.key || '').trim();
@@ -1538,252 +1261,6 @@ async function staticGhApi(url, opts = {}) {
     const synced = await syncFollowupMutationWithWorker(apply, cur);
     return { ok: true, ...synced };
   }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/findings' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
-    const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const acctKey = String(body.acctKey || body.key || '').trim();
-    const nowIso = new Date().toISOString();
-    const apply = (obj) => {
-      if (!obj.targetFulfilled) obj.targetFulfilled = {};
-      if (body.clear || body.fulfilled === false) delete obj.targetFulfilled[acctKey];
-      else obj.targetFulfilled[acctKey] = { fulfilled: true, at: nowIso, byRole: state.userRole || 'ADMIN' };
-    };
-    const cur = getLocalBranchFollowups();
-    apply(cur);
-    cur.updatedAt = nowIso;
-    saveLocalBranchFollowups(cur);
-    const synced = await syncFollowupMutationWithWorker(apply, cur);
-    return { ok: true, ...synced };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/findings' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
-    const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
   if (pathname === '/api/audits/followup' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
@@ -1799,252 +1276,6 @@ async function staticGhApi(url, opts = {}) {
     saveLocalBranchFollowups(cur);
     const synced = await syncFollowupMutationWithWorker(apply, cur);
     return { ok: true, ...synced };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/findings' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
-    const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const acctKey = String(body.acctKey || body.key || '').trim();
-    const nowIso = new Date().toISOString();
-    const apply = (obj) => {
-      if (!obj.targetFulfilled) obj.targetFulfilled = {};
-      if (body.clear || body.fulfilled === false) delete obj.targetFulfilled[acctKey];
-      else obj.targetFulfilled[acctKey] = { fulfilled: true, at: nowIso, byRole: state.userRole || 'ADMIN' };
-    };
-    const cur = getLocalBranchFollowups();
-    apply(cur);
-    cur.updatedAt = nowIso;
-    saveLocalBranchFollowups(cur);
-    const synced = await syncFollowupMutationWithWorker(apply, cur);
-    return { ok: true, ...synced };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/findings' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
-    const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
   }
   if (pathname === '/api/quotas' && method === 'PUT') {
     const body = JSON.parse(opts.body || '{}');
@@ -2104,7 +1335,11 @@ async function staticGhApi(url, opts = {}) {
   const bundle = await getGhBundle(refreshWorker);
   if (pathname === '/api/quotas') {
     const base = bundle.branchQuotas || { updatedAt: null, months: {} };
-    const workerQ = await fetchWorkerState('branch_quotas', refreshWorker).catch(() => null);
+    const [workerQ, workerRec] = await Promise.all([
+      fetchWorkerState('branch_quotas', refreshWorker).catch(() => null),
+      fetchWorkerLiveReceivables(refreshWorker).catch(() => null),
+    ]);
+    if (workerRec) applyWorkerReceivablesToBundle(bundle, workerRec);
     const local = getLocalBranchQuotas();
     const hasPending = hasPendingOfflineSync('quotas');
     const mergedMonths = mergeQuotaMonths(base.months, workerQ?.months, local.months, workerQ?.updatedAt, hasPending);
@@ -2113,6 +1348,7 @@ async function staticGhApi(url, opts = {}) {
       : { ...(base.visibleMonths || {}), ...(workerQ?.visibleMonths || {}), ...(local.visibleMonths || {}) };
     return {
       quotas: { updatedAt: (hasPending ? local.updatedAt : '') || workerQ?.updatedAt || local.updatedAt || base.updatedAt, months: mergedMonths, visibleMonths: mergedVisible },
+      _instCutoff: bundle.instCutoff || null,
       webSummaries: bundle.branchWebSummaries || {},
       installments: bundle.allInstallments || [],
       payments: bundle.allPayments || [],
@@ -2213,10 +1449,14 @@ async function staticGhApi(url, opts = {}) {
     return { branch, catalog, installmentRates: bundle.installmentRates || [] };
   }
   if (pathname === '/api/activity') {
-    await ensureGhChunk(bundle, 'movements');
     const start = u.searchParams.get('start') || '';
     const end = u.searchParams.get('end') || '9999-99-99';
     const branchId = u.searchParams.get('branchId') || '';
+    const needsHistInst = !start || !bundle.instCutoff || start < bundle.instCutoff;
+    await Promise.all([
+      ensureGhChunk(bundle, 'movements'),
+      needsHistInst ? ensureGhChunk(bundle, 'history-installments') : Promise.resolve(),
+    ]);
     const toManilaDate = (iso) => {
       if (!iso) return '';
       try {
@@ -2254,10 +1494,15 @@ async function staticGhApi(url, opts = {}) {
     return { start, end, transactions, onlinePayments, abWebMonthlySummary: bundle.abWebMonthlySummary || {} };
   }
   if (pathname === '/api/finance/summary') {
-    await Promise.all([ensureGhChunk(bundle, 'transactions'), ensureGhChunk(bundle, 'expenses')]);
     const start = u.searchParams.get('start') || '';
     const end = u.searchParams.get('end') || '9999-99-99';
     const branchId = u.searchParams.get('branchId') || '';
+    const needsHistInst = !start || !bundle.instCutoff || start < bundle.instCutoff;
+    await Promise.all([
+      ensureGhChunk(bundle, 'transactions'),
+      ensureGhChunk(bundle, 'expenses'),
+      needsHistInst ? ensureGhChunk(bundle, 'history-installments') : Promise.resolve(),
+    ]);
     const payRows = (bundle.allPayments || []).filter((p) => (!start || p.payment_date >= start) && (!end || p.payment_date <= end) && (!branchId || p.branch_id === branchId));
     const expRows = (bundle.allExpenses || []).filter((e) => (!start || e.expense_date >= start) && (!end || e.expense_date <= end) && (!branchId || e.branch_id === branchId));
     const txRows = (bundle.portal_transactions || []).filter((t) => (!start || t.tx_date >= start) && (!end || t.tx_date <= end) && (!branchId || t.branch_id === branchId));
@@ -2328,6 +1573,11 @@ async function staticGhApi(url, opts = {}) {
     };
   }
   if (pathname === '/api/receivables/summary') {
+    const [, workerRec] = await Promise.all([
+      ensureGhChunk(bundle, 'history-installments'),
+      fetchWorkerLiveReceivables(false).catch(() => null),
+    ]);
+    if (workerRec) applyWorkerReceivablesToBundle(bundle, workerRec);
     const branchId = u.searchParams.get('branchId') || '';
     const instRows = (bundle.allInstallments || []).filter((i) => !branchId || i.branch_id === branchId);
     const dueRows = (bundle.allPastDues || []).filter((d) => !branchId || d.branch_id === branchId);
@@ -8767,19 +8017,26 @@ function renderPreOrderUnitsPanel() {
       putWorkerState('preorder_units', { updatedAt: nowIso, units: next }).catch(() => {});
       renderPreOrderUnitsPanel();
       renderBranchCatalog();
+      const pubMsg = document.getElementById('publishCatalogMsg');
+      const wPub = IS_STATIC_GH ? await publishViaWorker('preorder', { units: next }).catch(() => null) : null;
+      if (wPub?.syncedToGh) {
+        if (pubMsg) pubMsg.textContent = 'Pre-Order unit removed & catalog rebuild triggered ✓';
+        return;
+      }
       let token = localStorage.getItem('bs_gh_pub_token') || '';
-      if (!token && IS_STATIC_GH) {
+      if (!token && IS_STATIC_GH && wPub?.needsGhSecret) {
         const entered = window.prompt('Enter your GitHub Token once to remove this pre-order unit online:');
         if (entered && entered.trim()) { token = entered.trim(); localStorage.setItem('bs_gh_pub_token', token); }
       }
       if (token) {
         try {
           await pushPreOrderUnitsToGh(next, token);
-          const msg = document.getElementById('publishCatalogMsg');
-          if (msg) msg.textContent = 'Pre-Order unit removed & catalog rebuild triggered ✓';
+          if (pubMsg) pubMsg.textContent = 'Pre-Order unit removed & catalog rebuild triggered ✓';
         } catch (err) {
           alert(err.message);
         }
+      } else if (wPub?.savedToCloud && pubMsg) {
+        pubMsg.textContent = 'Pre-Order removed in cloud ✓ (add GITHUB_TOKEN in Worker to auto-rebuild public pages).';
       }
     });
   });
@@ -8840,8 +8097,15 @@ document.getElementById('savePreOrderBtn')?.addEventListener('click', async () =
   renderPreOrderUnitsPanel();
   renderBranchCatalog();
 
+  const wPub = IS_STATIC_GH ? await publishViaWorker('preorder', { units }).catch(() => null) : null;
+  if (wPub?.syncedToGh) {
+    document.getElementById('preOrderModal')?.classList.add('hidden');
+    const pubMsg = document.getElementById('publishCatalogMsg');
+    if (pubMsg) pubMsg.textContent = `Pre-Order "${brand} ${model}" published via Cloudflare! Customer catalogs will update in ~1 min. ✓`;
+    return;
+  }
   let token = localStorage.getItem('bs_gh_pub_token') || '';
-  if (!token) {
+  if (!token && (!wPub?.savedToCloud || wPub?.needsGhSecret)) {
     const entered = window.prompt('Enter your GitHub Token once to publish this Pre-Order unit to your online catalogs:');
     if (entered && entered.trim()) {
       token = entered.trim();
@@ -8849,7 +8113,12 @@ document.getElementById('savePreOrderBtn')?.addEventListener('click', async () =
     }
   }
   if (!token) {
-    if (msg) { msg.textContent = 'Saved locally. Add GitHub Token to publish online.'; msg.style.color = '#fbbf24'; }
+    if (msg) {
+      msg.textContent = wPub?.savedToCloud
+        ? 'Saved in Cloudflare D1 ✓. Add GITHUB_TOKEN in Worker (or paste GitHub Token) to rebuild customer catalogs.'
+        : 'Saved locally. Add GitHub Token to publish online.';
+      msg.style.color = '#fbbf24';
+    }
     return;
   }
   const btn = document.getElementById('savePreOrderBtn');
@@ -9244,7 +8513,11 @@ function renderBranchCatalog() {
       renderPreOrderUnitsPanel();
       renderBranchCatalog();
       const pubMsg = document.getElementById('publishCatalogMsg');
-      putWorkerState('preorder_units', { updatedAt: nowIso, units }).catch(() => {});
+      const wPub = IS_STATIC_GH ? await publishViaWorker('preorder', { units }).catch(() => null) : null;
+      if (wPub?.syncedToGh) {
+        if (pubMsg) pubMsg.textContent = `Pre-Order "${item.brand} ${item.model}" ${actionLabel} & customer catalog rebuild triggered ✓`;
+        return;
+      }
       const token = localStorage.getItem('bs_gh_pub_token') || '';
       if (token) {
         if (pubMsg) pubMsg.textContent = `Syncing "${item.brand} ${item.model}" pre-order...`;
@@ -9257,7 +8530,7 @@ function renderBranchCatalog() {
           });
       } else if (pubMsg) {
         pubMsg.textContent = actionLabel === 'added'
-          ? `Marked "${item.brand} ${item.model}" as Pre-Order! Add GitHub Token once in "+ Pre-Order Unit" to publish customer catalogs.`
+          ? `Marked "${item.brand} ${item.model}" as Pre-Order in cloud!${wPub?.needsGhSecret ? ' Add GITHUB_TOKEN in Worker to auto-rebuild customer catalogs.' : ''}`
           : `Removed "${item.brand} ${item.model}" from Pre-Order.`;
       }
     });
@@ -10904,13 +10177,12 @@ function renderQuotas() {
   const visChk = document.getElementById('quotaMonthVisibleChk');
   let ym = mEl?.value || todayStr.slice(0, 7);
   if (activeQuotaSubTab === 'calls') renderAdminCallSummary(ym);
-  if (IS_STATIC_GH && isAdmin && !state._histInstLoaded) {
-    const cutoffYm = new Date(Date.now() - 400 * 86400000).toISOString().slice(0, 7);
+  if (IS_STATIC_GH && isAdmin && !ghBundleCache?._historyInstLoaded) {
+    const cutoffYm = (data?._instCutoff || new Date(Date.now() - 100 * 86400000).toISOString().slice(0, 10)).slice(0, 7);
     if (ym < cutoffYm) {
-      state._histInstLoaded = true;
-      getGhChunk('history-installments').then((d) => {
-        if (d?.historyInstallments?.length && state.quotasData?.installments) {
-          state.quotasData.installments = [...state.quotasData.installments, ...d.historyInstallments];
+      ensureGhChunk(ghBundleCache, 'history-installments').then(() => {
+        if (state.quotasData && ghBundleCache?.allInstallments) {
+          state.quotasData.installments = ghBundleCache.allInstallments;
           renderQuotas();
         }
       }).catch(() => {});
@@ -12944,6 +12216,18 @@ function renderQuotaFollowUpList() {
   const tierFilter = activeFollowUpTier || '1-44';
   const log = getFollowUpLog();
 
+  const paidTodayByAcct = new Map();
+  const paidTodayByName = new Map();
+  for (const p of state.quotasData.payments || []) {
+    if (p.branch_id !== activeFollowUpBranchId || String(p.payment_date || '').slice(0, 10) !== todayStr) continue;
+    const amt = Number(p.amount) || 0;
+    if (amt <= 0) continue;
+    const ak = String(p.account_no || '').trim().toUpperCase();
+    const nk = String(p.customer_name || '').trim().toUpperCase();
+    if (ak) paidTodayByAcct.set(ak, (paidTodayByAcct.get(ak) || 0) + amt);
+    if (nk) paidTodayByName.set(nk, (paidTodayByName.get(nk) || 0) + amt);
+  }
+
   let rows = (state.quotasData.pastDues || []).filter((pd) => pd.branch_id === activeFollowUpBranchId && Number(pd.balance) > 0);
   const agingCounts = { '3-before': 0, '1-day': 0, '1-44': 0, '45+': 0 };
   let promisesCount = 0;
@@ -12958,12 +12242,16 @@ function renderQuotaFollowUpList() {
     const ak = `${r.branch_id}::${r.account_no || r.customer_name}`;
     const ent = getFollowUpEntry(log, ak);
     if (ent?.promiseDate) promisesCount++;
-    return { ...r, _acctKey: ak, _fuEntry: ent };
+    const akUpper = String(r.account_no || '').trim().toUpperCase();
+    const nmUpper = String(r.customer_name || '').trim().toUpperCase();
+    const paidToday = (akUpper ? paidTodayByAcct.get(akUpper) : 0) || (nmUpper ? paidTodayByName.get(nmUpper) : 0) || 0;
+    return { ...r, _acctKey: ak, _fuEntry: ent, _paidToday: paidToday };
   });
 
   const pillsEl = document.getElementById('quotaFollowUpAgingPills');
   const priorityCount = rows.filter((r) => (r._fuEntry?.promiseDate && r._fuEntry.promiseDate <= todayStr) || (r.rawDays >= 0 && r.rawDays <= 44)).length;
   const contactedTodayCount = rows.filter((r) => r._fuEntry?.date === todayStr).length;
+  const paidTodayCount = rows.filter((r) => r._paidToday > 0).length;
   if (pillsEl) {
     const overallCount = rows.filter((r) => r.rawDays >= 1).length;
     const pillDefs = [
@@ -12980,7 +12268,13 @@ function renderQuotaFollowUpList() {
         const active = tierFilter === val;
         return `<button type="button" class="secondary q-aging-pill" data-tier="${val}" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;cursor:pointer;${active ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">${label}</button>`;
       })
-      .join('') + `<span style="margin-left:auto;font-size:11px;color:#8ecfb0;font-weight:700;padding:3px 6px;">Today: ${contactedTodayCount} / ${priorityCount || rows.length} contacted</span>`;
+      .join('')
+      + (paidTodayCount > 0 ? `<button type="button" id="quotaFollowUpHidePaidBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;cursor:pointer;${state._fuHidePaidToday ? 'border-color:rgba(77,158,122,0.7);background:rgba(77,158,122,0.2);color:#8ecfb0;font-weight:700;' : 'border-color:rgba(77,158,122,0.45);color:#8ecfb0;'}">${state._fuHidePaidToday ? `Showing Unpaid Only (${paidTodayCount} Paid Hidden)` : `Hide Paid Today (${paidTodayCount})`}</button>` : '')
+      + `<span style="margin-left:auto;font-size:11px;color:#8ecfb0;font-weight:700;padding:3px 6px;">Today: ${contactedTodayCount} / ${priorityCount || rows.length} contacted</span>`;
+    pillsEl.querySelector('#quotaFollowUpHidePaidBtn')?.addEventListener('click', () => {
+      state._fuHidePaidToday = !state._fuHidePaidToday;
+      renderQuotaFollowUpList();
+    });
     pillsEl.querySelectorAll('.q-aging-pill').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeFollowUpTier = btn.dataset.tier || '1-44';
@@ -13011,6 +12305,10 @@ function renderQuotaFollowUpList() {
     rows = rows.filter((r) => Boolean(r._fuEntry?.promiseDate));
   } else if (tierFilter === 'ALL') {
     rows = rows.filter((r) => r.rawDays >= 1);
+  }
+
+  if (state._fuHidePaidToday) {
+    rows = rows.filter((r) => !(r._paidToday > 0));
   }
 
   let fallbackAcrossAllCount = 0;
@@ -13096,11 +12394,14 @@ function renderQuotaFollowUpList() {
         });
         const dayColor = r.effDays <= 30 ? '#dfd09b' : r.effDays <= 60 ? '#d8b47c' : '#e29a9a';
         const safeNoteAttr = String(fuEnt?.note || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+        const paidBadgeHtml = r._paidToday > 0
+          ? `<span style="margin-left:6px;padding:1px 7px;border-radius:999px;background:rgba(77,158,122,0.22);border:1px solid rgba(77,158,122,0.55);color:#8ecfb0;font-size:10.5px;font-weight:700;">✓ Paid Today ${fmtCurrency(r._paidToday)}</span>`
+          : '';
         return `${groupHeaderHtml}
-          <div style="background:${contactedToday ? 'rgba(77,158,122,0.08)' : '#151b23'};border:1px solid ${promiseDue ? 'rgba(214,190,122,0.6)' : (contactedToday ? 'rgba(77,158,122,0.5)' : '#28313e')};border-radius:10px;padding:10px 12px;min-width:0;max-width:100%;box-sizing:border-box;overflow:hidden;">
+          <div style="background:${r._paidToday > 0 ? 'rgba(77,158,122,0.10)' : contactedToday ? 'rgba(77,158,122,0.08)' : '#151b23'};border:1px solid ${r._paidToday > 0 ? 'rgba(77,158,122,0.65)' : promiseDue ? 'rgba(214,190,122,0.6)' : (contactedToday ? 'rgba(77,158,122,0.5)' : '#28313e')};border-radius:10px;padding:10px 12px;min-width:0;max-width:100%;box-sizing:border-box;overflow:hidden;">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;min-width:0;">
               <div style="min-width:0;flex:1 1 0;overflow:hidden;">
-                <strong style="font-size:13.5px;color:#e2e8f0;">${r.customer_name || 'Customer'}</strong>
+                <strong style="font-size:13.5px;color:#e2e8f0;">${r.customer_name || 'Customer'}</strong>${paidBadgeHtml}
                 <div class="small muted">Order: <strong style="color:#cbd5e1;">${r.release_date || '—'}</strong> • ${r.account_no || ''} • ${r.barangay || '—'}</div>
                 <div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;">${r.unit || ''}</div>
                 <div style="font-size:10.5px;font-weight:600;color:#d6be7a;margin-top:3px;">Action: ${r.tierAction}</div>
@@ -18770,13 +18071,7 @@ document.getElementById('saveStaffPinsBtn')?.addEventListener('click', async () 
   }
 
   if (IS_STATIC_GH) {
-    const token = (document.getElementById('ghPublishTokenInput')?.value || '').trim();
-    if (!token) {
-      if (msg) msg.textContent = 'Paste your GitHub Token in the box above once so you can publish PIN changes from your phone without a PC.';
-      return;
-    }
-    localStorage.setItem('bs_gh_pub_token', token);
-    if (msg) msg.textContent = 'Publishing new Staff PINs to GitHub...';
+    if (msg) msg.textContent = 'Publishing new Staff PINs...';
     try {
       const hashes = {};
       for (const [k, v] of Object.entries(pins)) {
@@ -18785,6 +18080,19 @@ document.getElementById('saveStaffPinsBtn')?.addEventListener('click', async () 
         hashes[k] = btoa(String.fromCharCode(...new Uint8Array(digest)));
       }
       const encryptedPins = await encryptGhStaffPins(pins);
+      const wPub = await publishViaWorker('staff-pins', { hashes, encryptedPins }).catch(() => null);
+      if (wPub?.syncedToGh) {
+        if (msg) msg.textContent = '✓ Staff PINs published via Cloudflare! Your Staff Portal (/staff/) now uses the new PINs immediately—no PC needed.';
+        return;
+      }
+      const token = (document.getElementById('ghPublishTokenInput')?.value || localStorage.getItem('bs_gh_pub_token') || '').trim();
+      if (!token) {
+        if (msg) msg.textContent = wPub?.savedToCloud
+          ? 'Saved in Cloudflare D1 ✓. Add GITHUB_TOKEN in Worker (or paste your GitHub Token above) to rebuild Staff Portal now.'
+          : 'Paste your GitHub Token in the box above once so you can publish PIN changes from your phone without a PC.';
+        return;
+      }
+      localStorage.setItem('bs_gh_pub_token', token);
       const payloadText = JSON.stringify({ updatedAt: new Date().toISOString(), hashes, encryptedPins }, null, 2);
       await publishStaffPinsViaGhApi(token, payloadText);
       if (msg) msg.textContent = '✓ Staff PINs published! Your Staff Portal (/staff/) now uses the new PINs immediately—no PC needed.';

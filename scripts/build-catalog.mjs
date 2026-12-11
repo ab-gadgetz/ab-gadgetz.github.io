@@ -1211,8 +1211,9 @@ async function main() {
     const imageUrls = Array.isArray(photoOverrides[p.id])
       ? photoOverrides[p.id]
       : String(p.image_urls || '').split(/[|\r\n]+/).map((u) => u.trim()).filter(Boolean);
+    const { image_urls: _dropImageUrls, ...prodClean } = p;
     return {
-      ...p,
+      ...prodClean,
       base_price: latestPrice,
       cost_price: Number(p.cost_price) || 0,
       product_type: p.product_type || 'Cellphones',
@@ -1345,7 +1346,7 @@ async function main() {
       },
     },
     planning: planningSummary,
-    catalogRules: seedSnapshot.customer_catalog_rules || [],
+    catalogRules: (seedSnapshot.customer_catalog_rules || []).filter((r) => String(r?.customer_id || '').startsWith('cat-br-')),
     preOrderUnits,
     installmentRates: seedSnapshot.installment_settings || [],
     orderBudgetItems: seedSnapshot.order_budget_items || [],
@@ -1543,12 +1544,16 @@ async function main() {
   fs.writeFileSync(path.join(distDir, 'data', 'admin-bundle.json'), JSON.stringify(adminBundle));
 
   // Split bundles for fast mobile & desktop loading
-  const cutoff14Mo = new Date(Date.now() - 430 * 86400000).toISOString().slice(0, 10);
-  const recentInstallments = (adminBundle.allInstallments || []).filter((i) => String(i.sale_date || '') >= cutoff14Mo);
-  const historyInstallments = (adminBundle.allInstallments || []).filter((i) => String(i.sale_date || '') < cutoff14Mo);
+  const cutoff120d = new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
+  const keepInCoreInst = (i) =>
+    String(i.sale_date || '') >= cutoff120d ||
+    !/^(paid|fully paid|closed|cancelled|void|repo)/i.test(String(i.status || '').trim());
+  const recentInstallments = (adminBundle.allInstallments || []).filter(keepInCoreInst);
+  const historyInstallments = (adminBundle.allInstallments || []).filter((i) => !keepInCoreInst(i));
   const staffBundle = {
     inventory: { branches: adminBundle.inventory?.branches || [], items: [] },
     staffPinHashes: adminBundle.staffPinHashes || null,
+    instCutoff: cutoff120d,
     allInstallments: recentInstallments,
     allPayments: adminBundle.allPayments || [],
     allPastDues: adminBundle.allPastDues || [],
@@ -1564,6 +1569,8 @@ async function main() {
     ...adminBundle,
     inventory: { branches: adminBundle.inventory?.branches || [], items: [], summary: adminBundle.inventory?.summary || {} },
     catalogRules: [],
+    abSupplierCatalog: undefined,
+    instCutoff: cutoff120d,
     allInstallments: recentInstallments,
     allMovements: [],
     portal_transactions: [],
@@ -1575,7 +1582,7 @@ async function main() {
   fs.writeFileSync(path.join(distDir, 'data', 'movements-bundle.json'), JSON.stringify({ allMovements: adminBundle.allMovements || [] }));
   fs.writeFileSync(path.join(distDir, 'data', 'transactions-bundle.json'), JSON.stringify({ portal_transactions: adminBundle.portal_transactions || [], portal_online_payments: adminBundle.portal_online_payments || [] }));
   fs.writeFileSync(path.join(distDir, 'data', 'expenses-bundle.json'), JSON.stringify({ allExpenses: adminBundle.allExpenses || [] }));
-  fs.writeFileSync(path.join(distDir, 'data', 'inventory-bundle.json'), JSON.stringify({ inventory: adminBundle.inventory, catalogRules: adminBundle.catalogRules || [] }));
+  fs.writeFileSync(path.join(distDir, 'data', 'inventory-bundle.json'), JSON.stringify({ inventory: adminBundle.inventory, catalogRules: adminBundle.catalogRules || [], abSupplierCatalog: adminBundle.abSupplierCatalog }));
   fs.writeFileSync(path.join(distDir, 'data', 'history-installments.json'), JSON.stringify({ historyInstallments }));
   console.log(`Split bundles: staff=${Math.round(Buffer.byteLength(JSON.stringify(staffBundle)) / 1024)}KB, core=${Math.round(Buffer.byteLength(JSON.stringify(coreBundle)) / 1024)}KB`);
 
