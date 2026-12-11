@@ -96,9 +96,12 @@ function switchTab(tab) {
   state.activeTab = tab;
   document.getElementById(`tab-${tab}`).classList.add('active');
   const isInv = tab === 'inventory';
+  if (tab === 'repos') mountRepoPricingPanel('tab');
+  else if (isInv) mountRepoPricingPanel('tool');
   document.getElementById('productTypeFilter').classList.toggle('hidden', !isInv);
   document.getElementById('inventorySummaryGrid').classList.toggle('hidden', !isInv);
   document.getElementById('invToolsWrap')?.classList.toggle('hidden', !isInv || state.userRole !== 'ADMIN');
+  document.getElementById('cashierHeaderActions')?.classList.toggle('hidden', !isInv || state.userRole !== 'CASHIER');
   document.getElementById('cashFlowHeaderActions')?.classList.toggle('hidden', tab !== 'cashflow' || state.userRole !== 'ADMIN');
   document.getElementById('salesHeaderActions')?.classList.toggle('hidden', tab !== 'sales' || state.userRole !== 'ADMIN');
   document.getElementById('quotaHeaderActions')?.classList.toggle('hidden', tab !== 'quotas');
@@ -147,6 +150,9 @@ async function refreshActiveTab() {
     await loadActivity();
   } else if (tab === 'staffPins') {
     await loadStaffPins();
+  } else if (tab === 'repos') {
+    mountRepoPricingPanel('tab');
+    await renderRepoPricingTool();
   }
 }
 
@@ -186,7 +192,10 @@ document.querySelectorAll('.inv-tool-btn').forEach((btn) => {
     setInvToolsMenuOpen(false);
     if (state.activeInvTool === 'restock' && !state.planning) loadPlanning();
     if (state.activeInvTool === 'stockswap') renderStockSwapTool();
-    if (state.activeInvTool === 'repo') renderRepoPricingTool();
+    if (state.activeInvTool === 'repo') {
+      mountRepoPricingPanel('tool');
+      renderRepoPricingTool();
+    }
     if (state.activeInvTool === 'costcompare') {
       renderCostCompareTool();
       loadSupplierCatalog().then(() => {
@@ -494,7 +503,123 @@ function saveEquitySnapshotsMap(snapshotsMap) {
   return saveCloudKvState('equity_snapshots', 'ab_equity_snapshots_v1', { snapshots: snapshotsMap }, { immediate: true });
 }
 
+function getRepoLifecycleKey(r) {
+  const b = String(r?.branch_id || '').trim();
+  const id = String(r?.account_no || r?.cleanModel || r?.item || '').trim().toUpperCase();
+  const dt = String(r?.repo_date || '').slice(0, 10);
+  return `${b}::${id}::${dt}`;
+}
+
+function getRepoLifecycleMap() {
+  const raw = readLocalJson('ab_repo_lifecycle_v1', {});
+  return raw?.entries && typeof raw.entries === 'object' ? raw.entries : {};
+}
+
+function getRepoLifecycleStatus(r, lifecycleMap = null) {
+  const m = lifecycleMap || getRepoLifecycleMap();
+  const st = String(m[getRepoLifecycleKey(r)]?.status || '').trim().toLowerCase();
+  if (st === 'in_inventory' || st === 'damaged' || st === 'sold') return st;
+  return 'untagged';
+}
+
+function normalizeRepoAmortEntries(raw) {
+  const src = raw?.entries && typeof raw.entries === 'object' ? raw.entries : (raw && typeof raw === 'object' ? raw : {});
+  const out = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (k === 'updatedAt') continue;
+    if (v && typeof v === 'object') {
+      out[k] = v;
+    } else if (Number.isFinite(Number(v))) {
+      out[k] = { amount: Number(v), at: String(raw?.updatedAt || '') || '2026-01-01T00:00:00.000Z' };
+    }
+  }
+  return out;
+}
+
+function getRepoAmortOverrides() {
+  const entries = normalizeRepoAmortEntries(readLocalJson('ab_repo_amort_adj_v1', {}));
+  const flat = {};
+  for (const [k, v] of Object.entries(entries)) {
+    if (!v || v.cleared) continue;
+    const amt = Number(v.amount);
+    if (Number.isFinite(amt) && amt >= 0) flat[k] = amt;
+  }
+  return flat;
+}
+
+async function syncTimestampedCloudMap(workerKey, storageKey, { force = false, normalizeFn = null, onApplied } = {}) {
+  const localRaw = readLocalJson(storageKey, {});
+  const localEntries = normalizeFn ? normalizeFn(localRaw) : (localRaw?.entries && typeof localRaw.entries === 'object' ? localRaw.entries : {});
+  try {
+    const remote = await fetchWorkerState(workerKey, force).catch(() => null);
+    if (remote && typeof remote === 'object') {
+      const remoteEntries = normalizeFn ? normalizeFn(remote) : (remote?.entries && typeof remote.entries === 'object' ? remote.entries : {});
+      const merged = mergeTimestampedMap(remoteEntries, localEntries);
+      const localJson = JSON.stringify(localEntries);
+      const remoteJson = JSON.stringify(remoteEntries);
+      const mergedJson = JSON.stringify(merged);
+      if (mergedJson !== localJson) {
+        const nextPayload = { entries: merged, updatedAt: remote.updatedAt || localRaw?.updatedAt || new Date().toISOString() };
+        writeLocalJson(storageKey, nextPayload);
+        CLOUD_KV_MEM.set(workerKey, nextPayload);
+        if (typeof onApplied === 'function') onApplied(nextPayload);
+      }
+      if (mergedJson !== remoteJson && Object.keys(merged).length > 0) {
+        putWorkerState(workerKey, { entries: merged, updatedAt: new Date().toISOString() }).catch(() => {});
+      }
+      return merged;
+    }
+  } catch {}
+  return localEntries;
+}
+
+async function saveTimestampedCloudEntries(workerKey, storageKey, updatesObj, normalizeFn = null) {
+  const nowIso = new Date().toISOString();
+  const stamped = {};
+  for (const [k, v] of Object.entries(updatesObj || {})) {
+    if (!k || !v || typeof v !== 'object') continue;
+    stamped[k] = { ...v, at: v.at || nowIso };
+  }
+  const curRaw = readLocalJson(storageKey, {});
+  const curEntries = normalizeFn ? normalizeFn(curRaw) : (curRaw?.entries && typeof curRaw.entries === 'object' ? curRaw.entries : {});
+  const localMerged = mergeTimestampedMap(curEntries, stamped);
+  const localPayload = { entries: localMerged, updatedAt: nowIso };
+  writeLocalJson(storageKey, localPayload);
+  CLOUD_KV_MEM.set(workerKey, localPayload);
+  try {
+    const remote = await fetchWorkerState(workerKey, true).catch(() => null);
+    const remoteEntries = normalizeFn ? normalizeFn(remote) : (remote?.entries && typeof remote.entries === 'object' ? remote.entries : {});
+    const fullMerged = mergeTimestampedMap(remoteEntries, localMerged);
+    const finalPayload = { entries: fullMerged, updatedAt: nowIso };
+    writeLocalJson(storageKey, finalPayload);
+    CLOUD_KV_MEM.set(workerKey, finalPayload);
+    await putWorkerState(workerKey, finalPayload).catch(() => {});
+    return fullMerged;
+  } catch {
+    return localMerged;
+  }
+}
+
+function saveRepoLifecycleUpdates(updatesObj) {
+  return saveTimestampedCloudEntries('repo_lifecycle', 'ab_repo_lifecycle_v1', updatesObj);
+}
+
+function saveRepoAmortOverride(ovKey, numericValOrNull) {
+  const nowIso = new Date().toISOString();
+  const upd = numericValOrNull == null
+    ? { [ovKey]: { cleared: true, at: nowIso, byRole: state.userRole || 'ADMIN' } }
+    : { [ovKey]: { amount: Number(Number(numericValOrNull).toFixed(2)), at: nowIso, byRole: state.userRole || 'ADMIN' } };
+  return saveTimestampedCloudEntries('repo_amort_adj', 'ab_repo_amort_adj_v1', upd, normalizeRepoAmortEntries);
+}
+
 async function syncFinancialCloudStores(force = false) {
+  const reRenderRepoIfOpen = () => {
+    if (state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) {
+      if (typeof renderRepoPricingTool === 'function') renderRepoPricingTool();
+    }
+    if (state.activeTab === 'finance' && typeof renderFinanceExecutivePanels === 'function') renderFinanceExecutivePanels();
+    if (state.activeTab === 'receivables' && typeof renderReceivables === 'function') renderReceivables();
+  };
   await Promise.all([
     syncCloudKvState('order_funds', 'abg_order_funds_v1', {
       force,
@@ -522,6 +647,15 @@ async function syncFinancialCloudStores(force = false) {
       onApplied: () => {
         if (state.activeTab === 'finance' && typeof renderFinanceExecutivePanels === 'function') renderFinanceExecutivePanels();
       },
+    }),
+    syncTimestampedCloudMap('repo_lifecycle', 'ab_repo_lifecycle_v1', {
+      force,
+      onApplied: reRenderRepoIfOpen,
+    }),
+    syncTimestampedCloudMap('repo_amort_adj', 'ab_repo_amort_adj_v1', {
+      force,
+      normalizeFn: normalizeRepoAmortEntries,
+      onApplied: reRenderRepoIfOpen,
     }),
   ]);
 }
@@ -9595,6 +9729,8 @@ document.getElementById('globalBranch').addEventListener('change', () => {
     loadReceivables();
   } else if (state.activeTab === 'quotas') {
     renderQuotas();
+  } else if (state.activeTab === 'repos') {
+    renderRepoPricingTool();
   }
 });
 let invSearchTimer = null;
@@ -9918,12 +10054,17 @@ function computeReceivablesHealthMetrics(rec, paymentsInput = null) {
     prinPaidByAcct.set(k, (prinPaidByAcct.get(k) || 0) + (Number(p.principal) || 0));
   }
 
+  const repoLifecycle = typeof getRepoLifecycleMap === 'function' ? getRepoLifecycleMap() : {};
   for (const r of repos) {
     const bid = r.branch_id;
     if (!cohortByBranch[bid]) continue;
+    const repoSt = typeof getRepoLifecycleStatus === 'function' ? getRepoLifecycleStatus(r, repoLifecycle) : 'untagged';
+    if (repoSt === 'sold') continue;
     const b = cohortByBranch[bid];
     b.repoCount++;
-    const row = typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r, pdByKey, instByAcct) : { cashPrice: 0 };
+    const row = repoSt === 'damaged'
+      ? { cashPrice: 0 }
+      : (typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r, pdByKey, instByAcct) : { cashPrice: 0 });
     const cashVal = Number(row.cashPrice) || 0;
     b.repoCashResaleAll += cashVal;
 
@@ -10012,7 +10153,12 @@ function computeBalanceSheetSnapshot(branchFilter = '') {
   const aging = arSnap.aging;
   const netAr = arSnap.totals.netRealizable;
 
-  const reposList = (rec.repos || state.quotasData?.repos || ghBundleCache?.allRepos || []).filter((r) => !branchFilter || r.branch_id === branchFilter);
+  const repoLifecycle = typeof getRepoLifecycleMap === 'function' ? getRepoLifecycleMap() : {};
+  const reposList = (rec.repos || state.quotasData?.repos || ghBundleCache?.allRepos || []).filter((r) => {
+    if (branchFilter && r.branch_id !== branchFilter) return false;
+    const st = typeof getRepoLifecycleStatus === 'function' ? getRepoLifecycleStatus(r, repoLifecycle) : 'untagged';
+    return st !== 'sold' && st !== 'damaged';
+  });
   let repoResale = 0;
   for (const r of reposList) {
     const row = typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r) : { cashPrice: 0 };
@@ -16664,14 +16810,6 @@ function matchNewProductForRepo(itemText) {
   return bestScore >= 0.5 ? best : null;
 }
 
-function getRepoAmortOverrides() {
-  try {
-    return JSON.parse(localStorage.getItem('ab_repo_amort_adj_v1') || '{}') || {};
-  } catch {
-    return {};
-  }
-}
-
 function resolveRepoCiAmortization(r, pdByAcct, instByAcct, overrides) {
   const acctKey = `${r.branch_id || ''}::${String(r.account_no || '').trim().toUpperCase()}`;
   const ovKey = `${r.branch_id || ''}|${String(r.account_no || r.item || '').trim().toUpperCase()}|${String(r.repo_date || '').slice(0, 10)}`;
@@ -16740,41 +16878,123 @@ function computeRepoPricingRow(r, pdByAcct = null, instByAcct = null, overrides 
 }
 
 let lastRepoPricingRows = [];
+let lastRepoStatusSummary = { inInv: 0, damaged: 0, sold: 0, untagged: 0, untaggedInScope: [] };
 
-function getRepoMonthConfirms() {
-  try {
-    return JSON.parse(localStorage.getItem('ab_repo_month_confirm_v1') || '{}') || {};
-  } catch {
-    return {};
+function mountRepoPricingPanel(mode = 'tool') {
+  const panel = document.getElementById('repoPricingPanel');
+  const target = document.getElementById(mode === 'tab' ? 'repoTabMount' : 'repoToolMount');
+  if (panel && target && panel.parentElement !== target) {
+    target.appendChild(panel);
   }
 }
 
-function getRepoConfirmKey(r, targetMonth) {
-  return `${targetMonth}|${r.branch_id || ''}|${String(r.account_no || r.cleanModel || r.item || '').trim().toUpperCase()}`;
+function normRepoModelKey(text) {
+  return String(text || '')
+    .replace(/ACCT\s*#.*$/i, '')
+    .replace(/INSTALLMENT\s*#.*$/i, '')
+    .replace(/\(REPO\)|\bREPO\b|REPAIRED\s*UNIT/gi, '')
+    .replace(/(\d)\s*GB\b/gi, '$1')
+    .replace(/\bGB\b/gi, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
+
+function buildRepoResaleMatchByKey(reposList = [], installments = []) {
+  const poolByBranch = new Map();
+  for (const inst of installments || []) {
+    if (!/\bREPO\b/i.test(String(inst.unit || ''))) continue;
+    const bid = inst.branch_id || '';
+    const key = normRepoModelKey(inst.unit);
+    const dt = String(inst.sale_date || '').slice(0, 10);
+    if (!bid || !key || !dt) continue;
+    const bk = `${bid}::${key}`;
+    if (!poolByBranch.has(bk)) poolByBranch.set(bk, []);
+    poolByBranch.get(bk).push({
+      account_no: inst.account_no || '',
+      sale_date: dt,
+      amount: Number(inst.amount) || 0,
+      used: false,
+    });
+  }
+  for (const arr of poolByBranch.values()) {
+    arr.sort((a, b) => a.sale_date.localeCompare(b.sale_date));
+  }
+  const matched = new Map();
+  const sortedRepos = [...(reposList || [])].sort((a, b) => String(a.repo_date || '').localeCompare(String(b.repo_date || '')));
+  for (const r of sortedRepos) {
+    const rk = getRepoLifecycleKey(r);
+    const bk = `${r.branch_id || ''}::${normRepoModelKey(r.item)}`;
+    const candidates = poolByBranch.get(bk);
+    if (!candidates?.length) continue;
+    const rDate = String(r.repo_date || '').slice(0, 10);
+    const hit = candidates.find((c) => !c.used && (!rDate || c.sale_date >= rDate));
+    if (hit) {
+      hit.used = true;
+      matched.set(rk, hit);
+    }
+  }
+  return matched;
+}
+
+const REPO_STATUS_META = {
+  in_inventory: { label: 'In Inventory', sortOrder: 0 },
+  untagged: { label: 'New / Review', sortOrder: 1 },
+  damaged: { label: 'Damaged', sortOrder: 2 },
+  sold: { label: 'Sold', sortOrder: 3 },
+};
 
 async function renderRepoPricingTool() {
   const tbody = document.querySelector('#repoPricingTable tbody');
   const sumEl = document.getElementById('repoPricingSummary');
+  const markBtn = document.getElementById('markRestSoldBtn');
   if (!tbody) return;
 
+  const jobs = [];
   if (!state.quotasData) {
-    try {
-      state.quotasData = await api('/api/quotas');
-    } catch {}
+    jobs.push(api('/api/quotas').then((d) => { state.quotasData = d; }).catch(() => {}));
   }
-  const allRepos = state.quotasData?.repos || [];
+  if (!state.inventory?.items?.length) {
+    jobs.push(api('/api/inventory').then((inv) => { if (inv) state.inventory = inv; }).catch(() => {}));
+  }
+  const nowMs = Date.now();
+  if (!state._repoCloudSyncedAt || (nowMs - state._repoCloudSyncedAt > 15000)) {
+    state._repoCloudSyncedAt = nowMs;
+    jobs.push(
+      syncTimestampedCloudMap('repo_lifecycle', 'ab_repo_lifecycle_v1').catch(() => {}),
+      syncTimestampedCloudMap('repo_amort_adj', 'ab_repo_amort_adj_v1', { normalizeFn: normalizeRepoAmortEntries }).catch(() => {}),
+    );
+  }
+  if (jobs.length) await Promise.all(jobs);
+
+  if (IS_STATIC_GH && ghBundleCache && !state._repoHistRequested && typeof ensureGhChunk === 'function') {
+    state._repoHistRequested = true;
+    ensureGhChunk(ghBundleCache, 'history-installments')
+      .then(() => {
+        if (state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) {
+          renderRepoPricingTool();
+        }
+      })
+      .catch(() => {});
+  }
+
+  const allRepos = state.quotasData?.repos || ghBundleCache?.allRepos || [];
+  const allInsts = ghBundleCache?.allInstallments || state.quotasData?.installments || [];
   const pdByAcct = new Map();
-  for (const pd of state.quotasData?.pastDues || []) {
+  for (const pd of state.quotasData?.pastDues || ghBundleCache?.allPastDues || []) {
     const k = `${pd.branch_id || ''}::${String(pd.account_no || '').trim().toUpperCase()}`;
     if (pd.account_no && !pdByAcct.has(k)) pdByAcct.set(k, pd);
   }
   const instByAcct = new Map();
-  for (const inst of state.quotasData?.installments || []) {
+  for (const inst of allInsts) {
     const k = `${inst.branch_id || ''}::${String(inst.account_no || '').trim().toUpperCase()}`;
     if (inst.account_no && !instByAcct.has(k)) instByAcct.set(k, inst);
   }
   const amortOverrides = getRepoAmortOverrides();
+  const lifecycleMap = getRepoLifecycleMap();
+  const resaleMatchByKey = buildRepoResaleMatchByKey(allRepos, allInsts);
+
   const scope = document.getElementById('repoScopeFilter')?.value || 'ALL_ACTIVE';
   const monthInp = document.getElementById('repoMonthInput');
   if (monthInp) {
@@ -16784,70 +17004,107 @@ async function renderRepoPricingTool() {
   const branchFilter = document.getElementById('globalBranch')?.value || 'ALL';
   const thisMonth = todayStr.slice(0, 7);
   const pickedMonth = monthInp?.value || thisMonth;
-  const confirmTargetMonth = scope === 'MONTH' ? pickedMonth : thisMonth;
   const searchQ = String(document.getElementById('repoSearchInput')?.value || '').trim().toLowerCase();
-  const confirmFilter = document.getElementById('repoConfirmFilter')?.value || 'ALL';
-  const confirms = getRepoMonthConfirms();
+  const statusFilter = document.getElementById('repoConfirmFilter')?.value || 'ACTIVE_VIEW';
 
-  const filtered = allRepos
+  const inScopeRows = allRepos
     .filter((r) => {
       if (branchFilter !== 'ALL' && r.branch_id !== branchFilter) return false;
       const dt = String(r.repo_date || '').slice(0, 10);
       if (scope === 'THIS_MONTH' && !dt.startsWith(thisMonth)) return false;
       if (scope === 'MONTH' && !dt.startsWith(pickedMonth)) return false;
+      return true;
+    })
+    .map((r) => {
+      const row = computeRepoPricingRow(r, pdByAcct, instByAcct, amortOverrides);
+      const repoKey = getRepoLifecycleKey(row);
+      const lifecycleStatus = getRepoLifecycleStatus(row, lifecycleMap);
+      const lifecycleEntry = lifecycleMap[repoKey] || null;
+      const resaleMatch = resaleMatchByKey.get(repoKey) || null;
+      return { ...row, repoKey, lifecycleStatus, lifecycleEntry, resaleMatch };
+    });
+
+  const inInvRows = inScopeRows.filter((x) => x.lifecycleStatus === 'in_inventory');
+  const damagedRows = inScopeRows.filter((x) => x.lifecycleStatus === 'damaged');
+  const soldRows = inScopeRows.filter((x) => x.lifecycleStatus === 'sold');
+  const untaggedInScope = inScopeRows.filter((x) => x.lifecycleStatus === 'untagged');
+  lastRepoStatusSummary = { inInv: inInvRows.length, damaged: damagedRows.length, sold: soldRows.length, untagged: untaggedInScope.length, untaggedInScope };
+
+  if (markBtn) {
+    markBtn.textContent = untaggedInScope.length > 0 ? `✅ Mark Rest as Sold (${untaggedInScope.length})` : '✅ All Tagged';
+    markBtn.disabled = untaggedInScope.length === 0;
+  }
+
+  const filtered = inScopeRows
+    .filter((r) => {
+      if (statusFilter === 'ACTIVE_VIEW' && r.lifecycleStatus !== 'in_inventory' && r.lifecycleStatus !== 'untagged') return false;
+      if (statusFilter === 'IN_INVENTORY' && r.lifecycleStatus !== 'in_inventory') return false;
+      if (statusFilter === 'UNREVIEWED' && r.lifecycleStatus !== 'untagged') return false;
+      if (statusFilter === 'DAMAGED' && r.lifecycleStatus !== 'damaged') return false;
+      if (statusFilter === 'SOLD' && r.lifecycleStatus !== 'sold') return false;
       if (searchQ) {
         const hay = `${r.item || ''} ${r.account_no || ''} ${r.customer_name || ''} ${r.repo_date || ''}`.toLowerCase();
         if (!hay.includes(searchQ)) return false;
       }
       return true;
     })
-    .map((r) => {
-      const row = computeRepoPricingRow(r, pdByAcct, instByAcct, amortOverrides);
-      const confirmKey = getRepoConfirmKey(row, confirmTargetMonth);
-      const isConfirmed = Boolean(confirms[confirmKey]);
-      return { ...row, confirmKey, isConfirmed };
-    })
-    .filter((r) => {
-      if (confirmFilter === 'CONFIRMED') return r.isConfirmed;
-      if (confirmFilter === 'UNCONFIRMED') return !r.isConfirmed;
-      return true;
-    })
-    .sort((a, b) => Number(b.isConfirmed) - Number(a.isConfirmed) || String(b.repo_date || '').localeCompare(String(a.repo_date || '')));
+    .sort((a, b) => {
+      const oa = REPO_STATUS_META[a.lifecycleStatus]?.sortOrder ?? 9;
+      const ob = REPO_STATUS_META[b.lifecycleStatus]?.sortOrder ?? 9;
+      return oa - ob || String(b.repo_date || '').localeCompare(String(a.repo_date || ''));
+    });
 
   lastRepoPricingRows = filtered;
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
-  const finalCount = filtered.filter((x) => x.needsCashierFinal).length;
-  const confirmedCount = filtered.filter((x) => x.isConfirmed).length;
-  const unconfirmedCount = filtered.length - confirmedCount;
-  const totalCiAmort = filtered.reduce((s, x) => s + (Number(x.ciAmort) || 0), 0);
-  const confirmedCiAmort = filtered.filter((x) => x.isConfirmed).reduce((s, x) => s + (Number(x.ciAmort) || 0), 0);
+  const inInvResaleCash = inInvRows.reduce((s, x) => s + (Number(x.cashPrice) || 0), 0);
+  const activeForCi = filtered.filter((x) => x.lifecycleStatus === 'in_inventory' || x.lifecycleStatus === 'untagged');
+  const totalCiAmort = activeForCi.reduce((s, x) => s + (Number(x.ciAmort) || 0), 0);
+  const finalCount = activeForCi.filter((x) => x.needsCashierFinal).length;
 
   if (sumEl) {
-    sumEl.innerHTML = `Showing <strong>${filtered.length}</strong> repo unit(s)`
-      + ` • <strong style="color:var(--green);">${confirmedCount} confirmed (${confirmTargetMonth})</strong>`
-      + ` • <span style="color:var(--muted);">${unconfirmedCount} unconfirmed/other</span>`
+    sumEl.innerHTML =
+      `<strong style="color:var(--green);">📦 ${inInvRows.length} In Inv. (${fmtCurrency(inInvResaleCash)} cash val)</strong>`
+      + ` • <strong style="color:var(--danger);">⚠️ ${damagedRows.length} Damaged</strong>`
+      + ` • <span style="color:var(--muted);">✅ ${soldRows.length} Sold</span>`
+      + ` • <strong style="color:var(--gold-bright);">🆕 ${untaggedInScope.length} Untagged</strong>`
+      + ` • Showing <strong>${filtered.length}</strong> of ${inScopeRows.length}`
       + ` • <strong>CI Target Amort.: ${fmtCurrency(totalCiAmort)}</strong>`
-      + (confirmedCount > 0 ? ` (<span style="color:var(--green);">Confirmed: ${fmtCurrency(confirmedCiAmort)}</span>)` : '')
-      + (scope === 'THIS_MONTH' && filtered.length === 0 ? ` (switch filter to <strong>All Active Repos</strong> to see prior months)` : '')
       + (finalCount > 0 ? ` • <strong style="color:#fbbf24;">${finalCount} at 3+ mos → Cashier Final</strong>` : '');
   }
 
   tbody.innerHTML = filtered.length
     ? filtered.map((r) => {
-        const stageBadge = r.needsCashierFinal
-          ? `<span class="badge" style="background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid #f59e0b;">3+ mos • Cashier Final</span>`
-          : r.monthsElapsed === 0
-            ? `<span class="badge badge-ok">New Repo (Mo 0)</span>`
-            : `<span class="badge" style="background:rgba(96,165,250,0.18);color:#93c5fd;">Month ${r.monthsElapsed} (${r.daysOnDisplay}d)</span>`;
-        const rowBg = r.isConfirmed ? 'background:rgba(34,197,94,0.08);' : '';
+        const stageBadge = r.lifecycleStatus === 'sold'
+          ? `<span class="badge" style="background:rgba(148,163,184,0.16);color:#cbd5e1;">Sold${r.lifecycleEntry?.byRole ? ` · ${r.lifecycleEntry.byRole}` : ''}</span>`
+          : r.lifecycleStatus === 'damaged'
+            ? `<span class="badge badge-danger">Damaged · Write-Off</span>`
+            : r.needsCashierFinal
+              ? `<span class="badge" style="background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid #f59e0b;">3+ mos • Cashier Final</span>`
+              : r.monthsElapsed === 0
+                ? `<span class="badge badge-ok">New Repo (Mo 0)</span>`
+                : `<span class="badge" style="background:rgba(96,165,250,0.18);color:#93c5fd;">Month ${r.monthsElapsed} (${r.daysOnDisplay}d)</span>`;
+        const rowStyle = r.lifecycleStatus === 'in_inventory'
+          ? 'background:rgba(34,197,94,0.08);'
+          : r.lifecycleStatus === 'damaged'
+            ? 'background:rgba(239,68,68,0.08);'
+            : r.lifecycleStatus === 'sold'
+              ? 'opacity:0.65;'
+              : '';
+        const resaleHint = r.resaleMatch
+          ? `<div class="small" style="color:#4ade80;">Hint: Web AB (REPO) sale ${r.resaleMatch.sale_date}${r.resaleMatch.account_no ? ` • ${r.resaleMatch.account_no}` : ` • ${fmtCurrency(r.resaleMatch.amount)}`}</div>`
+          : '';
         return `
-          <tr style="${rowBg}">
-            <td style="text-align:center;">
-              <input type="checkbox" class="repo-confirm-chk" data-confirm-key="${r.confirmKey}" ${r.isConfirmed ? 'checked' : ''} style="width:16px;height:16px;cursor:pointer;accent-color:var(--green);" title="Confirm this unit is a repo for ${confirmTargetMonth}" />
+          <tr style="${rowStyle}">
+            <td>
+              <div class="repo-tag-group">
+                <button type="button" class="repo-tag-btn${r.lifecycleStatus === 'in_inventory' ? ' is-ininv' : ''}" data-repo-key="${r.repoKey}" data-tag="in_inventory" title="Unit is physically in branch inventory/showcase">📦 In Inv.</button>
+                <button type="button" class="repo-tag-btn${r.lifecycleStatus === 'damaged' ? ' is-damaged' : ''}" data-repo-key="${r.repoKey}" data-tag="damaged" title="Unit is damaged / unsellable">⚠️ Damaged</button>
+                <button type="button" class="repo-tag-btn${r.lifecycleStatus === 'sold' ? ' is-sold' : ''}" data-repo-key="${r.repoKey}" data-tag="sold" title="Mark this unit Sold">✅ Sold</button>
+              </div>
             </td>
             <td>${branchNames[r.branch_id] || r.branch_id}</td>
             <td>${r.repo_date || ''}</td>
-            <td><strong>${r.cleanModel}</strong><div class="small muted">${r.account_no || ''} • ${r.customer_name || ''}</div></td>
+            <td><strong>${r.cleanModel}</strong><div class="small muted">${r.account_no || ''} • ${r.customer_name || ''}</div>${resaleHint}</td>
             <td>${fmtCurrency(r.amount)}</td>
             <td class="repo-amort-cell" data-ov-key="${r.amortOvKey}" data-cur-amort="${r.ciAmort}" data-label="${r.cleanModel.replace(/"/g, '&quot;')}" style="cursor:pointer;text-decoration:underline dotted;color:#93c5fd;" title="Click to reconcile 1-month amortization included in CI Target"><strong>${fmtCurrency(r.ciAmort)}</strong><div class="small muted">${r.amortSource}</div></td>
             <td>${r.currentNewSrp > 0 ? fmtCurrency(r.currentNewSrp) : '<span class="muted">Not matched</span>'}</td>
@@ -16858,7 +17115,7 @@ async function renderRepoPricingTool() {
           </tr>
         `;
       }).join('')
-    : '<tr><td colspan="11" class="muted">No repo units found for this filter.</td></tr>';
+    : '<tr><td colspan="11" class="muted">No repo units found for this filter. Switch status filter to "All Statuses" to see Sold/Damaged history.</td></tr>';
 
   tbody.querySelectorAll('.repo-amort-cell').forEach((cell) => {
     cell.addEventListener('click', () => {
@@ -16867,34 +17124,56 @@ async function renderRepoPricingTool() {
       const label = cell.dataset.label || 'Repo Unit';
       const raw = window.prompt(`Reconcile 1-Month Amortization ₱ for "${label}" (included in Credit Investigator Target).\nLeave blank to reset to auto:`, String(curVal));
       if (raw === null) return;
-      const map = getRepoAmortOverrides();
       if (raw.trim() === '') {
-        delete map[ovKey];
+        saveRepoAmortOverride(ovKey, null);
       } else {
         const val = Number(String(raw).replace(/[^0-9.-]/g, ''));
         if (!Number.isFinite(val) || val < 0) return;
-        map[ovKey] = Number(val.toFixed(2));
+        saveRepoAmortOverride(ovKey, val);
       }
-      try {
-        localStorage.setItem('ab_repo_amort_adj_v1', JSON.stringify(map));
-      } catch {}
       renderRepoPricingTool();
     });
   });
 
-  tbody.querySelectorAll('.repo-confirm-chk').forEach((chk) => {
-    chk.addEventListener('change', () => {
-      const map = getRepoMonthConfirms();
-      const k = chk.dataset.confirmKey;
-      if (chk.checked) map[k] = new Date().toISOString();
-      else delete map[k];
-      try {
-        localStorage.setItem('ab_repo_month_confirm_v1', JSON.stringify(map));
-      } catch {}
+  tbody.querySelectorAll('.repo-tag-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rk = btn.dataset.repoKey;
+      const tag = btn.dataset.tag;
+      if (!rk || !tag) return;
+      const curStatus = String(getRepoLifecycleMap()[rk]?.status || 'untagged').trim().toLowerCase();
+      const nextStatus = curStatus === tag ? 'untagged' : tag;
+      saveRepoLifecycleUpdates({
+        [rk]: {
+          status: nextStatus,
+          byRole: state.userRole || 'ADMIN',
+          at: new Date().toISOString(),
+        },
+      });
       renderRepoPricingTool();
     });
   });
 }
+
+document.getElementById('markRestSoldBtn')?.addEventListener('click', () => {
+  const untagged = lastRepoStatusSummary.untaggedInScope || [];
+  if (!untagged.length) return;
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const branchFilter = document.getElementById('globalBranch')?.value || 'ALL';
+  const branchLabel = branchFilter === 'ALL' ? 'All Branches' : (branchNames[branchFilter] || branchFilter);
+  const ok = window.confirm(
+    `Mark ${untagged.length} untagged repo unit(s) in ${branchLabel} as Sold?\n\n` +
+    `• Units already tagged "📦 In Inv." (${lastRepoStatusSummary.inInv}) or "⚠️ Damaged" (${lastRepoStatusSummary.damaged}) stay untouched.\n` +
+    `• New future repos from Web AB will remain "🆕 Untagged" for review.`
+  );
+  if (!ok) return;
+  const nowIso = new Date().toISOString();
+  const batch = {};
+  for (const r of untagged) {
+    batch[r.repoKey] = { status: 'sold', byRole: state.userRole || 'ADMIN', at: nowIso };
+  }
+  saveRepoLifecycleUpdates(batch);
+  renderRepoPricingTool();
+});
 
 document.getElementById('repoScopeFilter')?.addEventListener('change', renderRepoPricingTool);
 document.getElementById('repoMonthInput')?.addEventListener('change', renderRepoPricingTool);
@@ -16908,12 +17187,16 @@ document.getElementById('repoSearchInput')?.addEventListener('keydown', (e) => {
   }
 });
 document.getElementById('copyRepoListBtn')?.addEventListener('click', async () => {
-  if (!lastRepoPricingRows.length) return;
+  const statusFilter = document.getElementById('repoConfirmFilter')?.value || 'ACTIVE_VIEW';
+  const exportRows = (statusFilter === 'SOLD' || statusFilter === 'DAMAGED')
+    ? lastRepoPricingRows
+    : lastRepoPricingRows.filter((r) => r.lifecycleStatus !== 'sold' && r.lifecycleStatus !== 'damaged');
+  if (!exportRows.length) return;
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
   const lines = [
     `AB-GADGETZ REPO RESALE PRICE LIST (${todayStr})`,
-    ...lastRepoPricingRows.map((r, idx) =>
-      `${idx + 1}. [${branchNames[r.branch_id] || r.branch_id}] ${r.cleanModel} (${r.account_no}) | Repo: ${r.repo_date} | SRP: ${fmtCurrency(r.suggestedSrp)} | Cash: ${fmtCurrency(r.cashPrice)}${r.needsCashierFinal ? ' [3+ MOS CASHIER FINAL]' : ''}`
+    ...exportRows.map((r, idx) =>
+      `${idx + 1}. [${branchNames[r.branch_id] || r.branch_id} · ${(REPO_STATUS_META[r.lifecycleStatus]?.label || r.lifecycleStatus)}] ${r.cleanModel} (${r.account_no}) | Repo: ${r.repo_date} | SRP: ${fmtCurrency(r.suggestedSrp)} | Cash: ${fmtCurrency(r.cashPrice)}${r.needsCashierFinal ? ' [3+ MOS CASHIER FINAL]' : ''}`
     ),
   ];
   try {
@@ -16933,8 +17216,12 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
     alert('PDF generator library is still loading. Please try again.');
     return;
   }
-  if (!lastRepoPricingRows.length) {
-    alert('No repo units in the current list to export.');
+  const statusFilter = document.getElementById('repoConfirmFilter')?.value || 'ACTIVE_VIEW';
+  const exportRows = (statusFilter === 'SOLD' || statusFilter === 'DAMAGED')
+    ? lastRepoPricingRows
+    : lastRepoPricingRows.filter((r) => r.lifecycleStatus !== 'sold' && r.lifecycleStatus !== 'damaged');
+  if (!exportRows.length) {
+    alert('No unsold repo units in the current list to export. Tag units as 📦 In Inv. or switch filter.');
     return;
   }
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
@@ -16956,11 +17243,11 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(79, 73, 58);
-  doc.text(`${branchLabel} · ${scopeLabel} · ${lastRepoPricingRows.length} unit(s) · Generated ${todayStr}`, pageWidth / 2, 43 / 72, { align: 'center' });
+  doc.text(`${branchLabel} · ${scopeLabel} · ${exportRows.length} unit(s) · Generated ${todayStr}`, pageWidth / 2, 43 / 72, { align: 'center' });
 
   const head = [[
     '#',
-    'Confirmed',
+    'Status',
     'Branch',
     'Repo Date',
     'Unit / Model',
@@ -16974,9 +17261,9 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
     'Stage / Action',
   ]];
 
-  const body = lastRepoPricingRows.map((r, idx) => [
+  const body = exportRows.map((r, idx) => [
     String(idx + 1),
-    r.isConfirmed ? 'YES' : 'NO',
+    REPO_STATUS_META[r.lifecycleStatus]?.label || r.lifecycleStatus,
     branchNames[r.branch_id] || r.branch_id,
     r.repo_date || '',
     r.cleanModel || '',
@@ -16987,11 +17274,15 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
     php(r.oldPrice),
     php(r.suggestedSrp),
     php(r.cashPrice),
-    r.needsCashierFinal
-      ? `3+ mos (${r.daysOnDisplay}d) - Cashier Final`
-      : r.monthsElapsed === 0
-        ? 'New Repo (Mo 0)'
-        : `Month ${r.monthsElapsed} (${r.daysOnDisplay}d)`,
+    r.lifecycleStatus === 'sold'
+      ? 'Sold'
+      : r.lifecycleStatus === 'damaged'
+        ? 'Damaged / Write-Off'
+        : r.needsCashierFinal
+          ? `3+ mos (${r.daysOnDisplay}d) - Cashier Final`
+          : r.monthsElapsed === 0
+            ? 'New Repo (Mo 0)'
+            : `Month ${r.monthsElapsed} (${r.daysOnDisplay}d)`,
   ]);
 
   doc.autoTable({
@@ -19096,10 +19387,10 @@ function applyRolePermissions() {
     }
   }
 
-  // Restrict available tabs by role (Cashier uses integrated Inventory + Catalog view, so no separate Catalogs tab)
+  // Restrict available tabs by role (Cashiers get Inventory + dedicated branch-scoped Repo Units tab)
   const allowedTabs =
     role === 'CASHIER'
-      ? ['inventory']
+      ? ['inventory', 'repos']
       : role === 'CI'
         ? ['quotas', 'catalogs']
         : role === 'AUDITOR'
@@ -19177,6 +19468,12 @@ function connectEvents() {
             state._quotasLoadedAt = 0;
             followupsChanged = true;
           }
+        }
+        if (state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) {
+          syncTimestampedCloudMap('repo_lifecycle', 'ab_repo_lifecycle_v1', {
+            force: true,
+            onApplied: () => { if (typeof renderRepoPricingTool === 'function') renderRepoPricingTool(); },
+          }).catch(() => {});
         }
         if ((b?.syncedAt && prevTs && b.syncedAt !== prevTs) || followupsChanged) {
           state.salesFullCache = null;
