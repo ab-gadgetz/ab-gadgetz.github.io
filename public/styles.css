@@ -1419,6 +1419,8 @@ body.role-cashier input[type="date"] {
   opacity: 1 !important;
 }
 .inv-shopee-grid {
+  grid-column: 1 / -1;
+  width: 100%;
   margin-top: 10px;
 }
 #activityViewsGrid,

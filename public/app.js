@@ -34,6 +34,13 @@ const isFreebieAccessory = (item) => {
   return p <= 5;
 };
 
+const DEFAULT_INSTALLMENT_RATES = [
+  { months: 4, monthly_rate: 0.09 },
+  { months: 6, monthly_rate: 0.08 },
+  { months: 9, monthly_rate: 0.067 },
+  { months: 12, monthly_rate: 0.056 },
+];
+
 const fmtTime = (iso) => {
   if (!iso) return '—';
   return new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
@@ -1710,7 +1717,7 @@ async function staticGhApi(url, opts = {}) {
         isVisible: ruleMap.has(p.id) ? ruleMap.get(p.id) : true, branchAvailable,
       };
     });
-    return { branch, catalog, installmentRates: bundle.installmentRates || [] };
+    return { branch, catalog, installmentRates: bundle.installmentRates?.length ? bundle.installmentRates : DEFAULT_INSTALLMENT_RATES };
   }
   if (pathname === '/api/activity') {
     const start = u.searchParams.get('start') || '';
@@ -2979,12 +2986,7 @@ function renderInventory() {
   const branchObj = visibleBranches[0] || { id: 'br-molave', name: 'Molave', cash_discount_pct: 5 };
   const cashPct = Number(branchObj.cash_discount_pct) || 5;
   const discountRate = cashPct / 100;
-  const rates = state.installmentRates || [
-    { months: 4, monthly_rate: 0.09 },
-    { months: 6, monthly_rate: 0.08 },
-    { months: 9, monthly_rate: 0.07 },
-    { months: 12, monthly_rate: 0.06 },
-  ];
+  const rates = state.installmentRates?.length ? state.installmentRates : DEFAULT_INSTALLMENT_RATES;
 
   const renderCashierShopeeCard = (item) => {
     const brandKey = String(item.brand || '').toLowerCase();
@@ -3180,17 +3182,12 @@ function renderInventory() {
         const item = filteredScoped.find((x) => x.id === card.dataset.invCalcId);
         if (!item) return;
         const branchObj = visibleBranches[0] || { id: 'br-molave', name: 'Molave', cash_discount_pct: 5 };
-        if (!state.installmentRates) {
+        if (!state.installmentRates?.length) {
           try {
             const catRes = await api(`/api/catalog/branch/${branchObj.id}`);
-            state.installmentRates = catRes?.installmentRates || [];
+            state.installmentRates = catRes?.installmentRates?.length ? catRes.installmentRates : DEFAULT_INSTALLMENT_RATES;
           } catch {
-            state.installmentRates = [
-              { months: 4, monthly_rate: 0.09 },
-              { months: 6, monthly_rate: 0.08 },
-              { months: 9, monthly_rate: 0.07 },
-              { months: 12, monthly_rate: 0.06 },
-            ];
+            state.installmentRates = DEFAULT_INSTALLMENT_RATES;
           }
         }
         const discountRate = (Number(branchObj.cash_discount_pct) || 5) / 100;
@@ -9153,7 +9150,9 @@ function openCustomerCalcModal(item, branch, installmentRates) {
 
   calcModalState.item = item;
   calcModalState.branch = branch;
-  calcModalState.rates = installmentRates || [];
+  calcModalState.rates = (Array.isArray(installmentRates) && installmentRates.length)
+    ? installmentRates
+    : (state.installmentRates?.length ? state.installmentRates : DEFAULT_INSTALLMENT_RATES);
   calcModalState.photos = Array.isArray(item.imageUrls) && item.imageUrls.length
     ? item.imageUrls
     : (item.imageUrl ? [item.imageUrl] : []);
