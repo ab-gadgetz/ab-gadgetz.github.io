@@ -17126,7 +17126,8 @@ async function renderRepoPricingTool() {
             </td>
             <td>${branchNames[r.branch_id] || r.branch_id}</td>
             <td>${r.repo_date || ''}</td>
-            <td><strong>${r.cleanModel}</strong><div class="small muted">${r.account_no || ''} • ${r.customer_name || ''}</div>${resaleHint}</td>
+            <td><strong style="color:var(--gold-bright);white-space:nowrap;">${r.account_no || '—'}</strong><div class="small muted">Orig. Order #</div></td>
+            <td><strong>${r.cleanModel}</strong><div class="small muted">${r.customer_name || ''}</div>${resaleHint}</td>
             <td>${fmtCurrency(r.amount)}</td>
             <td class="repo-amort-cell" data-ov-key="${r.amortOvKey}" data-cur-amort="${r.ciAmort}" data-label="${r.cleanModel.replace(/"/g, '&quot;')}" style="cursor:pointer;text-decoration:underline dotted;color:#93c5fd;" title="Click to reconcile 1-month amortization included in CI Target"><strong>${fmtCurrency(r.ciAmort)}</strong><div class="small muted">${r.amortSource}</div></td>
             <td>${r.currentNewSrp > 0 ? fmtCurrency(r.currentNewSrp) : '<span class="muted">Not matched</span>'}</td>
@@ -17137,7 +17138,7 @@ async function renderRepoPricingTool() {
           </tr>
         `;
       }).join('')
-    : '<tr><td colspan="11" class="muted">No repo units found for this filter. Switch status filter to "All Statuses" to see Sold/Damaged history.</td></tr>';
+    : '<tr><td colspan="12" class="muted">No repo units found for this filter. Switch status filter to "All Statuses" to see Sold/Damaged history.</td></tr>';
 
   tbody.querySelectorAll('.repo-amort-cell').forEach((cell) => {
     cell.addEventListener('click', () => {
@@ -17218,7 +17219,7 @@ document.getElementById('copyRepoListBtn')?.addEventListener('click', async () =
   const lines = [
     `AB-GADGETZ REPO RESALE PRICE LIST (${todayStr})`,
     ...exportRows.map((r, idx) =>
-      `${idx + 1}. [${branchNames[r.branch_id] || r.branch_id} · ${(REPO_STATUS_META[r.lifecycleStatus]?.label || r.lifecycleStatus)}] ${r.cleanModel} (${r.account_no}) | Repo: ${r.repo_date} | SRP: ${fmtCurrency(r.suggestedSrp)} | Cash: ${fmtCurrency(r.cashPrice)}${r.needsCashierFinal ? ' [3+ MOS CASHIER FINAL]' : ''}`
+      `${idx + 1}. [${branchNames[r.branch_id] || r.branch_id} · ${(REPO_STATUS_META[r.lifecycleStatus]?.label || r.lifecycleStatus)}] ${r.cleanModel} (Orig. Order #: ${r.account_no || '—'}) | Repo: ${r.repo_date} | SRP: ${fmtCurrency(r.suggestedSrp)} | Cash: ${fmtCurrency(r.cashPrice)}${r.needsCashierFinal ? ' [3+ MOS CASHIER FINAL]' : ''}`
     ),
   ];
   try {
@@ -17273,7 +17274,7 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
     'Branch',
     'Repo Date',
     'Unit / Model',
-    'Account #',
+    'Orig. Inst. Order #',
     'Web AB Amt',
     'Amort. (CI Ded.)',
     'Current New SRP',
@@ -18947,20 +18948,24 @@ function buildRepoDailyInventoryReportData(reportDateStr, allRepos = null, lifec
   const amortOv = typeof getRepoAmortOverrides === 'function' ? getRepoAmortOverrides() : {};
 
   const aggMap = new Map();
+  let repoRowSeq = 0;
   for (const r of activePool) {
+    repoRowSeq++;
     const rDate = String(r.repo_date || '').slice(0, 10);
     if (rDate && rDate > monthEnd) continue;
     const row = computeRepoPricingRow(r, pdByAcct, instByAcct, amortOv);
     const matchedProd = matchNewProductForRepo(r.item);
     const brand = extractRepoBrand(row.cleanModel, matchedProd);
     const model = row.cleanModel || String(r.item || '').trim() || 'Repo Unit';
+    const origOrderNo = String(r.account_no || '').trim() || '—';
     const price = Number(row.suggestedSrp) || 0;
-    const key = `${brand}::${model.toUpperCase()}::${price}`;
+    const key = `${brand}::${origOrderNo}::${rDate}::${model.toUpperCase()}::${price}::${repoRowSeq}`;
     if (!aggMap.has(key)) {
       aggMap.set(key, {
         brand,
         model,
         name: model,
+        origOrderNo,
         category: 'Cellphones',
         product_type: 'Cellphones',
         base_price: price,
@@ -19003,7 +19008,7 @@ function buildRepoDailyInventoryReportData(reportDateStr, allRepos = null, lifec
   };
 }
 
-function renderDailyInventoryPdfDocument({ branchLabel, productType, year, asOfDay, daysInMonth, monthName, groups, dailyTotals, fileName, blankQuantities = false }) {
+function renderDailyInventoryPdfDocument({ branchLabel, productType, year, asOfDay, daysInMonth, monthName, groups, dailyTotals, fileName, blankQuantities = false, showOrigOrderCol = false }) {
   const jspdfNs = window.jspdf;
   if (!jspdfNs || typeof jspdfNs.jsPDF !== 'function') {
     throw new Error('PDF generator library is still loading. Please try again in a second.');
@@ -19026,8 +19031,10 @@ function renderDailyInventoryPdfDocument({ branchLabel, productType, year, asOfD
   const topY = 60 / 72;
   const bottomMargin = 24 / 72;
   const contentWidth = pageWidth - margin * 2;
-  const modelWidth = 125 / 72;
-  const priceWidth = 84 / 72;
+  const modelWidth = showOrigOrderCol ? 110 / 72 : 125 / 72;
+  const orderWidth = showOrigOrderCol ? 64 / 72 : 0;
+  const priceWidth = showOrigOrderCol ? 68 / 72 : 84 / 72;
+  const priceColIdx = showOrigOrderCol ? 2 : 1;
 
   const isAccessories = productType === 'Accessories';
   const totalModelRows = groups.reduce((s, g) => s + g.items.length, 0);
@@ -19047,14 +19054,21 @@ function renderDailyInventoryPdfDocument({ branchLabel, productType, year, asOfD
       doc.addPage([8.5, 13], 'portrait');
     }
 
-    const totalColumns = 2 + panelDays.length;
-    const dayWidth = (contentWidth - modelWidth - priceWidth) / Math.max(1, panelDays.length);
-    const columnStyles = {
-      0: { cellWidth: modelWidth, halign: 'left' },
-      1: { cellWidth: priceWidth, halign: 'right' },
-    };
+    const fixedCols = showOrigOrderCol ? 3 : 2;
+    const totalColumns = fixedCols + panelDays.length;
+    const dayWidth = (contentWidth - modelWidth - orderWidth - priceWidth) / Math.max(1, panelDays.length);
+    const columnStyles = showOrigOrderCol
+      ? {
+          0: { cellWidth: modelWidth, halign: 'left' },
+          1: { cellWidth: orderWidth, halign: 'left' },
+          2: { cellWidth: priceWidth, halign: 'right' },
+        }
+      : {
+          0: { cellWidth: modelWidth, halign: 'left' },
+          1: { cellWidth: priceWidth, halign: 'right' },
+        };
     panelDays.forEach((_, idx) => {
-      columnStyles[idx + 2] = { cellWidth: dayWidth, halign: 'right' };
+      columnStyles[idx + fixedCols] = { cellWidth: dayWidth, halign: 'right' };
     });
 
     const bodyRows = [];
@@ -19081,14 +19095,17 @@ function renderDailyInventoryPdfDocument({ branchLabel, productType, year, asOfD
           const val = item.daily ? item.daily[d - 1] : (d <= asOfDay ? item.exportQty : null);
           return val !== null && Number(val) > 0 ? Number(val).toLocaleString('en-PH') : '';
         });
-        bodyRows.push([String(item.model || item.name || ''), priceText, ...dayCells]);
+        const rowCells = showOrigOrderCol
+          ? [String(item.model || item.name || ''), String(item.origOrderNo || '—'), priceText, ...dayCells]
+          : [String(item.model || item.name || ''), priceText, ...dayCells];
+        bodyRows.push(rowCells);
       });
     });
 
     const totalRow = [
       {
         content: 'TOTAL STOCK BALANCE',
-        colSpan: 2,
+        colSpan: fixedCols,
         styles: {
           fontStyle: 'bold',
           halign: 'left',
@@ -19115,11 +19132,15 @@ function renderDailyInventoryPdfDocument({ branchLabel, productType, year, asOfD
     };
     drawHeader();
 
+    const headRow = showOrigOrderCol
+      ? [['Model', 'Orig. Order #', 'Unit Price (P)', ...panelDays.map((d) => String(d))]]
+      : [['Model', 'Unit Price (P)', ...panelDays.map((d) => String(d))]];
+
     doc.autoTable({
       startY: topY,
       margin: { top: topY, left: margin, right: margin, bottom: bottomMargin },
       tableWidth: contentWidth,
-      head: [['Model', 'Unit Price (P)', ...panelDays.map((d) => String(d))]],
+      head: headRow,
       body: bodyRows,
       theme: 'grid',
       showHead: 'everyPage',
@@ -19153,7 +19174,7 @@ function renderDailyInventoryPdfDocument({ branchLabel, productType, year, asOfD
         }
       },
       didDrawCell(hookData) {
-        if (hookData.column.index !== 1) return;
+        if (hookData.column.index !== priceColIdx) return;
         const txt = String((hookData.cell.text && hookData.cell.text[0]) || '');
         if (!txt) return;
         const fs = hookData.cell.styles.fontSize || fontSize;
@@ -19229,7 +19250,7 @@ async function downloadRepoDailyInventoryPdf(blankQuantities = false) {
     const branchSlug = report.branchLabel.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '');
     const suffix = blankQuantities ? 'Blank_Count_Sheet' : 'Daily_Stock_Balances';
     const fileName = `AB_Gadgetz_${branchSlug}_Repo_Cellphones_${suffix}_${reportDateStr}.pdf`;
-    renderDailyInventoryPdfDocument({ ...report, productType: 'Repo Cellphones', fileName, blankQuantities });
+    renderDailyInventoryPdfDocument({ ...report, productType: 'Repo Cellphones', fileName, blankQuantities, showOrigOrderCol: true });
   } catch (err) {
     alert(err.message || 'Unable to generate Repo Daily Inventory PDF.');
   }
