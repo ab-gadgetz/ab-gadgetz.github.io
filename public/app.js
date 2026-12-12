@@ -136,30 +136,34 @@ document.getElementById('mobileMoreBtn')?.addEventListener('click', (e) => {
 
 async function refreshActiveTab() {
   const tab = state.activeTab;
-  if (tab === 'inventory') {
-    await loadInventory();
-    if (state.activeInvTool === 'restock') await loadPlanning();
-  } else if (tab === 'sales') {
-    await loadSalesSummary();
-  } else if (tab === 'cashflow') {
-    await loadCashFlow();
-  } else if (tab === 'receivables') {
-    await loadReceivables();
-  } else if (tab === 'quotas') {
-    await loadQuotas();
-  } else if (tab === 'finance') {
-    await loadFinance();
-  } else if (tab === 'websiteStock') {
-    await loadSyncLogs();
-  } else if (tab === 'catalogs') {
-    await loadBranchCatalog();
-  } else if (tab === 'activity') {
-    await loadActivity();
-  } else if (tab === 'staffPins') {
-    await loadStaffPins();
-  } else if (tab === 'repos') {
-    mountRepoPricingPanel('tab');
-    await renderRepoPricingTool();
+  try {
+    if (tab === 'inventory') {
+      await loadInventory();
+      if (state.activeInvTool === 'restock') await loadPlanning();
+    } else if (tab === 'sales') {
+      await loadSalesSummary();
+    } else if (tab === 'cashflow') {
+      await loadCashFlow();
+    } else if (tab === 'receivables') {
+      await loadReceivables();
+    } else if (tab === 'quotas') {
+      await loadQuotas();
+    } else if (tab === 'finance') {
+      await loadFinance();
+    } else if (tab === 'websiteStock') {
+      await loadSyncLogs();
+    } else if (tab === 'catalogs') {
+      await loadBranchCatalog();
+    } else if (tab === 'activity') {
+      await loadActivity();
+    } else if (tab === 'staffPins') {
+      await loadStaffPins();
+    } else if (tab === 'repos') {
+      mountRepoPricingPanel('tab');
+      await renderRepoPricingTool();
+    }
+  } catch (err) {
+    console.error('refreshActiveTab error:', err);
   }
 }
 
@@ -1136,6 +1140,193 @@ async function verifyGhStaffPin(role, branchId, pin) {
   return pin === DEFAULT_GH_STAFF_PINS[key];
 }
 
+function isInstCanceled(st) {
+  return /^(canceled|cancelled|void)$/i.test(String(st || '').trim());
+}
+
+function isInstSettled(st) {
+  return /^(paid|fully paid|closed|canceled|cancelled|void|repo)$/i.test(String(st || '').trim());
+}
+
+function computeCurrentArMetrics(installments = [], pastDues = [], branchFilter = '') {
+  const branches = [
+    { id: 'br-molave', name: 'Molave' },
+    { id: 'br-tambulig', name: 'Tambulig' },
+    { id: 'br-bonifacio', name: 'Bonifacio' },
+  ];
+  const hasLiveBalances = (installments || []).some((i) => Number(i.balance) > 0);
+  const nowMs = new Date(`${typeof todayStr !== 'undefined' ? todayStr : new Date().toISOString().slice(0, 10)}T00:00:00Z`).getTime();
+
+  const branchMap = new Map(
+    branches.map((b) => [
+      b.id,
+      {
+        branchId: b.id,
+        branchName: b.name,
+        installmentCount: 0,
+        activeCount: 0,
+        openBal: 0,
+        olderPastDueBal: 0,
+        portfolio: 0,
+        allTimeOriginated: 0,
+        principal: 0,
+        monthlyExpected: 0,
+        dueAccounts: 0,
+      },
+    ])
+  );
+  const openAcctSet = new Set();
+  let totalPortfolio = 0;
+  let allTimeOriginated = 0;
+  let totalPrincipal = 0;
+  let totalDeposits = 0;
+  let totalMonthlyExpected = 0;
+  let activeCount = 0;
+  let installmentCount = 0;
+
+  for (const i of installments || []) {
+    if (branchFilter && i.branch_id !== branchFilter) continue;
+    if (isInstCanceled(i.status)) continue;
+    const amt = Number(i.amount) || 0;
+    const prin = Number(i.principal_amount) || 0;
+    const dep = Number(i.deposit) || 0;
+    const mo = Number(i.monthly) || 0;
+    const bal = Number(i.balance) || 0;
+
+    installmentCount++;
+    allTimeOriginated += amt;
+    totalPrincipal += prin;
+    totalDeposits += dep;
+
+    const bs = branchMap.get(i.branch_id);
+    if (bs) {
+      bs.installmentCount++;
+      bs.allTimeOriginated += amt;
+      bs.principal += prin;
+    }
+
+    let isOpen = false;
+    let contribBal = 0;
+    if (hasLiveBalances) {
+      isOpen = bal > 0 && !isInstSettled(i.status);
+      contribBal = bal;
+    } else if (!isInstSettled(i.status)) {
+      const sd = String(i.sale_date || '').slice(0, 10);
+      const term = Math.max(1, Number(i.term) || 6);
+      const elapsedMo = /^\d{4}-\d{2}-\d{2}$/.test(sd)
+        ? (nowMs - new Date(`${sd}T00:00:00Z`).getTime()) / (86400000 * 30)
+        : 0;
+      isOpen = elapsedMo <= term + 0.5;
+      contribBal = amt;
+    }
+
+    if (isOpen) {
+      activeCount++;
+      totalPortfolio += contribBal;
+      totalMonthlyExpected += mo;
+      if (bs) {
+        bs.activeCount++;
+        bs.openBal += contribBal;
+        bs.monthlyExpected += mo;
+      }
+      if (i.account_no) openAcctSet.add(`${i.branch_id}::${String(i.account_no).trim().toUpperCase()}`);
+      else if (i.customer_name) openAcctSet.add(`${i.branch_id}::NM::${String(i.customer_name).trim().toUpperCase()}`);
+    }
+  }
+
+  let dueAccountsCount = 0;
+  let olderPastDueBal = 0;
+  const scopedPds = [];
+  for (const d of pastDues || []) {
+    if (branchFilter && d.branch_id !== branchFilter) continue;
+    scopedPds.push(d);
+    dueAccountsCount++;
+    const bs = branchMap.get(d.branch_id);
+    if (bs) bs.dueAccounts++;
+
+    const pdBal = Number(d.balance) || 0;
+    const ak = d.account_no ? `${d.branch_id}::${String(d.account_no).trim().toUpperCase()}` : '';
+    const nk = d.customer_name ? `${d.branch_id}::NM::${String(d.customer_name).trim().toUpperCase()}` : '';
+    const alreadyInOpen = (ak && openAcctSet.has(ak)) || (nk && openAcctSet.has(nk));
+    if (hasLiveBalances && !alreadyInOpen && pdBal > 0) {
+      olderPastDueBal += pdBal;
+      totalPortfolio += pdBal;
+      if (bs) bs.olderPastDueBal += pdBal;
+    }
+  }
+
+  for (const bs of branchMap.values()) {
+    bs.portfolio = bs.openBal + bs.olderPastDueBal;
+  }
+
+  const aging = typeof computeAgingAllowance === 'function' ? computeAgingAllowance(scopedPds) : { totalPastDue: 0, requiredAllowance: 0, buckets: [] };
+  const netRealizable = Math.max(0, totalPortfolio - aging.requiredAllowance);
+
+  return {
+    totals: {
+      installmentCount,
+      activeCount,
+      totalPortfolio,
+      openInstBal: totalPortfolio - olderPastDueBal,
+      olderPastDueBal,
+      netRealizable,
+      allTimeOriginated,
+      totalPrincipal,
+      totalDeposits,
+      totalMonthlyExpected,
+      dueAccountsCount,
+    },
+    byBranch: Array.from(branchMap.values()),
+    aging,
+    hasLiveBalances,
+  };
+}
+
+function buildSettledEndDateMap(payments = [], repos = []) {
+  const m = new Map();
+  for (const p of payments || []) {
+    const dt = String(p.payment_date || '').slice(0, 10);
+    if (!p.account_no || !/^\d{4}-\d{2}-\d{2}$/.test(dt)) continue;
+    const k = `${p.branch_id || ''}::${String(p.account_no).trim().toUpperCase()}`;
+    const prev = m.get(k);
+    if (!prev || dt > prev) m.set(k, dt);
+  }
+  for (const r of repos || []) {
+    const dt = String(r.repo_date || '').slice(0, 10);
+    if (!r.account_no || !/^\d{4}-\d{2}-\d{2}$/.test(dt)) continue;
+    const k = `${r.branch_id || ''}::${String(r.account_no).trim().toUpperCase()}`;
+    const prev = m.get(k);
+    if (!prev || dt < prev) m.set(k, dt);
+  }
+  return m;
+}
+
+function computeAccruedInterestOverlap(inst, startMs, endNextMs, settledEndMap = null) {
+  if (!inst || isInstCanceled(inst.status)) return 0;
+  const saleDate = String(inst.sale_date || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(saleDate)) return 0;
+  const saleMs = new Date(`${saleDate}T00:00:00Z`).getTime();
+  const term = Math.max(1, Number(inst.term) || 6);
+  const monthly = Number(inst.monthly) || 0;
+  const principal = Number(inst.principal_amount) || 0;
+  const fc = Math.max(0, monthly * term - principal);
+  if (fc <= 0) return 0;
+  const contractEndMs = saleMs + term * 30 * 86400000;
+  let effectiveEndMs = contractEndMs;
+  if (settledEndMap && /^(paid|fully paid|closed|repo)$/i.test(String(inst.status || '').trim())) {
+    const k = `${inst.branch_id || ''}::${String(inst.account_no || '').trim().toUpperCase()}`;
+    const closedDate = settledEndMap.get(k);
+    if (closedDate && closedDate >= saleDate) {
+      effectiveEndMs = Math.min(effectiveEndMs, new Date(`${closedDate}T00:00:00Z`).getTime() + 86400000);
+    }
+  }
+  const overlapStart = Math.max(startMs, saleMs);
+  const overlapEnd = Math.min(endNextMs, effectiveEndMs);
+  if (overlapEnd <= overlapStart) return 0;
+  const monthsEarned = Math.min(term, (overlapEnd - overlapStart) / (86400000 * 30));
+  return (fc / term) * monthsEarned;
+}
+
 async function staticGhApi(url, opts = {}) {
   const u = new URL(url, window.location.origin);
   const pathname = u.pathname;
@@ -1845,193 +2036,6 @@ async function staticGhApi(url, opts = {}) {
       recentExpenses: expRows,
     };
   }
-function isInstCanceled(st) {
-  return /^(canceled|cancelled|void)$/i.test(String(st || '').trim());
-}
-
-function isInstSettled(st) {
-  return /^(paid|fully paid|closed|canceled|cancelled|void|repo)$/i.test(String(st || '').trim());
-}
-
-function computeCurrentArMetrics(installments = [], pastDues = [], branchFilter = '') {
-  const branches = [
-    { id: 'br-molave', name: 'Molave' },
-    { id: 'br-tambulig', name: 'Tambulig' },
-    { id: 'br-bonifacio', name: 'Bonifacio' },
-  ];
-  const hasLiveBalances = (installments || []).some((i) => Number(i.balance) > 0);
-  const nowMs = new Date(`${typeof todayStr !== 'undefined' ? todayStr : new Date().toISOString().slice(0, 10)}T00:00:00Z`).getTime();
-
-  const branchMap = new Map(
-    branches.map((b) => [
-      b.id,
-      {
-        branchId: b.id,
-        branchName: b.name,
-        installmentCount: 0,
-        activeCount: 0,
-        openBal: 0,
-        olderPastDueBal: 0,
-        portfolio: 0,
-        allTimeOriginated: 0,
-        principal: 0,
-        monthlyExpected: 0,
-        dueAccounts: 0,
-      },
-    ])
-  );
-  const openAcctSet = new Set();
-  let totalPortfolio = 0;
-  let allTimeOriginated = 0;
-  let totalPrincipal = 0;
-  let totalDeposits = 0;
-  let totalMonthlyExpected = 0;
-  let activeCount = 0;
-  let installmentCount = 0;
-
-  for (const i of installments || []) {
-    if (branchFilter && i.branch_id !== branchFilter) continue;
-    if (isInstCanceled(i.status)) continue;
-    const amt = Number(i.amount) || 0;
-    const prin = Number(i.principal_amount) || 0;
-    const dep = Number(i.deposit) || 0;
-    const mo = Number(i.monthly) || 0;
-    const bal = Number(i.balance) || 0;
-
-    installmentCount++;
-    allTimeOriginated += amt;
-    totalPrincipal += prin;
-    totalDeposits += dep;
-
-    const bs = branchMap.get(i.branch_id);
-    if (bs) {
-      bs.installmentCount++;
-      bs.allTimeOriginated += amt;
-      bs.principal += prin;
-    }
-
-    let isOpen = false;
-    let contribBal = 0;
-    if (hasLiveBalances) {
-      isOpen = bal > 0 && !isInstSettled(i.status);
-      contribBal = bal;
-    } else if (!isInstSettled(i.status)) {
-      const sd = String(i.sale_date || '').slice(0, 10);
-      const term = Math.max(1, Number(i.term) || 6);
-      const elapsedMo = /^\d{4}-\d{2}-\d{2}$/.test(sd)
-        ? (nowMs - new Date(`${sd}T00:00:00Z`).getTime()) / (86400000 * 30)
-        : 0;
-      isOpen = elapsedMo <= term + 0.5;
-      contribBal = amt;
-    }
-
-    if (isOpen) {
-      activeCount++;
-      totalPortfolio += contribBal;
-      totalMonthlyExpected += mo;
-      if (bs) {
-        bs.activeCount++;
-        bs.openBal += contribBal;
-        bs.monthlyExpected += mo;
-      }
-      if (i.account_no) openAcctSet.add(`${i.branch_id}::${String(i.account_no).trim().toUpperCase()}`);
-      else if (i.customer_name) openAcctSet.add(`${i.branch_id}::NM::${String(i.customer_name).trim().toUpperCase()}`);
-    }
-  }
-
-  let dueAccountsCount = 0;
-  let olderPastDueBal = 0;
-  const scopedPds = [];
-  for (const d of pastDues || []) {
-    if (branchFilter && d.branch_id !== branchFilter) continue;
-    scopedPds.push(d);
-    dueAccountsCount++;
-    const bs = branchMap.get(d.branch_id);
-    if (bs) bs.dueAccounts++;
-
-    const pdBal = Number(d.balance) || 0;
-    const ak = d.account_no ? `${d.branch_id}::${String(d.account_no).trim().toUpperCase()}` : '';
-    const nk = d.customer_name ? `${d.branch_id}::NM::${String(d.customer_name).trim().toUpperCase()}` : '';
-    const alreadyInOpen = (ak && openAcctSet.has(ak)) || (nk && openAcctSet.has(nk));
-    if (hasLiveBalances && !alreadyInOpen && pdBal > 0) {
-      olderPastDueBal += pdBal;
-      totalPortfolio += pdBal;
-      if (bs) bs.olderPastDueBal += pdBal;
-    }
-  }
-
-  for (const bs of branchMap.values()) {
-    bs.portfolio = bs.openBal + bs.olderPastDueBal;
-  }
-
-  const aging = typeof computeAgingAllowance === 'function' ? computeAgingAllowance(scopedPds) : { totalPastDue: 0, requiredAllowance: 0, buckets: [] };
-  const netRealizable = Math.max(0, totalPortfolio - aging.requiredAllowance);
-
-  return {
-    totals: {
-      installmentCount,
-      activeCount,
-      totalPortfolio,
-      openInstBal: totalPortfolio - olderPastDueBal,
-      olderPastDueBal,
-      netRealizable,
-      allTimeOriginated,
-      totalPrincipal,
-      totalDeposits,
-      totalMonthlyExpected,
-      dueAccountsCount,
-    },
-    byBranch: Array.from(branchMap.values()),
-    aging,
-    hasLiveBalances,
-  };
-}
-
-function buildSettledEndDateMap(payments = [], repos = []) {
-  const m = new Map();
-  for (const p of payments || []) {
-    const dt = String(p.payment_date || '').slice(0, 10);
-    if (!p.account_no || !/^\d{4}-\d{2}-\d{2}$/.test(dt)) continue;
-    const k = `${p.branch_id || ''}::${String(p.account_no).trim().toUpperCase()}`;
-    const prev = m.get(k);
-    if (!prev || dt > prev) m.set(k, dt);
-  }
-  for (const r of repos || []) {
-    const dt = String(r.repo_date || '').slice(0, 10);
-    if (!r.account_no || !/^\d{4}-\d{2}-\d{2}$/.test(dt)) continue;
-    const k = `${r.branch_id || ''}::${String(r.account_no).trim().toUpperCase()}`;
-    const prev = m.get(k);
-    if (!prev || dt < prev) m.set(k, dt);
-  }
-  return m;
-}
-
-function computeAccruedInterestOverlap(inst, startMs, endNextMs, settledEndMap = null) {
-  if (!inst || isInstCanceled(inst.status)) return 0;
-  const saleDate = String(inst.sale_date || '').slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(saleDate)) return 0;
-  const saleMs = new Date(`${saleDate}T00:00:00Z`).getTime();
-  const term = Math.max(1, Number(inst.term) || 6);
-  const monthly = Number(inst.monthly) || 0;
-  const principal = Number(inst.principal_amount) || 0;
-  const fc = Math.max(0, monthly * term - principal);
-  if (fc <= 0) return 0;
-  const contractEndMs = saleMs + term * 30 * 86400000;
-  let effectiveEndMs = contractEndMs;
-  if (settledEndMap && /^(paid|fully paid|closed|repo)$/i.test(String(inst.status || '').trim())) {
-    const k = `${inst.branch_id || ''}::${String(inst.account_no || '').trim().toUpperCase()}`;
-    const closedDate = settledEndMap.get(k);
-    if (closedDate && closedDate >= saleDate) {
-      effectiveEndMs = Math.min(effectiveEndMs, new Date(`${closedDate}T00:00:00Z`).getTime() + 86400000);
-    }
-  }
-  const overlapStart = Math.max(startMs, saleMs);
-  const overlapEnd = Math.min(endNextMs, effectiveEndMs);
-  if (overlapEnd <= overlapStart) return 0;
-  const monthsEarned = Math.min(term, (overlapEnd - overlapStart) / (86400000 * 30));
-  return (fc / term) * monthsEarned;
-}
-
   if (pathname === '/api/receivables/summary') {
     const [, workerRec] = await Promise.all([
       ensureGhChunk(bundle, 'history-installments'),
@@ -20184,9 +20188,9 @@ async function bootApp() {
   document.getElementById('appShell').classList.remove('hidden');
   document.getElementById('mobileBottomNav')?.classList.remove('hidden');
   applyRolePermissions();
-  await refreshActiveTab();
-  applyRolePermissions();
   connectEvents();
+  await refreshActiveTab().catch((err) => console.error('Tab refresh error:', err));
+  applyRolePermissions();
   Promise.all([
     state.inventory ? Promise.resolve() : loadInventory().catch(() => {}),
     state.syncState ? Promise.resolve() : loadSyncLogs().catch(() => {}),
