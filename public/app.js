@@ -1274,6 +1274,8 @@ async function staticGhApi(url, opts = {}) {
       isSyncing: false,
       lastSyncAt: b?.syncedAt,
       lastStatus: b?.liveSynced ? 'OK' : 'WARN',
+      webAbOffline: b?.liveSynced === false,
+      syncNote: b?.liveSyncNote || '',
       adapterMode: b?._workerApplied ? 'ABGADGETZ_LIVE (CLOUDFLARE)' : 'ABGADGETZ_LIVE (GITHUB)',
     });
     await refreshActiveTab().catch(() => {});
@@ -9696,12 +9698,33 @@ function updateSyncPill(s) {
   const age = fmtSyncAge(s.lastSyncAt);
   const timeWithAge = age ? `${fmtTime(s.lastSyncAt)} (${age})` : fmtTime(s.lastSyncAt);
 
-  dot.className = 'dot' + (s.paused ? ' paused' : s.lastStatus === 'ERROR' ? ' error' : '');
+  dot.className = 'dot' + (s.paused ? ' paused' : (s.lastStatus === 'ERROR' || s.webAbOffline) ? ' error' : '');
   if (s.isSyncing) txt.textContent = 'Syncing...';
   else if (s.paused) txt.textContent = `Paused • ${timeWithAge}`;
   else txt.textContent = timeWithAge;
   toggleBtn.textContent = s.paused ? '▶️' : '⏸️';
   toggleBtn.title = s.paused ? 'Resume Auto-Sync' : 'Pause Auto-Sync';
+
+  const banner = document.getElementById('webAbOfflineBanner');
+  if (banner) {
+    const isOffline = Boolean(s.webAbOffline);
+    const isPartial = !isOffline && /^Partial sync/i.test(String(s.syncNote || ''));
+    if (isOffline || isPartial) {
+      const snapLabel = s.lastSyncAt ? `Last good snapshot: ${fmtTime(s.lastSyncAt)} (${age || 'cached'})` : 'Using last saved snapshot';
+      banner.innerHTML = isOffline
+        ? `<span><strong>⚠️ Web AB is currently offline/unreachable.</strong> ${snapLabel}. Inventory/Customer catalogs, Repo tags, CI Follow-ups &amp; D1 overrides still work normally.</span><button type="button" class="secondary" id="dismissOfflineBannerBtn" style="padding:3px 8px;font-size:11px;min-height:0;">Dismiss</button>`
+        : `<span><strong>ℹ️ Web AB partial sync guard triggered:</strong> ${String(s.syncNote || '').replace(/^Partial sync\s*/i, '')} (${snapLabel}).</span><button type="button" class="secondary" id="dismissOfflineBannerBtn" style="padding:3px 8px;font-size:11px;min-height:0;">Dismiss</button>`;
+      if (!state._offlineBannerDismissed) banner.classList.remove('hidden');
+      banner.querySelector('#dismissOfflineBannerBtn')?.addEventListener('click', () => {
+        state._offlineBannerDismissed = true;
+        banner.classList.add('hidden');
+      });
+    } else {
+      state._offlineBannerDismissed = false;
+      banner.classList.add('hidden');
+    }
+  }
+
   if (IS_STATIC_GH && !state.syncAgeTimer) {
     state.syncAgeTimer = setInterval(() => {
       if (state.syncState) updateSyncPill(state.syncState);
@@ -18650,6 +18673,83 @@ document.getElementById('connectPortalBtn').addEventListener('click', async () =
   }
 });
 
+document.getElementById('downloadFullBackupBtn')?.addEventListener('click', async () => {
+  const btn = document.getElementById('downloadFullBackupBtn');
+  const msg = document.getElementById('backupDownloadMsg');
+  if (btn) btn.disabled = true;
+  if (msg) msg.textContent = 'Collecting all portal chunks & Cloudflare D1 stores...';
+  try {
+    let payload = null;
+    if (IS_STATIC_GH) {
+      const b = await getGhBundle(false);
+      await Promise.allSettled([
+        ensureGhChunk(b, 'inventory'),
+        ensureGhChunk(b, 'movements'),
+        ensureGhChunk(b, 'transactions'),
+        ensureGhChunk(b, 'expenses'),
+        ensureGhChunk(b, 'history-installments'),
+      ]);
+      const d1Keys = [
+        'branch_followups', 'branch_quotas', 'repo_lifecycle', 'repo_amort_adj',
+        'cf_online_adj', 'cf_remittances', 'order_funds', 'equity_snapshots', 'product_photos',
+      ];
+      const d1Entries = await Promise.all(
+        d1Keys.map(async (k) => [k, await fetchWorkerState(k, true).catch(() => null)])
+      );
+      payload = {
+        backupVersion: 1,
+        exportedAt: new Date().toISOString(),
+        syncedAt: b?.syncedAt || null,
+        liveSynced: Boolean(b?.liveSynced),
+        liveSyncNote: b?.liveSyncNote || '',
+        inventory: b?.inventory || null,
+        allInstallments: b?.allInstallments || [],
+        allPayments: b?.allPayments || [],
+        allPastDues: b?.allPastDues || [],
+        allRepos: b?.allRepos || [],
+        allExpenses: b?.allExpenses || [],
+        allDeliveries: b?.allDeliveries || [],
+        allMovements: b?.allMovements || [],
+        portal_transactions: b?.portal_transactions || [],
+        portal_online_payments: b?.portal_online_payments || [],
+        branchWebSummaries: b?.branchWebSummaries || {},
+        abWebMonthlySummary: b?.abWebMonthlySummary || {},
+        d1Stores: Object.fromEntries(d1Entries),
+      };
+    } else {
+      const [inv, rec, act, q] = await Promise.all([
+        api('/api/inventory').catch(() => null),
+        api('/api/receivables/summary').catch(() => null),
+        api('/api/activity?start=2023-01-01&end=' + todayStr).catch(() => null),
+        api('/api/quotas').catch(() => null),
+      ]);
+      payload = {
+        backupVersion: 1,
+        exportedAt: new Date().toISOString(),
+        inventory: inv,
+        receivables: rec,
+        activity: act,
+        quotas: q,
+      };
+    }
+    const jsonStr = JSON.stringify(payload);
+    const blob = new Blob([jsonStr], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `AB_Gadgetz_Full_Backup_${todayStr}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (msg) msg.textContent = `Downloaded (${Math.round(jsonStr.length / 1024).toLocaleString('en-PH')} KB) ✓`;
+  } catch (err) {
+    if (msg) msg.textContent = `Backup failed: ${err.message}`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
 // Default dates for Activity Log, Finance & Inventory Report Date
 const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
 const monthStartStr = todayStr.slice(0, 7) + '-01';
@@ -19601,6 +19701,8 @@ function connectEvents() {
           paused: false,
           lastSyncAt: b?.syncedAt,
           lastStatus: b?.liveSynced ? 'OK' : 'WARN',
+          webAbOffline: b?.liveSynced === false,
+          syncNote: b?.liveSyncNote || '',
           adapterMode: b?._workerApplied ? 'ABGADGETZ_LIVE (CLOUDFLARE)' : 'ABGADGETZ_LIVE (GITHUB)',
         });
         let followupsChanged = false;

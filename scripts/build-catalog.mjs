@@ -834,16 +834,45 @@ async function main() {
 
   let prevAbSummary = {};
   let prevOnlinePayments = [];
-  // Load previously deployed live state from GitHub Pages so 30-min syncs only record real new movements
+  let prevSyncedAt = '';
+  let prevBranchWebSummaries = {};
+  let allRepos = [];
+  // Load previously deployed live state from GitHub Pages so downtime or partial scrapes never wipe live history
   try {
     const prevRes = await fetch(`https://ab-gadgetz.github.io/data/admin-bundle.json?cb=${Date.now()}`);
     if (prevRes.ok) {
       const prevBundle = await prevRes.json();
+      prevSyncedAt = String(prevBundle?.syncedAt || '');
       if (prevBundle?.abWebMonthlySummary && typeof prevBundle.abWebMonthlySummary === 'object') {
         prevAbSummary = prevBundle.abWebMonthlySummary;
       }
       if (Array.isArray(prevBundle?.portal_online_payments)) {
         prevOnlinePayments = prevBundle.portal_online_payments;
+      }
+      if (prevBundle?.branchWebSummaries && typeof prevBundle.branchWebSummaries === 'object') {
+        prevBranchWebSummaries = prevBundle.branchWebSummaries;
+      }
+      if (Array.isArray(prevBundle?.allInstallments) && prevBundle.allInstallments.length > 0) {
+        allInstallments = prevBundle.allInstallments;
+      }
+      if (Array.isArray(prevBundle?.allExpenses) && prevBundle.allExpenses.length > 0) {
+        allExpenses = prevBundle.allExpenses;
+      }
+      if (Array.isArray(prevBundle?.allPastDues) && prevBundle.allPastDues.length > 0) {
+        allPastDues = prevBundle.allPastDues;
+      }
+      if (Array.isArray(prevBundle?.allRepos) && prevBundle.allRepos.length > 0) {
+        allRepos = prevBundle.allRepos;
+      }
+      if (Array.isArray(prevBundle?.allDeliveries) && prevBundle.allDeliveries.length > 0) {
+        allDeliveries = prevBundle.allDeliveries;
+      }
+      if (Array.isArray(prevBundle?.portal_transactions) && prevBundle.portal_transactions.length > 0) {
+        const txM = new Map(allTransactions.map((t) => [`${t.branch_id}::${t.order_no}`, t]));
+        for (const t of prevBundle.portal_transactions) {
+          txM.set(`${t.branch_id}::${t.order_no}`, t);
+        }
+        allTransactions = [...txM.values()];
       }
       if (Array.isArray(prevBundle?.allPayments) && prevBundle.allPayments.length > 0) {
         const payKey = (p) => p?.pay_id
@@ -855,11 +884,51 @@ async function main() {
         }
         allPayments = [...pMap.values()];
       }
-      if (prevBundle?.liveSynced && Array.isArray(prevBundle.inventory?.items)) {
+      if (Array.isArray(prevBundle?.inventory?.items) && prevBundle.inventory.items.length > 0) {
+        const byProdId = new Map(products.map((p) => [p.id, p]));
         for (const item of prevBundle.inventory.items) {
+          if (!item?.id) continue;
+          let p = byProdId.get(item.id);
+          if (!p) {
+            p = {
+              id: item.id,
+              sku: item.sku || item.id,
+              brand: item.brand || 'OTHER',
+              model: item.model || item.name || item.sku,
+              name: item.name || item.model || item.sku,
+              category: item.category || 'Cellphones',
+              website_codes: item.website_codes || item.sku || '',
+              product_type: item.product_type || 'Cellphones',
+              unit: item.unit || 'pc',
+              cost_price: Number(item.cost_price) || 0,
+              base_price: Number(item.base_price) || 0,
+              image_urls: '',
+              lifecycle_status: item.lifecycle_status || 'Active',
+            };
+            products.push(p);
+            byProdId.set(p.id, p);
+            for (const c of String(p.website_codes || p.sku || '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean)) {
+              if (!codeToProduct.has(c)) codeToProduct.set(c, p);
+            }
+          } else if (Number(item.base_price) > 0 && !(Number(p.base_price) > 0)) {
+            p.base_price = Number(item.base_price);
+          }
           for (const b of BRANCHES) {
             const cell = item.byBranch?.[b.id];
-            if (cell) prevInvMap.set(`${b.id}::${item.id}`, Number(cell.qtyOnHand) || 0);
+            if (cell) {
+              const qh = Number(cell.qtyOnHand) || 0;
+              prevInvMap.set(`${b.id}::${item.id}`, qh);
+              const existingCell = invMap.get(`${b.id}::${item.id}`);
+              invMap.set(`${b.id}::${item.id}`, {
+                branch_id: b.id,
+                product_id: item.id,
+                qty_on_hand: qh,
+                qty_reserved: Number(cell.qtyReserved) || 0,
+                reorder_point: existingCell?.reorder_point ?? Number(cell.reorderPoint) ?? 2,
+                max_stock: existingCell?.max_stock ?? Number(cell.maxStock) ?? 6,
+              });
+              if (Number(cell.branchPrice) > 0) branchPrice.set(`${b.id}::${item.id}`, Number(cell.branchPrice));
+            }
           }
         }
         // Explicitly keep prd-bavin-093 baseline at 4 so fixing its code whitespace doesn't log a false +4 restock
@@ -878,10 +947,10 @@ async function main() {
     }
   } catch {}
 
-  let liveBranchWebSummaries = {};
+  let liveBranchWebSummaries = { ...prevBranchWebSummaries };
   let abWebMonthlySummary = { ...prevAbSummary };
-  let allRepos = [];
   let allOnlinePayments = [...(seedSnapshot.portal_online_payments || []), ...prevOnlinePayments];
+  const partialWarnings = [];
   if (user && pass) {
     try {
       const {
@@ -910,10 +979,14 @@ async function main() {
         allOnlinePayments = [...opMap.values()].sort((a, b) => String(b.pay_date).localeCompare(String(a.pay_date)));
       }
       if (fetchedWebSummaries && Object.keys(fetchedWebSummaries).length > 0) {
-        liveBranchWebSummaries = fetchedWebSummaries;
+        liveBranchWebSummaries = { ...liveBranchWebSummaries, ...fetchedWebSummaries };
       }
       if (Array.isArray(fetchedRepos) && fetchedRepos.length > 0) {
-        allRepos = fetchedRepos;
+        if (allRepos.length === 0 || fetchedRepos.length >= Math.floor(allRepos.length * 0.5)) {
+          allRepos = fetchedRepos;
+        } else {
+          partialWarnings.push(`Repo list shrank abnormally (${fetchedRepos.length} vs ${allRepos.length}) -> kept snapshot`);
+        }
       }
       if (Array.isArray(fetchedTransactions) && fetchedTransactions.length > 0) {
         const txMap = new Map(allTransactions.map((t) => [`${t.branch_id}::${t.order_no}`, t]));
@@ -936,7 +1009,28 @@ async function main() {
         }));
       }
       if (fetchedInstallments.length > 0) {
-        allInstallments = fetchedInstallments.sort((a, b) => String(b.sale_date).localeCompare(String(a.sale_date)));
+        if (allInstallments.length === 0 || fetchedInstallments.length >= Math.floor(allInstallments.length * 0.85)) {
+          const fetchedAcctSet = new Set(
+            fetchedInstallments
+              .filter((x) => x.account_no)
+              .map((x) => `${x.branch_id || ''}::${String(x.account_no).trim().toUpperCase()}`)
+          );
+          const repoAcctSet = new Set(
+            allRepos
+              .filter((r) => r.account_no)
+              .map((r) => `${r.branch_id || ''}::${String(r.account_no).trim().toUpperCase()}`)
+          );
+          const preservedPreRepo = allInstallments
+            .filter((oldInst) => {
+              if (!oldInst.account_no) return false;
+              const k = `${oldInst.branch_id || ''}::${String(oldInst.account_no).trim().toUpperCase()}`;
+              return !fetchedAcctSet.has(k) && repoAcctSet.has(k);
+            })
+            .map((oldInst) => ({ ...oldInst, status: 'repo' }));
+          allInstallments = [...fetchedInstallments, ...preservedPreRepo].sort((a, b) => String(b.sale_date).localeCompare(String(a.sale_date)));
+        } else {
+          partialWarnings.push(`Installments shrank abnormally (${fetchedInstallments.length} vs ${allInstallments.length}) -> kept snapshot`);
+        }
       }
       if (fetchedPayments.length > 0) {
         const minFetchedPayDate = fetchedPayments.reduce((min, p) => {
@@ -958,16 +1052,44 @@ async function main() {
         allPayments = [...priorPayments, ...fetchedPayments].sort((a, b) => String(b.payment_date).localeCompare(String(a.payment_date)));
       }
       if (fetchedExpenses.length > 0) {
-        allExpenses = fetchedExpenses.sort((a, b) => String(b.expense_date).localeCompare(String(a.expense_date)));
+        const minFetchedExpDate = fetchedExpenses.reduce((min, e) => {
+          const d = String(e.expense_date || '').slice(0, 10);
+          return d && (!min || d < min) ? d : min;
+        }, '');
+        const expBoundaryKey = (e) => `${e.branch_id || ''}|${String(e.expense_date || '').slice(0, 10)}|${String(e.title || '').trim().toUpperCase()}|${Math.round(Number(e.amount) || 0)}`;
+        const expBoundaryKeys = new Set(
+          fetchedExpenses
+            .filter((e) => String(e.expense_date || '').slice(0, 10) === minFetchedExpDate)
+            .map(expBoundaryKey)
+        );
+        const priorExpenses = minFetchedExpDate
+          ? allExpenses.filter((e) => {
+              const d = String(e.expense_date || '').slice(0, 10);
+              return d && (d < minFetchedExpDate || (d === minFetchedExpDate && !expBoundaryKeys.has(expBoundaryKey(e))));
+            })
+          : [];
+        allExpenses = [...priorExpenses, ...fetchedExpenses].sort((a, b) => String(b.expense_date).localeCompare(String(a.expense_date)));
       }
       if (fetchedPastDues.length > 0) {
-        allPastDues = fetchedPastDues.sort((a, b) => String(b.release_date).localeCompare(String(a.release_date)));
+        if (allPastDues.length === 0 || fetchedPastDues.length >= Math.floor(allPastDues.length * 0.4)) {
+          allPastDues = fetchedPastDues.sort((a, b) => String(b.release_date).localeCompare(String(a.release_date)));
+        } else {
+          partialWarnings.push(`Past dues shrank abnormally (${fetchedPastDues.length} vs ${allPastDues.length}) -> kept snapshot`);
+        }
       }
       const nowIso = new Date().toISOString();
       const liveCardMovements = [];
       const replacedProdBranchKeys = new Set();
       for (const [branchId, rows] of liveData.entries()) {
         const bObj = BRANCHES.find((x) => x.id === branchId);
+        let prevBranchStocked = 0;
+        for (const p of products) {
+          if ((Number(invMap.get(`${branchId}::${p.id}`)?.qty_on_hand) || 0) > 0) prevBranchStocked++;
+        }
+        if ((!Array.isArray(rows) || rows.length === 0) && prevBranchStocked > 5) {
+          partialWarnings.push(`${bObj?.name || branchId} stock scrape empty -> kept last ${prevBranchStocked} stocked SKUs`);
+          continue;
+        }
         // Live portal is the source of truth for stock: preserve thresholds, zero out available, then apply portal counts.
         for (const p of products) {
           const prevCell = invMap.get(`${branchId}::${p.id}`);
@@ -1057,10 +1179,12 @@ async function main() {
         );
       }
       liveSynced = true;
-      liveSyncNote = `Live stock & prices synced from app.abgadgetz.com.ph (${newProducts.size} new item(s) auto-added)`;
-      console.log('Live portal sync succeeded.');
+      liveSyncNote = partialWarnings.length > 0
+        ? `Partial sync (${partialWarnings.join('; ')})`
+        : `Live stock & prices synced from app.abgadgetz.com.ph (${newProducts.size} new item(s) auto-added)`;
+      console.log('Live portal sync succeeded.', partialWarnings.length ? `Warnings: ${partialWarnings.join('; ')}` : '');
     } catch (err) {
-      liveSyncNote = `Live sync FAILED, showing last published snapshot: ${err.message}`;
+      liveSyncNote = `Live sync FAILED, showing last published snapshot${prevSyncedAt ? ` (${prevSyncedAt})` : ''}: ${err.message}`;
       console.log(`::warning title=Live portal sync failed::${err.message}`);
     }
   } else {
@@ -1189,6 +1313,7 @@ async function main() {
   let lowStockCount = 0;
   let outOfStockCount = 0;
   const syncedAtIso = new Date().toISOString();
+  const effectiveSyncedAt = (!liveSynced && prevSyncedAt) ? prevSyncedAt : syncedAtIso;
 
   const inventoryItems = products.map((p) => {
     const byBranch = {};
@@ -1231,7 +1356,7 @@ async function main() {
         cashUnitPrice,
         potentialCashSales,
         status,
-        updatedAt: syncedAtIso,
+        updatedAt: effectiveSyncedAt,
       };
     }
     const imageUrls = Array.isArray(photoOverrides[p.id])
@@ -1563,7 +1688,7 @@ async function main() {
       const stockDate = entries.reduce((mx, e) => (e.stockDate && e.stockDate > mx ? e.stockDate : mx), '');
       return { stockDate, entries };
     })(),
-    syncedAt: syncedAtIso,
+    syncedAt: effectiveSyncedAt,
     liveSynced,
     liveSyncNote,
   };

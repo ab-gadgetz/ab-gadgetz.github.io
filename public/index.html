@@ -85,6 +85,8 @@
       </div>
     </div>
 
+    <div id="webAbOfflineBanner" class="sub-panel hidden" style="margin-bottom:10px;padding:9px 12px;border-color:#f59e0b;background:rgba(245,158,11,0.12);color:#fde68a;font-size:12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"></div>
+
     <div class="nav-drawer-wrap">
       <div class="nav-toggle-bar">
         <div class="nav-heading-row">
@@ -1711,6 +1713,10 @@
               </thead>
               <tbody></tbody>
             </table>
+          </div>
+          <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button" id="downloadFullBackupBtn" class="secondary" style="border-color:var(--gold);color:var(--gold-bright);font-weight:700;">💾 Download Full Off-Web-AB Backup (.json)</button>
+            <span id="backupDownloadMsg" class="small muted"></span>
           </div>
         </div>
 
