@@ -17161,7 +17161,9 @@ async function renderRepoPricingTool() {
 
   lastRepoPricingRows = filtered;
   const isOwnerView = state.userRole === 'ADMIN';
-  document.getElementById('repoGainLossTh')?.classList.toggle('hidden', !isOwnerView);
+  ['repoWebAmtTh', 'repoCiAmortTh', 'repoOldRuleTh', 'repoGainLossTh'].forEach((thId) => {
+    document.getElementById(thId)?.classList.toggle('hidden', !isOwnerView);
+  });
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
   const inInvResaleCash = inInvRows.reduce((s, x) => s + (Number(x.cashPrice) || 0), 0);
   const inInvOrigCost = inInvRows.reduce((s, x) => s + (Number(x.origCost) || 0), 0);
@@ -17192,7 +17194,7 @@ async function renderRepoPricingTool() {
       + ` • <strong style="color:var(--gold-bright);">🆕 ${untaggedInScope.length} Untagged</strong>`
       + (isOwnerView ? ` • <strong style="color:${netLossColor};">Net Gain/Loss: ${netLossSign}${fmtCurrency(Math.abs(activeLossTotals.net))} (${netLossPct}%)</strong>` : '')
       + ` • Showing <strong>${filtered.length}</strong> of ${inScopeRows.length}`
-      + ` • <strong>CI Target Amort.: ${fmtCurrency(totalCiAmort)}</strong>`
+      + (isOwnerView ? ` • <strong>CI Target Amort.: ${fmtCurrency(totalCiAmort)}</strong>` : '')
       + (finalCount > 0 ? ` • <strong style="color:#fbbf24;">${finalCount} at 3+ mos → Cashier Final</strong>` : '');
   }
 
@@ -17236,10 +17238,10 @@ async function renderRepoPricingTool() {
             <td>${r.repo_date || ''}</td>
             <td><strong style="color:var(--gold-bright);white-space:nowrap;">${r.account_no || '—'}</strong><div class="small muted">Orig. Order #</div></td>
             <td><strong>${r.cleanModel}</strong><div class="small muted">${r.customer_name || ''}</div>${resaleHint}</td>
-            <td>${fmtCurrency(r.amount)}</td>
-            <td class="repo-amort-cell" data-ov-key="${r.amortOvKey}" data-cur-amort="${r.ciAmort}" data-label="${r.cleanModel.replace(/"/g, '&quot;')}" style="cursor:pointer;text-decoration:underline dotted;color:#93c5fd;" title="Click to reconcile 1-month amortization included in CI Target"><strong>${fmtCurrency(r.ciAmort)}</strong><div class="small muted">${r.amortSource}</div></td>
+            <td class="${isOwnerView ? '' : 'hidden'}">${fmtCurrency(r.amount)}</td>
+            <td class="repo-amort-cell${isOwnerView ? '' : ' hidden'}" data-ov-key="${r.amortOvKey}" data-cur-amort="${r.ciAmort}" data-label="${r.cleanModel.replace(/"/g, '&quot;')}" style="cursor:pointer;text-decoration:underline dotted;color:#93c5fd;" title="Click to reconcile 1-month amortization included in CI Target"><strong>${fmtCurrency(r.ciAmort)}</strong><div class="small muted">${r.amortSource}</div></td>
             <td>${r.currentNewSrp > 0 ? fmtCurrency(r.currentNewSrp) : '<span class="muted">Not matched</span>'}</td>
-            <td style="color:var(--muted);text-decoration:line-through;">${fmtCurrency(r.oldPrice)}</td>
+            <td class="${isOwnerView ? '' : 'hidden'}" style="color:var(--muted);text-decoration:line-through;">${fmtCurrency(r.oldPrice)}</td>
             <td style="color:var(--green);"><strong>${fmtCurrency(r.suggestedSrp)}</strong></td>
             <td style="color:var(--gold-bright);"><strong>${fmtCurrency(r.cashPrice)}</strong></td>
             ${gainLossCell}
@@ -17247,7 +17249,7 @@ async function renderRepoPricingTool() {
           </tr>
         `;
       }).join('')
-    : `<tr><td colspan="${isOwnerView ? 13 : 12}" class="muted">No repo units found for this filter. Switch status filter to "All Statuses" to see Sold/Damaged history.</td></tr>`;
+    : `<tr><td colspan="${isOwnerView ? 13 : 9}" class="muted">No repo units found for this filter. Switch status filter to "All Statuses" to see Sold/Damaged history.</td></tr>`;
 
   tbody.querySelectorAll('.repo-amort-cell').forEach((cell) => {
     cell.addEventListener('click', () => {
@@ -17377,7 +17379,7 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
   doc.setTextColor(79, 73, 58);
   doc.text(`${branchLabel} · ${scopeLabel} · ${exportRows.length} unit(s) · Generated ${todayStr}`, pageWidth / 2, 43 / 72, { align: 'center' });
 
-  const includeCostCol = state.userRole === 'ADMIN';
+  const isOwnerView = state.userRole === 'ADMIN';
   const head = [[
     '#',
     'Status',
@@ -17385,13 +17387,12 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
     'Repo Date',
     'Unit / Model',
     'Orig. Inst. Order #',
-    'Web AB Amt',
-    'Amort. (CI Ded.)',
+    ...(isOwnerView ? ['Web AB Amt', 'Amort. (CI Ded.)'] : []),
     'Current New SRP',
-    'Old Rule Price',
+    ...(isOwnerView ? ['Old Rule Price'] : []),
     'Suggested Repo SRP',
     'Cash Price',
-    ...(includeCostCol ? ['Orig Cost / Gain-Loss'] : []),
+    ...(isOwnerView ? ['Orig Cost / Gain-Loss'] : []),
     'Stage / Action',
   ]];
 
@@ -17405,13 +17406,12 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
       r.repo_date || '',
       r.cleanModel || '',
       r.account_no || '',
-      php(r.amount),
-      php(r.ciAmort),
+      ...(isOwnerView ? [php(r.amount), php(r.ciAmort)] : []),
       r.currentNewSrp > 0 ? php(r.currentNewSrp) : 'N/A',
-      php(r.oldPrice),
+      ...(isOwnerView ? [php(r.oldPrice)] : []),
       php(r.suggestedSrp),
       php(r.cashPrice),
-      ...(includeCostCol ? [glText] : []),
+      ...(isOwnerView ? [glText] : []),
       r.lifecycleStatus === 'sold'
         ? 'Sold'
         : r.lifecycleStatus === 'damaged'
@@ -17432,23 +17432,31 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
     theme: 'grid',
     styles: {
       font: 'helvetica',
-      fontSize: includeCostCol ? 6.6 : 7.0,
+      fontSize: isOwnerView ? 6.6 : 7.5,
       cellPadding: 3 / 72,
       textColor: [27, 25, 19],
       lineColor: [75, 70, 58],
       lineWidth: 0.65 / 72,
     },
-    columnStyles: {
-      0: { halign: 'center', cellWidth: 0.25 },
-      1: { halign: 'center', cellWidth: 0.58 },
-      6: { halign: 'right' },
-      7: { halign: 'right', fontStyle: 'bold' },
-      8: { halign: 'right' },
-      9: { halign: 'right' },
-      10: { halign: 'right', fontStyle: 'bold' },
-      11: { halign: 'right', fontStyle: 'bold' },
-      ...(includeCostCol ? { 12: { halign: 'right' } } : {}),
-    },
+    columnStyles: isOwnerView
+      ? {
+          0: { halign: 'center', cellWidth: 0.25 },
+          1: { halign: 'center', cellWidth: 0.58 },
+          6: { halign: 'right' },
+          7: { halign: 'right', fontStyle: 'bold' },
+          8: { halign: 'right' },
+          9: { halign: 'right' },
+          10: { halign: 'right', fontStyle: 'bold' },
+          11: { halign: 'right', fontStyle: 'bold' },
+          12: { halign: 'right' },
+        }
+      : {
+          0: { halign: 'center', cellWidth: 0.25 },
+          1: { halign: 'center', cellWidth: 0.58 },
+          6: { halign: 'right' },
+          7: { halign: 'right', fontStyle: 'bold' },
+          8: { halign: 'right', fontStyle: 'bold' },
+        },
     headStyles: { fillColor: [235, 226, 190], textColor: [30, 30, 30], fontStyle: 'bold' },
   });
 
