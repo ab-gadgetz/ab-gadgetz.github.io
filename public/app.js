@@ -332,6 +332,7 @@ function applyWorkerReceivablesToBundle(bundle, rec) {
   bundle._workerRec = rec;
   if (!bundle._basePastDues) bundle._basePastDues = Array.isArray(bundle.allPastDues) ? bundle.allPastDues : [];
   if (!bundle._baseRepos) bundle._baseRepos = Array.isArray(bundle.allRepos) ? bundle.allRepos : [];
+  if (!bundle._baseDeposits) bundle._baseDeposits = Array.isArray(bundle.allDeposits) ? bundle.allDeposits : [];
   const basePhonesByAcct = new Map();
   for (const pd of bundle._basePastDues) {
     const k = `${pd.branch_id}::${String(pd.account_no || pd.customer_name || '').trim().toUpperCase()}`;
@@ -345,6 +346,15 @@ function applyWorkerReceivablesToBundle(bundle, rec) {
   }
   if (Array.isArray(rec.repos) && rec.repos.length) {
     bundle.allRepos = rec.repos;
+  }
+  if (Array.isArray(rec.deposits)) {
+    const okSet = new Set(Array.isArray(rec.depositBranchesOk) ? rec.depositBranchesOk : []);
+    if (okSet.size > 0) {
+      const preserved = (bundle.allDeposits || []).filter((d) => !okSet.has(d.branch_id));
+      bundle.allDeposits = [...preserved, ...rec.deposits];
+    } else if (rec.deposits.length > 0) {
+      bundle.allDeposits = rec.deposits;
+    }
   }
   if (rec.branchWebSummaries && Object.keys(rec.branchWebSummaries).length) {
     bundle.branchWebSummaries = { ...(bundle.branchWebSummaries || {}), ...rec.branchWebSummaries };
@@ -623,6 +633,30 @@ function saveRepoAmortOverride(ovKey, numericValOrNull) {
   return saveTimestampedCloudEntries('repo_amort_adj', 'ab_repo_amort_adj_v1', upd, normalizeRepoAmortEntries);
 }
 
+function getDepositLifecycleKey(d) {
+  const bid = String(d?.branch_id || '').trim();
+  const acct = String(d?.account_no || d?.item || '').trim().toUpperCase();
+  return `${bid}::${acct}`;
+}
+
+function getDepositDatesMap() {
+  const raw = readLocalJson('ab_deposit_dates_v1', {});
+  return raw?.entries && typeof raw.entries === 'object' ? raw.entries : {};
+}
+
+function saveDepositDateEntry(depKey, depositDate) {
+  const nowIso = new Date().toISOString();
+  const cleanDate = String(depositDate || '').trim().slice(0, 10);
+  return saveTimestampedCloudEntries('deposit_dates', 'ab_deposit_dates_v1', {
+    [depKey]: {
+      depositDate: /^\d{4}-\d{2}-\d{2}$/.test(cleanDate) ? cleanDate : '',
+      autoCaptured: false,
+      byRole: state.userRole || 'ADMIN',
+      at: nowIso,
+    },
+  });
+}
+
 async function syncFinancialCloudStores(force = false) {
   const reRenderRepoIfOpen = () => {
     if (state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) {
@@ -667,6 +701,13 @@ async function syncFinancialCloudStores(force = false) {
       force,
       normalizeFn: normalizeRepoAmortEntries,
       onApplied: reRenderRepoIfOpen,
+    }),
+    syncTimestampedCloudMap('deposit_dates', 'ab_deposit_dates_v1', {
+      force,
+      onApplied: () => {
+        reRenderRepoIfOpen();
+        if (state.activeTab === 'inventory' && typeof renderInventory === 'function') renderInventory();
+      },
     }),
   ]);
 }
@@ -2015,10 +2056,29 @@ async function staticGhApi(url, opts = {}) {
       payments: bundle.allPayments || [],
       pastDues: bundle.allPastDues || [],
       repos: bundle.allRepos || [],
+      deposits: bundle.allDeposits || [],
     };
   }
   if (pathname === '/api/inventory') {
     await ensureGhChunk(bundle, 'inventory');
+    if (bundle.allDeposits === undefined || !bundle._workerRecApplied) {
+      fetchWorkerLiveReceivables(false)
+        .then((rec) => {
+          if (rec) {
+            applyWorkerReceivablesToBundle(bundle, rec);
+            if (state.activeTab === 'inventory' && typeof renderInventory === 'function') renderInventory();
+          }
+        })
+        .catch(() => {});
+    }
+    if (!bundle._depDatesSyncedAt || (Date.now() - bundle._depDatesSyncedAt > 30000)) {
+      bundle._depDatesSyncedAt = Date.now();
+      syncTimestampedCloudMap('deposit_dates', 'ab_deposit_dates_v1', {
+        onApplied: () => {
+          if (state.activeTab === 'inventory' && typeof renderInventory === 'function') renderInventory();
+        },
+      }).catch(() => {});
+    }
     return bundle.inventory;
   }
   if (pathname === '/api/sync/status') {
@@ -3114,6 +3174,11 @@ function renderInventory() {
     }
   }
 
+  const showDepsInInv = selectedTypes.includes('Cellphones') && (stockView === 'available' || stockView === 'all' || stockView === 'deposited_repo');
+  const subjectDeps = showDepsInInv && typeof getSubjectDepositedInventoryItems === 'function'
+    ? getSubjectDepositedInventoryItems(visibleBranches, search, cat)
+    : [];
+
   const isAdmin = state.userRole === 'ADMIN';
   const isCashier = state.userRole === 'CASHIER';
   const isCellphonesView = selectedTypes.includes('Cellphones') && !selectedTypes.includes('Accessories');
@@ -3183,7 +3248,7 @@ function renderInventory() {
         <span class="mini-kpi-label">TOTAL</span>
         <span class="mini-kpi-val">${totalUnits.toLocaleString()} units</span>
       </div>
-      <div class="mini-kpi-sub">${fmtNum(availableModels)} models available${isAdmin ? ` • Cost: ${fmtCurrency(totalCostVal)}` : ''}</div>
+      <div class="mini-kpi-sub">${fmtNum(availableModels)} models available${isAdmin ? ` • Cost: ${fmtCurrency(totalCostVal)}` : ''}${subjectDeps.length > 0 ? ` • <span style="color:#fbbf24;">+${fmtNum(subjectDeps.length)} deposited (for repo)</span>` : ''}</div>
     </div>
     ${isAdmin ? `
     <div class="mini-kpi">
@@ -3196,7 +3261,11 @@ function renderInventory() {
   `;
 
   const grid = document.getElementById('brandGrid');
-  if (filteredScoped.length === 0) {
+  if (stockView === 'deposited_repo') {
+    filteredScoped.length = 0;
+  }
+  const hasAnyRendered = filteredScoped.length > 0 || subjectDeps.length > 0;
+  if (!hasAnyRendered) {
     grid.innerHTML = '<div class="muted small">No products match the current filters.</div>';
     updateBulkBar();
     return;
@@ -3256,21 +3325,37 @@ function renderInventory() {
   };
 
   if (groupingMode === 'flat') {
-    grid.innerHTML = `
-      <div class="brand-group expanded">
-        <div class="brand-tile" style="cursor:default;">
-          <span class="brand-tile-name">${productTypeLabel} (${filteredScoped.length})</span>
-          ${isAdmin ? `
-          <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--gold-bright);cursor:pointer;font-size:12px;">
-            <input type="checkbox" id="flatSelectAll" ${filteredScoped.every((x) => state.selectedProducts.has(x.id)) ? 'checked' : ''} style="width:16px;height:16px;margin:0;" />
-            Select All Shown
-          </label>` : ''}
+    const depFlatHtml = subjectDeps.length ? renderDepositedInvCardsHtml(subjectDeps) : '';
+    grid.innerHTML = stockView === 'deposited_repo'
+      ? `
+        <div class="brand-group expanded">
+          <div class="brand-tile" style="cursor:default;--brand-accent:#f59e0b;--brand-bg:#2d1f0e;">
+            <span class="brand-tile-name" style="color:#fbbf24;">⏳ DEPOSITED — SUBJECT FOR REPO (${subjectDeps.length})</span>
+          </div>
+          ${depFlatHtml || '<div class="muted small" style="padding:8px;">No deposited units subject for repo match this filter.</div>'}
+        </div>`
+      : `
+        <div class="brand-group expanded">
+          <div class="brand-tile" style="cursor:default;">
+            <span class="brand-tile-name">${productTypeLabel} (${filteredScoped.length})</span>
+            ${isAdmin ? `
+            <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--gold-bright);cursor:pointer;font-size:12px;">
+              <input type="checkbox" id="flatSelectAll" ${filteredScoped.every((x) => state.selectedProducts.has(x.id)) ? 'checked' : ''} style="width:16px;height:16px;margin:0;" />
+              Select All Shown
+            </label>` : ''}
+          </div>
+          ${isCashier
+            ? `<div class="shopee-grid inv-shopee-grid">${filteredScoped.map(renderCashierShopeeCard).join('')}</div>`
+            : filteredScoped.map((item) => renderModelCard(item, visibleBranches)).join('')}
         </div>
-        ${isCashier
-          ? `<div class="shopee-grid inv-shopee-grid">${filteredScoped.map(renderCashierShopeeCard).join('')}</div>`
-          : filteredScoped.map((item) => renderModelCard(item, visibleBranches)).join('')}
-      </div>
-    `;
+        ${subjectDeps.length ? `
+        <div class="brand-group expanded" style="margin-top:10px;">
+          <div class="brand-tile" style="cursor:default;--brand-accent:#f59e0b;--brand-bg:#2d1f0e;">
+            <span class="brand-tile-name" style="color:#fbbf24;">⏳ DEPOSITED — SUBJECT FOR REPO (${subjectDeps.length})</span>
+          </div>
+          ${depFlatHtml}
+        </div>` : ''}
+      `;
     if (isAdmin) {
       document.getElementById('flatSelectAll')?.addEventListener('change', (e) => {
         for (const x of filteredScoped) {
@@ -3354,7 +3439,21 @@ function renderInventory() {
           </div>
         `;
       })
-      .join('');
+      .join('') +
+      (subjectDeps.length
+        ? (() => {
+            const depExpanded = state.expandedBrands.has('__DEPOSITED_REPO__') || Boolean(search) || stockView === 'deposited_repo';
+            return `
+              <div class="brand-group ${depExpanded ? 'expanded' : ''}" style="border-color:rgba(245,158,11,0.45);">
+                <button type="button" class="brand-tile" data-brand="__DEPOSITED_REPO__" style="--brand-accent:#f59e0b;--brand-bg:#2a1d0d;">
+                  <span class="brand-tile-name" style="color:#fbbf24;">⏳ DEPOSITED — SUBJECT FOR REPO</span>
+                  <span class="brand-tile-meta" style="color:#fde68a;">${fmtNum(subjectDeps.length)} unit(s) (1-mo repo window) ${depExpanded ? '▲' : '▼'}</span>
+                </button>
+                ${depExpanded ? renderDepositedInvCardsHtml(subjectDeps) : ''}
+              </div>
+            `;
+          })()
+        : '');
 
     grid.querySelectorAll('.brand-tile').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -3426,6 +3525,38 @@ function renderInventory() {
       });
     });
   }
+
+  grid.querySelectorAll('.dep-inv-date-btn').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const dk = btn.dataset.depKey;
+      const curDate = btn.dataset.depDate || todayStr;
+      const label = btn.dataset.label || 'Deposited Unit';
+      const entered = window.prompt(`Enter exact Deposit Date (YYYY-MM-DD) for "${label}".\nRepo starts 1 month after Deposit Date. Leave blank to clear:`, curDate);
+      if (entered === null) return;
+      const clean = entered.trim();
+      if (clean && !/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+        alert('Please enter date as YYYY-MM-DD (e.g. 2026-11-20).');
+        return;
+      }
+      await saveDepositDateEntry(dk, clean);
+      renderInventory();
+    });
+  });
+
+  grid.querySelectorAll('.dep-inv-open-repo').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('.dep-inv-date-btn')) return;
+      if (state.userRole === 'CASHIER') {
+        switchTab('repos');
+      } else {
+        document.querySelector('.inv-tool-btn[data-tool="repo"]')?.click();
+      }
+      setTimeout(() => {
+        document.getElementById('repoDepositedSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 250);
+    });
+  });
 
   updateBulkBar();
 }
@@ -8812,6 +8943,7 @@ function renderBranchCatalog() {
   const priceRangeEl = document.getElementById('catPriceRange');
   const ramRomEl = document.getElementById('catRamRom');
 
+  const isRepoType = pType === 'REPO';
   if (ramRomEl) {
     ramRomEl.classList.toggle('hidden', pType === 'Accessories');
     if (pType === 'Accessories') {
@@ -8820,7 +8952,8 @@ function renderBranchCatalog() {
       const prevVal = ramRomEl.value || 'ALL';
       const specsSet = new Set();
       catalog.forEach((item) => {
-        if (item.productType !== 'Cellphones') return;
+        if (isRepoType && !item.isRepo) return;
+        if (!isRepoType && item.productType !== 'Cellphones') return;
         if (!includeUnavail && item.branchAvailable <= 0) return;
         if (!showHidden && !item.isVisible) return;
         const spec = extractRamRom(item.model, item.brand);
@@ -8863,7 +8996,11 @@ function renderBranchCatalog() {
   const filtered = catalog
     .filter((item) => {
       if (isEditMode && item.isRepo) return false;
-      if (pType !== 'ALL' && item.productType !== pType) return false;
+      if (isRepoType) {
+        if (!item.isRepo) return false;
+      } else if (pType !== 'ALL' && item.productType !== pType) {
+        return false;
+      }
       if (!includeUnavail && item.branchAvailable <= 0) return false;
       if (!showHidden && !item.isVisible) return false;
       const price = Number(item.basePrice) || 0;
@@ -8941,7 +9078,9 @@ function renderBranchCatalog() {
 
   if (!isEditMode) {
     const selectedBrand = state.catalogSelectedBrand || 'ALL';
-    if (selectedBrand !== 'ALL' && !groups.has(selectedBrand)) {
+    if (selectedBrand === 'REPO' && (isRepoType || repoCount === 0)) {
+      state.catalogSelectedBrand = 'ALL';
+    } else if (selectedBrand !== 'ALL' && selectedBrand !== 'REPO' && !groups.has(selectedBrand)) {
       state.catalogSelectedBrand = 'ALL';
     }
     const activeBrand = state.catalogSelectedBrand || 'ALL';
@@ -8949,7 +9088,10 @@ function renderBranchCatalog() {
     if (brandStrip) {
       brandStrip.classList.remove('hidden');
       brandStrip.innerHTML = [
-        `<button type="button" class="shopee-brand-chip ${activeBrand === 'ALL' ? 'active' : ''}" data-brand="ALL">All (${filtered.length})</button>`,
+        `<button type="button" class="shopee-brand-chip ${activeBrand === 'ALL' ? 'active' : ''}" data-brand="ALL">${isRepoType ? 'All Repos' : 'All'} (${filtered.length})</button>`,
+        ...(!isRepoType && repoCount > 0
+          ? [`<button type="button" class="shopee-brand-chip ${activeBrand === 'REPO' ? 'active' : ''}" data-brand="REPO" style="border-color:#f97316;color:${activeBrand === 'REPO' ? '#fff' : '#fdba74'};background:${activeBrand === 'REPO' ? '#c2410c' : 'rgba(124,45,18,0.45)'};">🟠 Repo Units (${repoCount})</button>`]
+          : []),
         ...sortedGroups.map(([b, list]) => {
           const t = BRAND_THEMES[b.toLowerCase()] || { label: b };
           const labelText = b.toLowerCase() === 'apple' ? 'Apple' : t.label;
@@ -8964,7 +9106,11 @@ function renderBranchCatalog() {
       });
     }
 
-    const displayItems = activeBrand === 'ALL' ? filtered : (groups.get(activeBrand) || []);
+    const displayItems = activeBrand === 'ALL'
+      ? filtered
+      : activeBrand === 'REPO'
+        ? filtered.filter((x) => x.isRepo)
+        : (groups.get(activeBrand) || []);
     const fallbackCashPct = branch && /bonifacio/i.test(branch.name) ? 3 : 5;
     grid.className = 'shopee-grid';
     grid.innerHTML = displayItems
@@ -17215,6 +17361,274 @@ function computeRepoPricingRow(r, pdByAcct = null, instByAcct = null, overrides 
 
 let lastRepoPricingRows = [];
 let lastRepoStatusSummary = { inInv: 0, damaged: 0, sold: 0, untagged: 0, untaggedInScope: [] };
+let lastDepositedRepoRows = [];
+
+function evaluateDepositRepoWindow(dep, depositDatesMap, curToday = todayStr) {
+  const depKey = getDepositLifecycleKey(dep);
+  const entry = depositDatesMap?.[depKey] || null;
+  const depositDate = String(entry?.depositDate || '').slice(0, 10);
+  const repoDueDate = depositDate ? addMonthsIsoClient(depositDate, 1) : '';
+  const curYm = String(curToday || manilaTodayClient()).slice(0, 7);
+  const nextYm = addMonthsIsoClient(`${curYm}-01`, 1).slice(0, 7);
+  let windowKind = 'NEEDS_DATE';
+  let windowLabel = 'Set Deposit Date';
+  let windowOrder = 3;
+  let isSubjectForRepo = true;
+  if (repoDueDate) {
+    const dueYm = repoDueDate.slice(0, 7);
+    if (dueYm < curYm) {
+      windowKind = 'OVERDUE';
+      windowLabel = `Overdue • Due ${repoDueDate}`;
+      windowOrder = 0;
+    } else if (dueYm === curYm) {
+      windowKind = 'THIS_MONTH';
+      windowLabel = `Subject This Month • ${repoDueDate}`;
+      windowOrder = 1;
+    } else if (dueYm === nextYm) {
+      windowKind = 'NEXT_MONTH';
+      windowLabel = `Subject Next Month • ${repoDueDate}`;
+      windowOrder = 2;
+    } else {
+      windowKind = 'FUTURE';
+      windowLabel = `Due Later • ${repoDueDate}`;
+      windowOrder = 4;
+      isSubjectForRepo = false;
+    }
+  }
+  return {
+    depKey,
+    depositDate,
+    repoDueDate,
+    windowKind,
+    windowLabel,
+    windowOrder,
+    isSubjectForRepo,
+    autoCaptured: Boolean(entry?.autoCaptured),
+  };
+}
+
+function buildDepositedRepoRows(depositsList, branchFilter, searchQ, depositDatesMap, pdByAcct, instByAcct, amortOv, curToday = todayStr) {
+  const rows = [];
+  for (const d of depositsList || []) {
+    if (branchFilter && branchFilter !== 'ALL' && d.branch_id !== branchFilter) continue;
+    if (searchQ) {
+      const hay = `${d.item || ''} ${d.account_no || ''} ${d.customer_name || ''} ${d.release_date || ''}`.toLowerCase();
+      if (!hay.includes(searchQ)) continue;
+    }
+    const ev = evaluateDepositRepoWindow(d, depositDatesMap, curToday);
+    const pricing = computeRepoPricingRow(
+      { ...d, repo_date: ev.depositDate || d.release_date || curToday },
+      pdByAcct,
+      instByAcct,
+      amortOv
+    );
+    rows.push({ ...d, ...pricing, ...ev, isDeposited: true });
+  }
+  return rows.sort(
+    (a, b) => a.windowOrder - b.windowOrder || String(a.repoDueDate || b.release_date || '').localeCompare(String(b.repoDueDate || a.release_date || ''))
+  );
+}
+
+function getSubjectDepositedInventoryItems(visibleBranches, search, catBrand) {
+  const depositsSrc = state.quotasData?.deposits || ghBundleCache?.allDeposits || [];
+  if (!depositsSrc.length) return [];
+  const allowedIds = new Set((visibleBranches || []).map((b) => b.id));
+  const branchFilter = allowedIds.size === 1 ? [...allowedIds][0] : 'ALL';
+  const rows = buildDepositedRepoRows(
+    depositsSrc,
+    branchFilter,
+    search,
+    getDepositDatesMap(),
+    new Map(),
+    new Map(),
+    {}
+  );
+  return rows.filter((r) => {
+    if (allowedIds.size && !allowedIds.has(r.branch_id)) return false;
+    if (!r.isSubjectForRepo) return false;
+    if (catBrand) {
+      const b = extractRepoBrand(r.cleanModel, matchNewProductForRepo(r.item));
+      if (b !== catBrand) return false;
+    }
+    return true;
+  });
+}
+
+function renderDepositedInvCardsHtml(depRows) {
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const photoMap = { ...(ghBundleCache?._workerPhotos || {}), ...(typeof getLocalPhotoOverrides === 'function' ? getLocalPhotoOverrides() : {}) };
+  return depRows
+    .map((r) => {
+      const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
+      const bName = branchNames[r.branch_id] || r.branch_id;
+      const badgeStyle = r.windowKind === 'OVERDUE'
+        ? 'background:rgba(239,68,68,0.2);color:#fca5a5;border-color:#ef4444;'
+        : r.windowKind === 'THIS_MONTH'
+          ? 'background:rgba(249,115,22,0.22);color:#fed7aa;border-color:#f97316;'
+          : r.windowKind === 'NEXT_MONTH'
+            ? 'background:rgba(245,158,11,0.2);color:#fde68a;border-color:#f59e0b;'
+            : 'background:rgba(148,163,184,0.16);color:#cbd5e1;border-color:rgba(148,163,184,0.4);';
+      const thumb = assets.imageUrl
+        ? `<img src="${assets.imageUrl}" alt="${r.cleanModel}" style="width:48px;height:48px;object-fit:contain;background:#fff;border-radius:8px;padding:2px;flex:0 0 48px;" loading="lazy" />`
+        : `<div style="width:48px;height:48px;border-radius:8px;overflow:hidden;flex:0 0 48px;border:1px solid var(--border-soft);">${renderAppRepoBrandThumb(assets.brand, true)}</div>`;
+      return `
+        <div class="model-card dep-inv-open-repo" style="cursor:pointer;border-color:rgba(245,158,11,0.42);background:linear-gradient(165deg,#2a2114 0%,#1a1815 100%);">
+          <div class="model-card-head">
+            <div style="display:flex;gap:9px;align-items:center;min-width:0;">
+              ${thumb}
+              <div style="min-width:0;">
+                <div class="model-card-name" style="color:#fef3c7;">${r.cleanModel}</div>
+                <div class="model-card-code">${r.account_no || '—'} • ${r.customer_name || ''}</div>
+              </div>
+            </div>
+            <div class="model-card-qty" style="background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid rgba(245,158,11,0.5);">1 unit</div>
+          </div>
+          <div class="model-branch-pills">
+            <span class="branch-pill ok">${bName}</span>
+            <span class="lifecycle-pill" style="${badgeStyle}">${r.windowLabel}</span>
+          </div>
+          <div class="model-price-row" style="padding-top:6px;border-top:1px solid rgba(255,255,255,.06);display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span>Bal Due: <strong style="color:#fbbf24;">${fmtCurrency(r.balance)}</strong></span>
+            <span>Est. Repo Cash: <strong style="color:var(--green);">${fmtCurrency(r.cashPrice)}</strong></span>
+            <button type="button" class="secondary dep-inv-date-btn" data-dep-key="${r.depKey}" data-dep-date="${r.depositDate || ''}" data-label="${r.cleanModel.replace(/"/g, '&quot;')}" style="padding:2px 7px;font-size:10.5px;min-height:0;">📅 ${r.depositDate || 'Set Date'}</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function renderDepositedRepoSection(allDepositsList, branchFilter, searchQ, pdByAcct, instByAcct, amortOv) {
+  const tbody = document.querySelector('#repoDepositedTable tbody');
+  const sumEl = document.getElementById('repoDepositedSummary');
+  if (!tbody) return { dueCount: 0, totalCount: 0, filteredDeps: [] };
+
+  const allDeps = buildDepositedRepoRows(
+    allDepositsList,
+    branchFilter,
+    searchQ,
+    getDepositDatesMap(),
+    pdByAcct,
+    instByAcct,
+    amortOv,
+    todayStr
+  );
+  const overdueCnt = allDeps.filter((x) => x.windowKind === 'OVERDUE').length;
+  const thisMoCnt = allDeps.filter((x) => x.windowKind === 'THIS_MONTH').length;
+  const nextMoCnt = allDeps.filter((x) => x.windowKind === 'NEXT_MONTH').length;
+  const needsCnt = allDeps.filter((x) => x.windowKind === 'NEEDS_DATE').length;
+  const futureCnt = allDeps.filter((x) => x.windowKind === 'FUTURE').length;
+  const dueCount = overdueCnt + thisMoCnt + nextMoCnt;
+
+  const filterMode = document.getElementById('repoDepositWindowFilter')?.value || 'SUBJECT_OR_PENDING';
+  const visible = allDeps.filter((x) => {
+    if (filterMode === 'DUE_THIS_NEXT') return x.windowKind === 'OVERDUE' || x.windowKind === 'THIS_MONTH' || x.windowKind === 'NEXT_MONTH';
+    if (filterMode === 'THIS_MONTH') return x.windowKind === 'THIS_MONTH' || x.windowKind === 'OVERDUE';
+    if (filterMode === 'NEXT_MONTH') return x.windowKind === 'NEXT_MONTH';
+    if (filterMode === 'SUBJECT_OR_PENDING') return x.windowKind !== 'FUTURE';
+    return true;
+  });
+  lastDepositedRepoRows = visible;
+
+  if (sumEl) {
+    sumEl.innerHTML =
+      `<strong style="color:#fca5a5;">🔴 ${overdueCnt} Overdue</strong>`
+      + ` • <strong style="color:#fdba74;">🟠 ${thisMoCnt} This Month</strong>`
+      + ` • <strong style="color:#fde68a;">🟡 ${nextMoCnt} Next Month</strong>`
+      + ` • <span style="color:#cbd5e1;">📅 ${needsCnt} Needs Date</span>`
+      + (futureCnt > 0 ? ` • <span style="color:var(--muted);">🟢 ${futureCnt} Later</span>` : '')
+      + ` • Showing <strong>${visible.length}</strong> of ${allDeps.length}`;
+  }
+
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const photoMap = { ...(ghBundleCache?._workerPhotos || {}), ...(typeof getLocalPhotoOverrides === 'function' ? getLocalPhotoOverrides() : {}) };
+  tbody.innerHTML = visible.length
+    ? visible.map((r) => {
+        const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
+        const badgeHtml = r.windowKind === 'OVERDUE'
+          ? `<span class="badge badge-danger">${r.windowLabel}</span>`
+          : r.windowKind === 'THIS_MONTH'
+            ? `<span class="badge" style="background:rgba(249,115,22,0.22);color:#fed7aa;border:1px solid #f97316;">${r.windowLabel}</span>`
+            : r.windowKind === 'NEXT_MONTH'
+              ? `<span class="badge" style="background:rgba(245,158,11,0.2);color:#fde68a;border:1px solid #f59e0b;">${r.windowLabel}</span>`
+              : r.windowKind === 'FUTURE'
+                ? `<span class="badge badge-ok">${r.windowLabel}</span>`
+                : `<span class="badge" style="background:rgba(148,163,184,0.16);color:#cbd5e1;">📅 Set Deposit Date</span>`;
+        const thumbBox = assets.imageUrl
+          ? `<img src="${assets.imageUrl}" alt="${assets.brand}" class="dep-calc-open" data-dep-key="${r.depKey}" style="width:34px;height:34px;object-fit:cover;border-radius:6px;cursor:pointer;flex-shrink:0;border:1px solid var(--border-soft);" />`
+          : `<div class="dep-calc-open" data-dep-key="${r.depKey}" style="width:34px;height:34px;border-radius:6px;overflow:hidden;cursor:pointer;flex-shrink:0;border:1px solid var(--border-soft);">${renderAppRepoBrandThumb(assets.brand, true)}</div>`;
+        return `
+          <tr>
+            <td>${branchNames[r.branch_id] || r.branch_id}</td>
+            <td><strong style="color:var(--gold-bright);white-space:nowrap;">${r.account_no || '—'}</strong><div class="small muted">Rel: ${r.release_date || '—'}</div></td>
+            <td>
+              <div style="display:flex;align-items:center;gap:8px;">
+                ${thumbBox}
+                <div style="min-width:0;">
+                  <strong class="dep-calc-open" data-dep-key="${r.depKey}" style="cursor:pointer;">${r.cleanModel}</strong>
+                  <div class="small muted">${r.customer_name || ''}</div>
+                </div>
+              </div>
+            </td>
+            <td>
+              <input type="date" class="dep-date-inp" data-dep-key="${r.depKey}" value="${r.depositDate || ''}" style="width:auto;padding:3px 6px;font-size:11.5px;min-height:0;" title="Date customer deposited the unit (Repo Due = +1 month)" />
+            </td>
+            <td>${badgeHtml}</td>
+            <td><strong style="color:#fbbf24;">${fmtCurrency(r.balance)}</strong><div class="small muted">Contract: ${fmtCurrency(r.amount)}</div></td>
+            <td>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span><strong style="color:var(--green);">Cash ${fmtCurrency(r.cashPrice)}</strong><div class="small muted">SRP ${fmtCurrency(r.suggestedSrp)}</div></span>
+                <button type="button" class="secondary dep-calc-open" data-dep-key="${r.depKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:var(--gold);color:var(--gold-bright);">📲 Terms</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('')
+    : '<tr><td colspan="7" class="muted">No deposited units match this filter.</td></tr>';
+
+  tbody.querySelectorAll('.dep-date-inp').forEach((inp) => {
+    inp.addEventListener('change', async () => {
+      const dk = inp.dataset.depKey;
+      await saveDepositDateEntry(dk, inp.value || '');
+      renderRepoPricingTool();
+      if (state.inventory && typeof renderInventory === 'function') renderInventory();
+    });
+  });
+
+  tbody.querySelectorAll('.dep-calc-open').forEach((el) => {
+    el.addEventListener('click', () => {
+      const r = visible.find((x) => x.depKey === el.dataset.depKey);
+      if (!r) return;
+      const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
+      const bObj = {
+        id: r.branch_id,
+        name: branchNames[r.branch_id] || r.branch_id,
+        cash_discount_pct: r.branch_id === 'br-bonifacio' ? 3 : 5,
+      };
+      const rates = state.installmentRates?.length
+        ? state.installmentRates
+        : (ghBundleCache?.installmentRates?.length ? ghBundleCache.installmentRates : DEFAULT_INSTALLMENT_RATES);
+      openCustomerCalcModal(
+        {
+          productId: `dep-${r.depKey}`,
+          brand: assets.brand,
+          model: `${assets.displayModel} [Deposited]`,
+          name: `${assets.brand} ${assets.displayModel}`,
+          basePrice: r.suggestedSrp,
+          cashPrice: r.cashPrice,
+          imageUrl: assets.imageUrl,
+          imageUrls: assets.imageUrls,
+          branchAvailable: 1,
+          isRepo: true,
+        },
+        bObj,
+        rates
+      );
+    });
+  });
+
+  return { dueCount, totalCount: allDeps.length, filteredDeps: visible };
+}
 
 function mountRepoPricingPanel(mode = 'tool') {
   const panel = document.getElementById('repoPricingPanel');
@@ -17300,6 +17714,7 @@ async function renderRepoPricingTool() {
     jobs.push(
       syncTimestampedCloudMap('repo_lifecycle', 'ab_repo_lifecycle_v1').catch(() => {}),
       syncTimestampedCloudMap('repo_amort_adj', 'ab_repo_amort_adj_v1', { normalizeFn: normalizeRepoAmortEntries }).catch(() => {}),
+      syncTimestampedCloudMap('deposit_dates', 'ab_deposit_dates_v1').catch(() => {}),
     );
   }
   if (jobs.length) await Promise.all(jobs);
@@ -17316,6 +17731,7 @@ async function renderRepoPricingTool() {
   }
 
   const allRepos = state.quotasData?.repos || ghBundleCache?.allRepos || [];
+  const allDeposits = state.quotasData?.deposits || ghBundleCache?.allDeposits || [];
   const allInsts = ghBundleCache?.allInstallments || state.quotasData?.installments || [];
   const pdByAcct = new Map();
   for (const pd of state.quotasData?.pastDues || ghBundleCache?.allPastDues || []) {
@@ -17415,6 +17831,7 @@ async function renderRepoPricingTool() {
   const finalCount = activeForCi.filter((x) => x.needsCashierFinal).length;
 
   if (sumEl) {
+    const depStat = renderDepositedRepoSection(allDeposits, branchFilter, searchQ, pdByAcct, instByAcct, amortOv);
     const netLossSign = activeLossTotals.net >= 0 ? '+' : '−';
     const netLossColor = activeLossTotals.net >= 0 ? 'var(--green)' : 'var(--danger)';
     const netLossPct = activeLossTotals.orig > 0 ? Math.abs((activeLossTotals.net / activeLossTotals.orig) * 100).toFixed(1) : '0.0';
@@ -17423,10 +17840,13 @@ async function renderRepoPricingTool() {
       + ` • <strong style="color:var(--danger);">⚠️ ${damagedRows.length} Damaged${isOwnerView && damagedOrigCost > 0 ? ` (${fmtCurrency(damagedOrigCost)} cost write-off)` : ''}</strong>`
       + ` • <span style="color:var(--muted);">✅ ${soldRows.length} Sold</span>`
       + ` • <strong style="color:var(--gold-bright);">🆕 ${untaggedInScope.length} Untagged</strong>`
+      + (depStat.totalCount > 0 ? ` • <a href="#repoDepositedSection" style="color:#fbbf24;font-weight:700;text-decoration:underline;">⏳ ${depStat.dueCount} Deposited Due / ${depStat.totalCount} Total</a>` : '')
       + (isOwnerView ? ` • <strong style="color:${netLossColor};">Net Gain/Loss: ${netLossSign}${fmtCurrency(Math.abs(activeLossTotals.net))} (${netLossPct}%)</strong>` : '')
       + ` • Showing <strong>${filtered.length}</strong> of ${inScopeRows.length}`
       + (isOwnerView ? ` • <strong>CI Target Amort.: ${fmtCurrency(totalCiAmort)}</strong>` : '')
       + (finalCount > 0 ? ` • <strong style="color:#fbbf24;">${finalCount} at 3+ mos → Cashier Final</strong>` : '');
+  } else {
+    renderDepositedRepoSection(allDeposits, branchFilter, searchQ, pdByAcct, instByAcct, amortOv);
   }
 
   const photoMap = { ...(ghBundleCache?._workerPhotos || {}), ...(typeof getLocalPhotoOverrides === 'function' ? getLocalPhotoOverrides() : {}) };
@@ -17602,6 +18022,7 @@ document.getElementById('markRestSoldBtn')?.addEventListener('click', () => {
 document.getElementById('repoScopeFilter')?.addEventListener('change', renderRepoPricingTool);
 document.getElementById('repoMonthInput')?.addEventListener('change', renderRepoPricingTool);
 document.getElementById('repoConfirmFilter')?.addEventListener('change', renderRepoPricingTool);
+document.getElementById('repoDepositWindowFilter')?.addEventListener('change', renderRepoPricingTool);
 document.getElementById('repoSearchBtn')?.addEventListener('click', renderRepoPricingTool);
 document.getElementById('repoSearchInput')?.addEventListener('input', renderRepoPricingTool);
 document.getElementById('repoSearchInput')?.addEventListener('keydown', (e) => {
@@ -17749,6 +18170,34 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
         },
     headStyles: { fillColor: [235, 226, 190], textColor: [30, 30, 30], fontStyle: 'bold' },
   });
+
+  const subjectDepExport = (lastDepositedRepoRows || []).filter((d) => d.windowKind !== 'FUTURE');
+  if (subjectDepExport.length > 0) {
+    const startY2 = (doc.lastAutoTable?.finalY || 1.2) + 0.25;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(27, 25, 19);
+    doc.text('DEPOSITED UNITS — SUBJECT FOR REPOSSESSION (THIS MONTH / NEXT MONTH)', margin, startY2);
+    doc.autoTable({
+      startY: startY2 + 0.08,
+      margin: { left: margin, right: margin, bottom: margin },
+      head: [['#', 'Branch', 'Orig. Order #', 'Unit & Customer', 'Deposit Date', 'Repo Window', 'Balance Due', 'Est. Repo SRP', 'Est. Cash']],
+      body: subjectDepExport.map((d, idx) => [
+        String(idx + 1),
+        branchNames[d.branch_id] || d.branch_id,
+        d.account_no || '',
+        `${d.cleanModel || ''}${d.customer_name ? ` (${d.customer_name})` : ''}`,
+        d.depositDate || 'Not Set',
+        d.windowLabel || '',
+        php(d.balance),
+        php(d.suggestedSrp),
+        php(d.cashPrice),
+      ]),
+      theme: 'grid',
+      styles: { font: 'helvetica', fontSize: 7.2, cellPadding: 3 / 72, textColor: [27, 25, 19], lineColor: [75, 70, 58], lineWidth: 0.65 / 72 },
+      headStyles: { fillColor: [253, 230, 138], textColor: [30, 30, 30], fontStyle: 'bold' },
+    });
+  }
 
   doc.save(`AB_Gadgetz_Repo_List_${todayStr}.pdf`);
 });
@@ -19189,7 +19638,7 @@ async function collectFullBackupPayload() {
       ensureGhChunk(b, 'history-installments'),
     ]);
     const d1Keys = [
-      'branch_followups', 'branch_quotas', 'repo_lifecycle', 'repo_amort_adj',
+      'branch_followups', 'branch_quotas', 'repo_lifecycle', 'repo_amort_adj', 'deposit_dates',
       'cf_online_adj', 'cf_remittances', 'order_funds', 'equity_snapshots', 'product_photos',
     ];
     const d1Entries = await Promise.all(
@@ -19206,6 +19655,7 @@ async function collectFullBackupPayload() {
       allPayments: b?.allPayments || [],
       allPastDues: b?.allPastDues || [],
       allRepos: b?.allRepos || [],
+      allDeposits: b?.allDeposits || [],
       allExpenses: b?.allExpenses || [],
       allDeliveries: b?.allDeliveries || [],
       allMovements: b?.allMovements || [],
@@ -19592,6 +20042,12 @@ function buildRepoDailyInventoryReportData(reportDateStr, allRepos = null, lifec
   }));
   const inInvOnly = withStatus.filter((x) => x.st === 'in_inventory');
   const activePool = (inInvOnly.length > 0 ? inInvOnly : withStatus.filter((x) => x.st === 'untagged')).map((x) => x.raw);
+  const allDepositsSrc = state.quotasData?.deposits || ghBundleCache?.allDeposits || [];
+  const depositDatesMap = getDepositDatesMap();
+  const branchDepositsSubject = allDepositsSrc
+    .filter((d) => !branchFilter || d.branch_id === branchFilter)
+    .map((d) => ({ ...d, _win: evaluateDepositRepoWindow(d, depositDatesMap, todayStr) }))
+    .filter((d) => d._win.isSubjectForRepo && d._win.windowKind !== 'FUTURE');
 
   const pdByAcct = new Map();
   for (const pd of state.quotasData?.pastDues || ghBundleCache?.allPastDues || []) {
@@ -19641,6 +20097,36 @@ function buildRepoDailyInventoryReportData(reportDateStr, allRepos = null, lifec
         entry.daily[d - 1] = (entry.daily[d - 1] || 0) + 1;
       }
     }
+  }
+
+  for (const d of branchDepositsSubject) {
+    repoRowSeq++;
+    const depDate = d._win.depositDate || String(d.release_date || '').slice(0, 10);
+    const row = computeRepoPricingRow({ ...d, repo_date: depDate || todayStr }, pdByAcct, instByAcct, amortOv);
+    const winTag = d._win.windowKind === 'THIS_MONTH'
+      ? 'Due This Mo'
+      : d._win.windowKind === 'NEXT_MONTH'
+        ? 'Due Next Mo'
+        : d._win.windowKind === 'OVERDUE'
+          ? 'Overdue Repo'
+          : 'Needs Dep Date';
+    const model = `${row.cleanModel || String(d.item || '').trim()} (${winTag})`;
+    const origOrderNo = String(d.account_no || '').trim() || '—';
+    const price = Number(row.suggestedSrp) || 0;
+    const key = `DEP::${origOrderNo}::${model.toUpperCase()}::${price}::${repoRowSeq}`;
+    const entry = {
+      brand: 'DEPOSITED (SUBJECT FOR REPO)',
+      model,
+      name: model,
+      origOrderNo,
+      category: 'Cellphones',
+      product_type: 'Cellphones',
+      base_price: price,
+      exportQty: 1,
+      daily: new Array(daysInMonth).fill(null).map((_, idx) => (idx < asOfDay ? 1 : null)),
+      hasPositiveDay: true,
+    };
+    aggMap.set(key, entry);
   }
 
   const activeItems = Array.from(aggMap.values()).filter((i) => i.hasPositiveDay || i.exportQty > 0);

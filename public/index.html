@@ -231,6 +231,7 @@
         <div class="inv-stockview-wrap">
           <select id="stockViewSelect" aria-label="Stock View" title="Stock View">
             <option value="available">Available phones</option>
+            <option value="deposited_repo">⏳ Deposited (Subject for Repo)</option>
             <option value="subject_phaseout">Subject to Phaseout (&lt; 3 mos)</option>
             <option value="phaseout">Phaseout / Do Not Reorder (incl. 0)</option>
             <option value="all">All products, incl. unavailable</option>
@@ -864,6 +865,41 @@
                 <tbody></tbody>
               </table>
             </div>
+
+            <div id="repoDepositedSection" class="sub-panel" style="margin-top:14px;border-color:rgba(245,158,11,0.45);background:rgba(120,53,15,0.12);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+                <div>
+                  <h4 style="margin:0;color:#fbbf24;font-size:13.5px;">⏳ Deposited — Subject for Repo (This Month &amp; Next Month)</h4>
+                  <p class="small muted" style="margin:2px 0 0;">Units held on Web AB Deposits become Repo Units <strong>1 month</strong> after Deposit Date. Tap a Deposit Date below to set or update (synced across Owner &amp; Cashiers).</p>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <select id="repoDepositWindowFilter" style="width:auto;padding:5px 9px;font-size:12px;">
+                    <option value="SUBJECT_OR_PENDING" selected>Subject This/Next Mo (+ Needs Date)</option>
+                    <option value="DUE_THIS_NEXT">Subject This or Next Month Only</option>
+                    <option value="THIS_MONTH">Subject This Month Only</option>
+                    <option value="NEXT_MONTH">Subject Next Month Only</option>
+                    <option value="ALL">All Deposited Units</option>
+                  </select>
+                </div>
+              </div>
+              <div id="repoDepositedSummary" class="small muted" style="margin-bottom:8px;"></div>
+              <div class="table-wrap">
+                <table class="data-table" id="repoDepositedTable">
+                  <thead>
+                    <tr>
+                      <th>Branch</th>
+                      <th>Orig. Release &amp; Order #</th>
+                      <th>Unit &amp; Customer</th>
+                      <th title="Set exact date customer deposited the phone (1 month before Repo)">Deposit Date</th>
+                      <th>Repo Due &amp; Window</th>
+                      <th>Balance Due</th>
+                      <th>Projected Repo Resale</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -1265,6 +1301,41 @@
                 <tbody></tbody>
               </table>
             </div>
+
+            <div id="repoDepositedSection" class="sub-panel" style="margin-top:14px;border-color:rgba(245,158,11,0.45);background:rgba(120,53,15,0.12);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+                <div>
+                  <h4 style="margin:0;color:#fbbf24;font-size:13.5px;">⏳ Deposited — Subject for Repo (This Month &amp; Next Month)</h4>
+                  <p class="small muted" style="margin:2px 0 0;">Units held on Web AB Deposits become Repo Units <strong>1 month</strong> after Deposit Date. Tap a Deposit Date below to set or update (synced across Owner &amp; Cashiers).</p>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <select id="repoDepositWindowFilter" style="width:auto;padding:5px 9px;font-size:12px;">
+                    <option value="SUBJECT_OR_PENDING" selected>Subject This/Next Mo (+ Needs Date)</option>
+                    <option value="DUE_THIS_NEXT">Subject This or Next Month Only</option>
+                    <option value="THIS_MONTH">Subject This Month Only</option>
+                    <option value="NEXT_MONTH">Subject Next Month Only</option>
+                    <option value="ALL">All Deposited Units</option>
+                  </select>
+                </div>
+              </div>
+              <div id="repoDepositedSummary" class="small muted" style="margin-bottom:8px;"></div>
+              <div class="table-wrap">
+                <table class="data-table" id="repoDepositedTable">
+                  <thead>
+                    <tr>
+                      <th>Branch</th>
+                      <th>Orig. Release &amp; Order #</th>
+                      <th>Unit &amp; Customer</th>
+                      <th title="Set exact date customer deposited the phone (1 month before Repo)">Deposit Date</th>
+                      <th>Repo Due &amp; Window</th>
+                      <th>Balance Due</th>
+                      <th>Projected Repo Resale</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -1351,6 +1422,41 @@
                 </thead>
                 <tbody></tbody>
               </table>
+            </div>
+
+            <div id="repoDepositedSection" class="sub-panel" style="margin-top:14px;border-color:rgba(245,158,11,0.45);background:rgba(120,53,15,0.12);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+                <div>
+                  <h4 style="margin:0;color:#fbbf24;font-size:13.5px;">⏳ Deposited — Subject for Repo (This Month &amp; Next Month)</h4>
+                  <p class="small muted" style="margin:2px 0 0;">Units held on Web AB Deposits become Repo Units <strong>1 month</strong> after Deposit Date. Tap a Deposit Date below to set or update (synced across Owner &amp; Cashiers).</p>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <select id="repoDepositWindowFilter" style="width:auto;padding:5px 9px;font-size:12px;">
+                    <option value="SUBJECT_OR_PENDING" selected>Subject This/Next Mo (+ Needs Date)</option>
+                    <option value="DUE_THIS_NEXT">Subject This or Next Month Only</option>
+                    <option value="THIS_MONTH">Subject This Month Only</option>
+                    <option value="NEXT_MONTH">Subject Next Month Only</option>
+                    <option value="ALL">All Deposited Units</option>
+                  </select>
+                </div>
+              </div>
+              <div id="repoDepositedSummary" class="small muted" style="margin-bottom:8px;"></div>
+              <div class="table-wrap">
+                <table class="data-table" id="repoDepositedTable">
+                  <thead>
+                    <tr>
+                      <th>Branch</th>
+                      <th>Orig. Release &amp; Order #</th>
+                      <th>Unit &amp; Customer</th>
+                      <th title="Set exact date customer deposited the phone (1 month before Repo)">Deposit Date</th>
+                      <th>Repo Due &amp; Window</th>
+                      <th>Balance Due</th>
+                      <th>Projected Repo Resale</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
@@ -1751,6 +1857,7 @@
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <select id="catProductType" style="width:auto;padding:6px 10px;font-size:12px;">
               <option value="Cellphones">Cellphones</option>
+              <option value="REPO">Repo Units</option>
               <option value="Accessories">Accessories</option>
               <option value="ALL">All Products</option>
             </select>

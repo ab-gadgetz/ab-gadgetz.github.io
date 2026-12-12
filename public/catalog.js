@@ -124,6 +124,7 @@ function renderPublicCatalog() {
   const priceRangeVal = document.getElementById('pubPriceRange').value;
   const ramRomEl = document.getElementById('pubRamRom');
 
+  const isRepoType = pType === 'REPO';
   if (pType === 'Accessories') {
     ramRomEl.classList.add('hidden');
     ramRomEl.value = 'ALL';
@@ -132,7 +133,8 @@ function renderPublicCatalog() {
     const prevVal = ramRomEl.value || 'ALL';
     const specsSet = new Set();
     catalog.forEach((item) => {
-      if (item.productType !== 'Cellphones') return;
+      if (isRepoType && !item.isRepo) return;
+      if (!isRepoType && item.productType !== 'Cellphones') return;
       const spec = extractRamRom(item.model, item.brand);
       if (spec) specsSet.add(spec);
     });
@@ -168,7 +170,11 @@ function renderPublicCatalog() {
 
   const filtered = catalog
     .filter((item) => {
-      if (pType !== 'ALL' && item.productType !== pType) return false;
+      if (isRepoType) {
+        if (!item.isRepo) return false;
+      } else if (pType !== 'ALL' && item.productType !== pType) {
+        return false;
+      }
       if (searchQ && !`${item.brand} ${item.model}`.toLowerCase().includes(searchQ)) return false;
       const price = Number(item.basePrice) || 0;
       if (priceRangeVal !== 'ALL' && !(item.isPreOrder && price <= 0) && (price < minPrice || price > maxPrice)) return false;
@@ -226,14 +232,19 @@ function renderPublicCatalog() {
     return;
   }
 
-  if (pubState.selectedBrand !== 'ALL' && !groups.has(pubState.selectedBrand)) {
+  if (pubState.selectedBrand === 'REPO' && (isRepoType || repoCount === 0)) {
+    pubState.selectedBrand = 'ALL';
+  } else if (pubState.selectedBrand !== 'ALL' && pubState.selectedBrand !== 'REPO' && !groups.has(pubState.selectedBrand)) {
     pubState.selectedBrand = 'ALL';
   }
   const activeBrand = pubState.selectedBrand;
 
   strip.classList.remove('hidden');
   strip.innerHTML = [
-    `<button type="button" class="shopee-brand-chip ${activeBrand === 'ALL' ? 'active' : ''}" data-brand="ALL">All (${fmtNum(filtered.length)})</button>`,
+    `<button type="button" class="shopee-brand-chip ${activeBrand === 'ALL' ? 'active' : ''}" data-brand="ALL">${isRepoType ? 'All Repos' : 'All'} (${fmtNum(filtered.length)})</button>`,
+    ...(!isRepoType && repoCount > 0
+      ? [`<button type="button" class="shopee-brand-chip ${activeBrand === 'REPO' ? 'active' : ''}" data-brand="REPO" style="border-color:#f97316;color:${activeBrand === 'REPO' ? '#fff' : '#fdba74'};background:${activeBrand === 'REPO' ? '#c2410c' : 'rgba(124,45,18,0.45)'};">🟠 Repo Units (${fmtNum(repoCount)})</button>`]
+      : []),
     ...sortedGroups.map(([b, list]) => {
       const t = BRAND_THEMES[b.toLowerCase()] || { label: b };
       return `<button type="button" class="shopee-brand-chip ${activeBrand === b ? 'active' : ''}" data-brand="${b}">${t.label} (${fmtNum(list.length)})</button>`;
@@ -246,7 +257,11 @@ function renderPublicCatalog() {
     });
   });
 
-  const displayItems = activeBrand === 'ALL' ? filtered : (groups.get(activeBrand) || []);
+  const displayItems = activeBrand === 'ALL'
+    ? filtered
+    : activeBrand === 'REPO'
+      ? filtered.filter((x) => x.isRepo)
+      : (groups.get(activeBrand) || []);
   const cashPct = branch.cash_discount_pct ?? (/bonifacio/i.test(branch.name) ? 3 : 5);
 
   grid.innerHTML = displayItems

@@ -573,8 +573,10 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
     } catch {}
   }
 
-  // Scrape Repo Lists for all 3 branches
+  // Scrape Repo Lists & Deposit Lists for all 3 branches
   const liveRepos = [];
+  const liveDeposits = [];
+  const depositBranchesOk = new Set();
   for (const b of BRANCHES) {
     try {
       const rRes = await fetchWithRetry(`${PORTAL_BASE}/panel/franchise/repo_lists/${b.portalId}`, { headers: { Cookie: cookieHeader(jar) } });
@@ -595,6 +597,35 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
             balance: parseNum(tds[5] || 0),
             status: String(tds[6] || 'repo').trim(),
           });
+        }
+      }
+    } catch {}
+    try {
+      const dRes = await fetchWithRetry(`${PORTAL_BASE}/panel/franchise/deposits/${b.portalId}`, { headers: { Cookie: cookieHeader(jar) } });
+      if (dRes.ok) {
+        const dHtml = await dRes.text();
+        if (/Deposit Lists|id=["']kt_customers_table["']/i.test(dHtml)) {
+          depositBranchesOk.add(b.id);
+          for (const tr of dHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+            const tds = extractCells(tr[1]);
+            if (tds.length < 7 || !/^\d{4}-\d{2}-\d{2}/.test(tds[0])) continue;
+            const itemRaw = String(tds[1] || '').replace(/\s+/g, ' ').trim();
+            const acctMatch = itemRaw.match(/ACCT\s*#?:?\s*([A-Z0-9-]+)/i);
+            const cleanItem = itemRaw.replace(/ACCT\s*#?:?.*$/i, '').trim();
+            liveDeposits.push({
+              branch_id: b.id,
+              branch_name: b.name,
+              release_date: tds[0].slice(0, 10),
+              item: cleanItem,
+              account_no: acctMatch ? acctMatch[1].toUpperCase() : '',
+              customer_name: String(tds[2] || '').replace(/\s+/g, ' ').trim(),
+              amount: parseNum(tds[3] || 0),
+              balance: parseNum(tds[5] || 0),
+              status: String(tds[6] || 'deposited').trim().toLowerCase(),
+              installment_id: tr[1].match(/installments\/view\/(\d+)/i)?.[1] || '',
+              customer_id: tr[1].match(/customers\/(\d+)/i)?.[1] || '',
+            });
+          }
         }
       }
     } catch {}
@@ -925,7 +956,7 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
     }
   } catch {}
 
-  return { inventoryByBranch: result, stockCardsByBranch, succeededCodesByBranch, liveInstallments, livePayments, liveOnlinePayments, liveExpenses, livePastDues, liveDeliveries, liveTransactions, liveBranchWebSummaries, liveRepos, liveAbWebMonthlySummary };
+  return { inventoryByBranch: result, stockCardsByBranch, succeededCodesByBranch, liveInstallments, livePayments, liveOnlinePayments, liveExpenses, livePastDues, liveDeliveries, liveTransactions, liveBranchWebSummaries, liveRepos, liveDeposits, depositBranchesOk: [...depositBranchesOk], liveAbWebMonthlySummary };
 }
 
 const PHONE_CATEGORIES = new Set(['CELLPHONES', 'REPO', 'KEYPAD CELLPHONES']);
@@ -1005,6 +1036,7 @@ async function main() {
   let prevSyncedAt = '';
   let prevBranchWebSummaries = {};
   let allRepos = [];
+  let allDeposits = [];
   // Load previously deployed live state from GitHub Pages so downtime or partial scrapes never wipe live history
   try {
     const prevRes = await fetch(`https://ab-gadgetz.github.io/data/admin-bundle.json?cb=${Date.now()}`);
@@ -1031,6 +1063,9 @@ async function main() {
       }
       if (Array.isArray(prevBundle?.allRepos) && prevBundle.allRepos.length > 0) {
         allRepos = prevBundle.allRepos;
+      }
+      if (Array.isArray(prevBundle?.allDeposits) && prevBundle.allDeposits.length > 0) {
+        allDeposits = prevBundle.allDeposits;
       }
       if (Array.isArray(prevBundle?.allDeliveries) && prevBundle.allDeliveries.length > 0) {
         allDeliveries = prevBundle.allDeliveries;
@@ -1134,6 +1169,8 @@ async function main() {
         liveTransactions: fetchedTransactions,
         liveBranchWebSummaries: fetchedWebSummaries,
         liveRepos: fetchedRepos,
+        liveDeposits: fetchedDeposits,
+        depositBranchesOk: fetchedDepositBranchesOk,
         liveAbWebMonthlySummary: fetchedAbWebMonthlySummary,
       } = await loginAndFetchPortal(user, pass, prevAbSummary);
       if (fetchedAbWebMonthlySummary && Object.keys(fetchedAbWebMonthlySummary).length > 0) {
@@ -1155,6 +1192,11 @@ async function main() {
         } else {
           partialWarnings.push(`Repo list shrank abnormally (${fetchedRepos.length} vs ${allRepos.length}) -> kept snapshot`);
         }
+      }
+      if (Array.isArray(fetchedDepositBranchesOk) && fetchedDepositBranchesOk.length > 0) {
+        const okSet = new Set(fetchedDepositBranchesOk);
+        const preserved = allDeposits.filter((d) => !okSet.has(d.branch_id));
+        allDeposits = [...preserved, ...(Array.isArray(fetchedDeposits) ? fetchedDeposits : [])];
       }
       if (Array.isArray(fetchedTransactions) && fetchedTransactions.length > 0) {
         const txMap = new Map(allTransactions.map((t) => [`${t.branch_id}::${t.order_no}`, t]));
@@ -1694,6 +1736,7 @@ async function main() {
     allPastDues,
     allDeliveries,
     allRepos,
+    allDeposits,
     branchFollowups: (() => {
       const fPath = path.join(publicDir, 'branch-followups.json');
       try {
@@ -1892,6 +1935,7 @@ async function main() {
     allPayments: adminBundle.allPayments || [],
     allPastDues: adminBundle.allPastDues || [],
     allRepos: adminBundle.allRepos || [],
+    allDeposits: adminBundle.allDeposits || [],
     branchFollowups: adminBundle.branchFollowups || { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {} },
     branchWebSummaries: adminBundle.branchWebSummaries || {},
     branchQuotas: adminBundle.branchQuotas || { updatedAt: null, months: {} },
