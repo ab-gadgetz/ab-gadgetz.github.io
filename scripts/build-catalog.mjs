@@ -157,6 +157,8 @@ function buildRepoCatalogEntriesForBranch(branchObj, allRepos, lifecycleEntries,
 
     const slugAcct = acctUpper.replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || `IDX${seq}`;
     seq++;
+    const escapedBrand = String(brand || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const modelNoBrand = (escapedBrand ? cleanModel.replace(new RegExp(`^${escapedBrand}\\s+`, 'i'), '').trim() : cleanModel) || cleanModel;
     const isLocal = r.branch_id === branchObj.id;
     entries.push({
       productId: `repo-${r.branch_id}-${slugAcct}-${rDate || seq}`,
@@ -166,8 +168,8 @@ function buildRepoCatalogEntriesForBranch(branchObj, allRepos, lifecycleEntries,
       repoDate: rDate,
       accountNo: r.account_no || '',
       brand,
-      model: `${cleanModel} (Repo)`,
-      name: `${cleanModel} (Repo)`,
+      model: `${modelNoBrand} (Repo)`,
+      name: `${brand} ${modelNoBrand} (Repo)`,
       productType: 'Cellphones',
       basePrice: suggestedSrp,
       cashPrice,
