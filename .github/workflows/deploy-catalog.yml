@@ -37,7 +37,7 @@ jobs:
           node scripts/build-catalog.mjs
           npx --yes esbuild dist/app.js --minify --outfile=dist/app.js --allow-overwrite
 
-      - name: Prepare daily backup artifact metadata
+      - name: Prepare hourly/daily backup artifact metadata
         id: backup_meta
         shell: bash
         run: |
@@ -45,24 +45,35 @@ jobs:
           PH_MIN=$(TZ=Asia/Manila date +%M)
           PH_DATE=$(TZ=Asia/Manila date +%Y-%m-%d)
           if [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ] || ( [ "$PH_HOUR" = "00" ] && [ "$((10#$PH_MIN))" -lt 10 ] ); then
-            echo "upload_backup=true" >> "$GITHUB_OUTPUT"
+            echo "backup_tier=daily" >> "$GITHUB_OUTPUT"
+            echo "backup_name=ab-gadgetz-daily-${PH_DATE}-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
+          elif [ "$((10#$PH_MIN))" -lt 6 ]; then
+            echo "backup_tier=hourly" >> "$GITHUB_OUTPUT"
+            echo "backup_name=ab-gadgetz-hourly-${PH_DATE}-${PH_HOUR}00-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
           else
-            echo "upload_backup=false" >> "$GITHUB_OUTPUT"
+            echo "backup_tier=none" >> "$GITHUB_OUTPUT"
           fi
-          echo "backup_name=ab-gadgetz-backup-${PH_DATE}-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
 
       - name: Compress off-Web-AB business backup snapshot
-        if: steps.backup_meta.outputs.upload_backup == 'true'
+        if: steps.backup_meta.outputs.backup_tier != 'none'
         shell: bash
         run: gzip -9 -c dist/data/admin-bundle.json > /tmp/admin-bundle-backup.json.gz
 
-      - name: Upload 90-day private backup artifact
-        if: steps.backup_meta.outputs.upload_backup == 'true'
+      - name: Upload 90-day daily backup artifact
+        if: steps.backup_meta.outputs.backup_tier == 'daily'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.backup_meta.outputs.backup_name }}
           path: /tmp/admin-bundle-backup.json.gz
           retention-days: 90
+
+      - name: Upload 7-day hourly backup artifact
+        if: steps.backup_meta.outputs.backup_tier == 'hourly'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.backup_meta.outputs.backup_name }}
+          path: /tmp/admin-bundle-backup.json.gz
+          retention-days: 7
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3

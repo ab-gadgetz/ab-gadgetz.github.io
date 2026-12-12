@@ -9444,6 +9444,7 @@ async function loadSyncLogs() {
   const data = await api('/api/sync/status');
   updateSyncPill(data.state);
   document.getElementById('adapterModeBadge').textContent = data.state.adapterMode;
+  if (typeof updateBackupFolderUi === 'function') updateBackupFolderUi().catch(() => {});
 
   document.querySelector('#syncLogsTable tbody').innerHTML = data.logs
     .map((l) => `
@@ -18746,65 +18747,180 @@ document.getElementById('connectPortalBtn').addEventListener('click', async () =
   }
 });
 
+async function collectFullBackupPayload() {
+  if (IS_STATIC_GH) {
+    const b = await getGhBundle(false);
+    await Promise.allSettled([
+      ensureGhChunk(b, 'inventory'),
+      ensureGhChunk(b, 'movements'),
+      ensureGhChunk(b, 'transactions'),
+      ensureGhChunk(b, 'expenses'),
+      ensureGhChunk(b, 'history-installments'),
+    ]);
+    const d1Keys = [
+      'branch_followups', 'branch_quotas', 'repo_lifecycle', 'repo_amort_adj',
+      'cf_online_adj', 'cf_remittances', 'order_funds', 'equity_snapshots', 'product_photos',
+    ];
+    const d1Entries = await Promise.all(
+      d1Keys.map(async (k) => [k, await fetchWorkerState(k, true).catch(() => null)])
+    );
+    return {
+      backupVersion: 1,
+      exportedAt: new Date().toISOString(),
+      syncedAt: b?.syncedAt || null,
+      liveSynced: Boolean(b?.liveSynced),
+      liveSyncNote: b?.liveSyncNote || '',
+      inventory: b?.inventory || null,
+      allInstallments: b?.allInstallments || [],
+      allPayments: b?.allPayments || [],
+      allPastDues: b?.allPastDues || [],
+      allRepos: b?.allRepos || [],
+      allExpenses: b?.allExpenses || [],
+      allDeliveries: b?.allDeliveries || [],
+      allMovements: b?.allMovements || [],
+      portal_transactions: b?.portal_transactions || [],
+      portal_online_payments: b?.portal_online_payments || [],
+      branchWebSummaries: b?.branchWebSummaries || {},
+      abWebMonthlySummary: b?.abWebMonthlySummary || {},
+      d1Stores: Object.fromEntries(d1Entries),
+    };
+  }
+  const [inv, rec, act, q] = await Promise.all([
+    api('/api/inventory').catch(() => null),
+    api('/api/receivables/summary').catch(() => null),
+    api('/api/activity?start=2023-01-01&end=' + todayStr).catch(() => null),
+    api('/api/quotas').catch(() => null),
+  ]);
+  return {
+    backupVersion: 1,
+    exportedAt: new Date().toISOString(),
+    inventory: inv,
+    receivables: rec,
+    activity: act,
+    quotas: q,
+  };
+}
+
+function openBackupDirDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB unavailable'));
+    const req = indexedDB.open('ab_backup_folder_db', 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains('handles')) req.result.createObjectStore('handles');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+  });
+}
+
+async function getSavedBackupDirHandle() {
+  try {
+    const db = await openBackupDirDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction('handles', 'readonly');
+      const g = tx.objectStore('handles').get('autoBackupDir');
+      g.onsuccess = () => resolve(g.result || null);
+      g.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function saveBackupDirHandle(handle) {
+  const db = await openBackupDirDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('handles', 'readwrite');
+    tx.objectStore('handles').put(handle, 'autoBackupDir');
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error || new Error('Failed to store folder handle'));
+  });
+}
+
+async function clearSavedBackupDirHandle() {
+  try {
+    const db = await openBackupDirDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction('handles', 'readwrite');
+      tx.objectStore('handles').delete('autoBackupDir');
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    });
+  } catch {}
+}
+
+async function writeJsonToFolderHandle(dirHandle, fileName, jsonText) {
+  const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(jsonText);
+  await writable.close();
+}
+
+async function updateBackupFolderUi() {
+  const linkBtn = document.getElementById('linkBackupFolderBtn');
+  const unlinkBtn = document.getElementById('unlinkBackupFolderBtn');
+  const statusEl = document.getElementById('backupFolderStatus');
+  if (!linkBtn) return;
+  if (typeof window.showDirectoryPicker !== 'function') {
+    linkBtn.classList.add('hidden');
+    unlinkBtn?.classList.add('hidden');
+    if (statusEl) statusEl.textContent = 'Auto-folder sync requires desktop Chrome or Edge; use Download button above on mobile.';
+    return;
+  }
+  linkBtn.classList.remove('hidden');
+  const dirHandle = await getSavedBackupDirHandle();
+  if (!dirHandle) {
+    linkBtn.textContent = '📁 Link Auto-Backup Folder (PC/OneDrive)';
+    unlinkBtn?.classList.add('hidden');
+    if (statusEl) statusEl.textContent = 'No PC/OneDrive folder linked yet. Link once to auto-save backups every 5 mins while Admin is open.';
+    return;
+  }
+  const perm = await dirHandle.queryPermission({ mode: 'readwrite' }).catch(() => 'prompt');
+  const lastAt = localStorage.getItem('ab_last_folder_backup_at') || '';
+  const lastStr = lastAt ? fmtTime(lastAt) : 'pending';
+  unlinkBtn?.classList.remove('hidden');
+  if (perm === 'granted') {
+    linkBtn.textContent = `📁 Sync Now → ${dirHandle.name}`;
+    if (statusEl) statusEl.innerHTML = `<span style="color:var(--green);">✓ Auto-saving every 5 mins to folder <strong>${dirHandle.name}</strong></span> (Last saved: ${lastStr})`;
+  } else {
+    linkBtn.textContent = `📁 Resume Auto-Backup (${dirHandle.name})`;
+    if (statusEl) statusEl.innerHTML = `<span style="color:#fbbf24;">⚠️ Folder <strong>${dirHandle.name}</strong> linked — click button once this session to resume auto-writes.</span> (Last saved: ${lastStr})`;
+  }
+}
+
+let _folderBackupRunning = false;
+async function syncAutoFolderBackupIfReady(forceWrite = false) {
+  if (state.userRole !== 'ADMIN' || _folderBackupRunning) return false;
+  if (typeof window.showDirectoryPicker !== 'function') return false;
+  const dirHandle = await getSavedBackupDirHandle();
+  if (!dirHandle) return false;
+  const perm = await dirHandle.queryPermission({ mode: 'readwrite' }).catch(() => 'denied');
+  if (perm !== 'granted') return false;
+  const lastMs = Date.parse(localStorage.getItem('ab_last_folder_backup_at') || 0) || 0;
+  if (!forceWrite && Date.now() - lastMs < 300000) return false;
+  _folderBackupRunning = true;
+  try {
+    const payload = await collectFullBackupPayload();
+    const jsonText = JSON.stringify(payload);
+    await writeJsonToFolderHandle(dirHandle, 'AB_Gadgetz_Latest_Backup.json', jsonText);
+    await writeJsonToFolderHandle(dirHandle, `AB_Gadgetz_Backup_${todayStr}.json`, jsonText);
+    localStorage.setItem('ab_last_folder_backup_at', new Date().toISOString());
+    await updateBackupFolderUi();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    _folderBackupRunning = false;
+  }
+}
+
 document.getElementById('downloadFullBackupBtn')?.addEventListener('click', async () => {
   const btn = document.getElementById('downloadFullBackupBtn');
   const msg = document.getElementById('backupDownloadMsg');
   if (btn) btn.disabled = true;
   if (msg) msg.textContent = 'Collecting all portal chunks & Cloudflare D1 stores...';
   try {
-    let payload = null;
-    if (IS_STATIC_GH) {
-      const b = await getGhBundle(false);
-      await Promise.allSettled([
-        ensureGhChunk(b, 'inventory'),
-        ensureGhChunk(b, 'movements'),
-        ensureGhChunk(b, 'transactions'),
-        ensureGhChunk(b, 'expenses'),
-        ensureGhChunk(b, 'history-installments'),
-      ]);
-      const d1Keys = [
-        'branch_followups', 'branch_quotas', 'repo_lifecycle', 'repo_amort_adj',
-        'cf_online_adj', 'cf_remittances', 'order_funds', 'equity_snapshots', 'product_photos',
-      ];
-      const d1Entries = await Promise.all(
-        d1Keys.map(async (k) => [k, await fetchWorkerState(k, true).catch(() => null)])
-      );
-      payload = {
-        backupVersion: 1,
-        exportedAt: new Date().toISOString(),
-        syncedAt: b?.syncedAt || null,
-        liveSynced: Boolean(b?.liveSynced),
-        liveSyncNote: b?.liveSyncNote || '',
-        inventory: b?.inventory || null,
-        allInstallments: b?.allInstallments || [],
-        allPayments: b?.allPayments || [],
-        allPastDues: b?.allPastDues || [],
-        allRepos: b?.allRepos || [],
-        allExpenses: b?.allExpenses || [],
-        allDeliveries: b?.allDeliveries || [],
-        allMovements: b?.allMovements || [],
-        portal_transactions: b?.portal_transactions || [],
-        portal_online_payments: b?.portal_online_payments || [],
-        branchWebSummaries: b?.branchWebSummaries || {},
-        abWebMonthlySummary: b?.abWebMonthlySummary || {},
-        d1Stores: Object.fromEntries(d1Entries),
-      };
-    } else {
-      const [inv, rec, act, q] = await Promise.all([
-        api('/api/inventory').catch(() => null),
-        api('/api/receivables/summary').catch(() => null),
-        api('/api/activity?start=2023-01-01&end=' + todayStr).catch(() => null),
-        api('/api/quotas').catch(() => null),
-      ]);
-      payload = {
-        backupVersion: 1,
-        exportedAt: new Date().toISOString(),
-        inventory: inv,
-        receivables: rec,
-        activity: act,
-        quotas: q,
-      };
-    }
+    const payload = await collectFullBackupPayload();
     const jsonStr = JSON.stringify(payload);
     const blob = new Blob([jsonStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -18821,6 +18937,45 @@ document.getElementById('downloadFullBackupBtn')?.addEventListener('click', asyn
   } finally {
     if (btn) btn.disabled = false;
   }
+});
+
+document.getElementById('linkBackupFolderBtn')?.addEventListener('click', async () => {
+  const statusEl = document.getElementById('backupFolderStatus');
+  if (typeof window.showDirectoryPicker !== 'function') return;
+  try {
+    let dirHandle = await getSavedBackupDirHandle();
+    if (dirHandle) {
+      const curPerm = await dirHandle.queryPermission({ mode: 'readwrite' }).catch(() => 'prompt');
+      if (curPerm === 'granted') {
+        if (statusEl) statusEl.textContent = `Writing fresh backup to "${dirHandle.name}"...`;
+        const ok = await syncAutoFolderBackupIfReady(true);
+        if (ok) return;
+      } else {
+        const reqPerm = await dirHandle.requestPermission({ mode: 'readwrite' }).catch(() => 'denied');
+        if (reqPerm === 'granted') {
+          if (statusEl) statusEl.textContent = `Resumed! Writing backup to "${dirHandle.name}"...`;
+          await syncAutoFolderBackupIfReady(true);
+          return;
+        }
+      }
+    }
+    dirHandle = await window.showDirectoryPicker({ id: 'ab-gadgetz-backup', mode: 'readwrite' });
+    const reqPerm = await dirHandle.requestPermission({ mode: 'readwrite' });
+    if (reqPerm !== 'granted') return;
+    await saveBackupDirHandle(dirHandle);
+    if (statusEl) statusEl.textContent = `Linked "${dirHandle.name}". Saving initial backup...`;
+    await syncAutoFolderBackupIfReady(true);
+  } catch (err) {
+    if (err?.name !== 'AbortError' && statusEl) {
+      statusEl.textContent = `Folder sync setup canceled or failed: ${err.message}`;
+    }
+  }
+});
+
+document.getElementById('unlinkBackupFolderBtn')?.addEventListener('click', async () => {
+  await clearSavedBackupDirHandle();
+  localStorage.removeItem('ab_last_folder_backup_at');
+  await updateBackupFolderUi();
 });
 
 // Default dates for Activity Log, Finance & Inventory Report Date
@@ -19818,6 +19973,7 @@ function connectEvents() {
           state._quotasLoadedAt = 0;
           await refreshActiveTab();
         }
+        if (state.userRole === 'ADMIN') syncAutoFolderBackupIfReady(false).catch(() => {});
       } catch {}
     };
     pullLatestStatic(false);
@@ -19907,6 +20063,10 @@ async function bootApp() {
     state.syncState ? Promise.resolve() : loadSyncLogs().catch(() => {}),
     syncFinancialCloudStores().catch(() => {}),
   ]);
+  if (state.userRole === 'ADMIN') {
+    updateBackupFolderUi().catch(() => {});
+    syncAutoFolderBackupIfReady(false).catch(() => {});
+  }
 }
 
 async function loadStaffPins() {

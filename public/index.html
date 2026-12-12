@@ -1717,7 +1717,10 @@
           </div>
           <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <button type="button" id="downloadFullBackupBtn" class="secondary" style="border-color:var(--gold);color:var(--gold-bright);font-weight:700;">💾 Download Full Off-Web-AB Backup (.json)</button>
+            <button type="button" id="linkBackupFolderBtn" class="secondary" style="border-color:#60a5fa;color:#93c5fd;font-weight:700;" title="Select a local PC or OneDrive folder to auto-save backups every 5 minutes">📁 Link Auto-Backup Folder (PC/OneDrive)</button>
+            <button type="button" id="unlinkBackupFolderBtn" class="secondary hidden" style="padding:5px 9px;font-size:11px;" title="Disconnect auto-backup folder">✕ Unlink</button>
             <span id="backupDownloadMsg" class="small muted"></span>
+            <span id="backupFolderStatus" class="small muted" style="width:100%;"></span>
           </div>
         </div>
 
