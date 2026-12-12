@@ -1573,6 +1573,8 @@ function buildRepoCatalogItems(targetBranchId, repos = [], lifecycleEntries = {}
       lifecycleStatus: 'Active',
       basePrice: suggestedSrp,
       cashPrice,
+      newSrp: matchedSrp > 0 ? matchedSrp : 0,
+      origSrp: refSrp,
       imageUrl: assets.imageUrl,
       imageUrls: assets.imageUrls,
       photoTargetId: assets.photoTargetId,
@@ -9156,8 +9158,40 @@ function renderBranchCatalog() {
         ? `<div class="shopee-badge-installment"><span>4-Mo Est</span><span>${fmtCurrency(mo4)}/mo</span></div>`
         : '';
       const availBadge = item.isRepo
-        ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;">${branch?.id === 'ALL' && item.repoBranchName ? `Repo • ${item.repoBranchName}` : 'Repo Unit'}</span>`
+        ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;">${branch?.id === 'ALL' && item.repoBranchName ? `Repo • ${item.repoBranchName}` : 'Repo • 1 Left'}</span>`
         : `<span class="shopee-badge-avail">Available</span>`;
+      let cardPriceHtml;
+      if (item.isRepo) {
+        const anchorNewSrp = Number(item.newSrp) || 0;
+        const anchorRefSrp = anchorNewSrp > 0 ? anchorNewSrp : (Number(item.origSrp) || 0);
+        const hasAnchor = anchorRefSrp > (Number(item.cashPrice) || 0);
+        const anchorLabel = anchorNewSrp > 0 ? 'Brand New SRP' : 'Orig. SRP';
+        const cashSavings = hasAnchor ? Math.max(0, Math.round(anchorRefSrp - (Number(item.cashPrice) || 0))) : 0;
+        const minDp = suggestedDownPayment(item.basePrice);
+        cardPriceHtml = `
+          ${hasAnchor ? `<div class="repo-new-srp-row"><span>${anchorLabel}</span><s>₱${fmtNum(Math.round(anchorRefSrp))}</s></div>` : ''}
+          <div class="shopee-price-row">
+            <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
+            ${cashSavings > 0
+              ? `<span class="shopee-save-pill">SAVE ₱${fmtNum(cashSavings)}</span>`
+              : `<span class="shopee-discount-pill">-${itemCashPct}% Cash</span>`}
+          </div>
+          <div class="shopee-srp-sub">
+            <span>Repo SRP ₱${fmtNum(Math.round(item.basePrice))}${minDp > 0 ? ` • DP ₱${fmtNum(minDp)}` : ''}</span>
+            <span style="color:var(--gold);">Installment ›</span>
+          </div>
+          <div class="repo-trust-line">✓ Checked &amp; Tested</div>`;
+      } else {
+        cardPriceHtml = `
+          <div class="shopee-price-row">
+            <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
+            <span class="shopee-discount-pill">-${itemCashPct}% Cash</span>
+          </div>
+          <div class="shopee-srp-sub">
+            <span>SRP ${fmtCurrency(item.basePrice)}</span>
+            <span style="color:var(--gold);">Installment ›</span>
+          </div>`;
+      }
       return `
         <div class="shopee-card" data-calc-id="${item.productId}">
           <div class="shopee-thumb">
@@ -9169,14 +9203,7 @@ function renderBranchCatalog() {
           <div class="shopee-body">
             <div class="shopee-title"><img src="${LOGO_SQUARE_SRC}" alt="Logo" class="shopee-mall-logo" />${item.model}</div>
             <div>
-              <div class="shopee-price-row">
-                <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
-                <span class="shopee-discount-pill">-${itemCashPct}% Cash</span>
-              </div>
-              <div class="shopee-srp-sub">
-                <span>SRP ${fmtCurrency(item.basePrice)}</span>
-                <span style="color:var(--gold);">Installment ›</span>
-              </div>
+              ${cardPriceHtml}
             </div>
           </div>
         </div>
@@ -9595,8 +9622,21 @@ function openCustomerCalcModal(item, branch, installmentRates) {
     subEl.textContent = `${branch ? branch.name : ''} • ${item.branchAvailable > 0 ? 'Available' : 'Out of stock'}`;
     subEl.style.color = '';
   }
-  document.getElementById('calcSrpText').textContent = fmtCurrency(srp);
-  document.getElementById('calcCashText').textContent = `${fmtCurrency(item.cashPrice)} (${cashDiscountPct}% off)`;
+  const calcSrpEl = document.getElementById('calcSrpText');
+  const calcCashEl = document.getElementById('calcCashText');
+  if (item.isRepo && srp > 0) {
+    const anchorNewSrp = Number(item.newSrp) || 0;
+    const anchorRefSrp = anchorNewSrp > 0 ? anchorNewSrp : (Number(item.origSrp) || 0);
+    const anchorLabel = anchorNewSrp > 0 ? 'Brand New SRP' : 'Orig. SRP';
+    const cashSavings = anchorRefSrp > (Number(item.cashPrice) || 0) ? Math.round(anchorRefSrp - (Number(item.cashPrice) || 0)) : 0;
+    calcSrpEl.innerHTML = `Repo SRP ${fmtCurrency(srp)}${anchorRefSrp > srp ? ` <span style="font-size:12px;font-weight:600;color:var(--muted);">(${anchorLabel} <s>₱${fmtNum(Math.round(anchorRefSrp))}</s>)</span>` : ''}`;
+    calcCashEl.textContent = cashSavings > 0
+      ? `${fmtCurrency(item.cashPrice)} • SAVE ₱${fmtNum(cashSavings)} vs ${anchorNewSrp > 0 ? 'Brand New' : 'Orig.'}`
+      : `${fmtCurrency(item.cashPrice)} (${cashDiscountPct}% off)`;
+  } else {
+    calcSrpEl.textContent = fmtCurrency(srp);
+    calcCashEl.textContent = `${fmtCurrency(item.cashPrice)} (${cashDiscountPct}% off)`;
+  }
   document.getElementById('calcMinDpText').textContent = `Min DP: ${fmtCurrency(minDp)}`;
 
   const dpInput = document.getElementById('calcDpInput');
@@ -17670,6 +17710,8 @@ function renderDepositedRepoSection(allDepositsList, branchFilter, searchQ, pdBy
           name: `${assets.brand} ${assets.displayModel}`,
           basePrice: r.suggestedSrp,
           cashPrice: r.cashPrice,
+          newSrp: r.currentNewSrp > 0 ? r.currentNewSrp : 0,
+          origSrp: r.refSrp || 0,
           imageUrl: assets.imageUrl,
           imageUrls: assets.imageUrls,
           branchAvailable: 1,
@@ -17997,6 +18039,8 @@ async function renderRepoPricingTool() {
           name: `${assets.brand} ${assets.displayModel}`,
           basePrice: r.suggestedSrp,
           cashPrice: r.cashPrice,
+          newSrp: r.currentNewSrp > 0 ? r.currentNewSrp : 0,
+          origSrp: r.refSrp || 0,
           imageUrl: assets.imageUrl,
           imageUrls: assets.imageUrls,
           branchAvailable: r.lifecycleStatus === 'damaged' ? 0 : 1,

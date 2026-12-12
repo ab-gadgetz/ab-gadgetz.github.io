@@ -283,22 +283,14 @@ function renderPublicCatalog() {
     const availBadgeHtml = isPreOrder
       ? `<span class="shopee-badge-avail" style="background:#3b0764;color:#e9d5ff;border-color:#a855f7;box-shadow:0 2px 6px rgba(0,0,0,0.45);">Pre-Order</span>`
       : isRepo
-        ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;box-shadow:0 2px 6px rgba(0,0,0,0.45);">${isLocal ? 'Repo Unit' : `Repo @ ${otherList.join(' / ')}`}</span>`
+        ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;box-shadow:0 2px 6px rgba(0,0,0,0.45);">${isLocal ? 'Repo • 1 Left' : `Repo @ ${otherList.join(' / ')}`}</span>`
         : isLocal
           ? `<span class="shopee-badge-avail" style="background:rgba(21,25,31,0.92);">Available</span>`
           : `<span class="shopee-badge-avail" style="background:#15191f;color:#fbbf24;border-color:#fbbf24;box-shadow:0 2px 6px rgba(0,0,0,0.45);">At ${otherList.join(' / ')}</span>`;
     const hasPrice = Number(item.basePrice) > 0;
-    const priceBlockHtml = hasPrice
-      ? `
-        <div class="shopee-price-row">
-          <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
-          <span class="shopee-discount-pill">-${cashPct}% Cash</span>
-        </div>
-        <div class="shopee-srp-sub">
-          <span>SRP ${fmtCurrency(item.basePrice)}</span>
-          <span style="color:var(--gold);">${isPreOrder ? 'Pre-Order ›' : 'Installment ›'}</span>
-        </div>`
-      : `
+    let priceBlockHtml;
+    if (!hasPrice) {
+      priceBlockHtml = `
         <div class="shopee-price-row">
           <span class="shopee-price-main" style="color:#e9d5ff;">Pre-Order</span>
         </div>
@@ -306,6 +298,37 @@ function renderPublicCatalog() {
           <span>Price TBA</span>
           <span style="color:#c084fc;">View Photos ›</span>
         </div>`;
+    } else if (isRepo) {
+      const anchorNewSrp = Number(item.newSrp) || 0;
+      const anchorRefSrp = anchorNewSrp > 0 ? anchorNewSrp : (Number(item.origSrp) || 0);
+      const hasAnchor = anchorRefSrp > (Number(item.cashPrice) || 0);
+      const anchorLabel = anchorNewSrp > 0 ? 'Brand New SRP' : 'Orig. SRP';
+      const cashSavings = hasAnchor ? Math.max(0, Math.round(anchorRefSrp - (Number(item.cashPrice) || 0))) : 0;
+      const minDp = suggestedDownPayment(item.basePrice);
+      priceBlockHtml = `
+        ${hasAnchor ? `<div class="repo-new-srp-row"><span>${anchorLabel}</span><s>${fmtCurrency(anchorRefSrp)}</s></div>` : ''}
+        <div class="shopee-price-row">
+          <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
+          ${cashSavings > 0
+            ? `<span class="shopee-save-pill">SAVE ${fmtCurrency(cashSavings)}</span>`
+            : `<span class="shopee-discount-pill">-${cashPct}% Cash</span>`}
+        </div>
+        <div class="shopee-srp-sub">
+          <span>Repo SRP ${fmtCurrency(item.basePrice)}${minDp > 0 ? ` • DP ${fmtCurrency(minDp)}` : ''}</span>
+          <span style="color:var(--gold);">Installment ›</span>
+        </div>
+        <div class="repo-trust-line">✓ Checked &amp; Tested</div>`;
+    } else {
+      priceBlockHtml = `
+        <div class="shopee-price-row">
+          <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
+          <span class="shopee-discount-pill">-${cashPct}% Cash</span>
+        </div>
+        <div class="shopee-srp-sub">
+          <span>SRP ${fmtCurrency(item.basePrice)}</span>
+          <span style="color:var(--gold);">${isPreOrder ? 'Pre-Order ›' : 'Installment ›'}</span>
+        </div>`;
+    }
     return `
       <div class="shopee-card" data-calc-id="${item.productId}">
         <div class="shopee-thumb">
@@ -497,7 +520,14 @@ function openCompareModal() {
               <div class="compare-metric">
                 <div class="compare-metric-label">Cash Price</div>
                 <div class="compare-metric-val" style="color:var(--green);">${fmtCurrency(e.cashPrice)}</div>
-                <div class="small muted">SRP ${fmtCurrency(it.basePrice)}</div>
+                <div class="small muted">${it.isRepo ? 'Repo SRP' : 'SRP'} ${fmtCurrency(it.basePrice)}</div>
+                ${(() => {
+                  if (!it.isRepo) return '';
+                  const aNew = Number(it.newSrp) || 0;
+                  const aRef = aNew > 0 ? aNew : (Number(it.origSrp) || 0);
+                  if (aRef <= e.cashPrice) return '';
+                  return `<div class="small" style="color:#fdba74;font-weight:700;">${aNew > 0 ? 'New SRP' : 'Orig.'} <s>${fmtCurrency(aRef)}</s> • SAVE ${fmtCurrency(Math.round(aRef - e.cashPrice))}</div>`;
+                })()}
                 ${winCash ? `<span class="compare-win-badge">🏆 Best Cash Price</span>` : ''}
               </div>
               <div class="compare-metric">
@@ -693,8 +723,21 @@ function openCustomerCalcModal(item, branch, installmentRates) {
     subEl.textContent = `${branch.name} • Available`;
     subEl.style.color = '';
   }
-  document.getElementById('calcSrpText').textContent = srp > 0 ? fmtCurrency(srp) : 'Price TBA';
-  document.getElementById('calcCashText').textContent = srp > 0 ? `${fmtCurrency(item.cashPrice)} (${cashDiscountPct}% off)` : 'Pre-Order';
+  const calcSrpEl = document.getElementById('calcSrpText');
+  const calcCashEl = document.getElementById('calcCashText');
+  if (item.isRepo && srp > 0) {
+    const anchorNewSrp = Number(item.newSrp) || 0;
+    const anchorRefSrp = anchorNewSrp > 0 ? anchorNewSrp : (Number(item.origSrp) || 0);
+    const anchorLabel = anchorNewSrp > 0 ? 'Brand New SRP' : 'Orig. SRP';
+    const cashSavings = anchorRefSrp > (Number(item.cashPrice) || 0) ? Math.round(anchorRefSrp - (Number(item.cashPrice) || 0)) : 0;
+    calcSrpEl.innerHTML = `Repo SRP ${fmtCurrency(srp)}${anchorRefSrp > srp ? ` <span style="font-size:12px;font-weight:600;color:var(--muted);">(${anchorLabel} <s>${fmtCurrency(anchorRefSrp)}</s>)</span>` : ''}`;
+    calcCashEl.textContent = cashSavings > 0
+      ? `${fmtCurrency(item.cashPrice)} • SAVE ${fmtCurrency(cashSavings)} vs ${anchorNewSrp > 0 ? 'Brand New' : 'Orig.'}`
+      : `${fmtCurrency(item.cashPrice)} (${cashDiscountPct}% off)`;
+  } else {
+    calcSrpEl.textContent = srp > 0 ? fmtCurrency(srp) : 'Price TBA';
+    calcCashEl.textContent = srp > 0 ? `${fmtCurrency(item.cashPrice)} (${cashDiscountPct}% off)` : 'Pre-Order';
+  }
   document.getElementById('calcMinDpText').textContent = srp > 0 ? `Min DP: ${fmtCurrency(minDp)}` : 'Pre-Order Unit';
 
   const dpInput = document.getElementById('calcDpInput');

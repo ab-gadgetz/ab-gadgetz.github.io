@@ -1038,6 +1038,34 @@ button.danger { background: #a33a35; color: #fff; }
   justify-content: space-between;
   align-items: center;
 }
+.repo-new-srp-row {
+  font-size: 10.5px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 1px;
+}
+.repo-new-srp-row s {
+  color: #cbd5e1;
+  font-weight: 700;
+}
+.shopee-save-pill {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(249, 115, 22, 0.22);
+  color: #fed7aa;
+  border: 1px solid rgba(249, 115, 22, 0.5);
+  white-space: nowrap;
+}
+.repo-trust-line {
+  font-size: 10px;
+  color: #86efac;
+  font-weight: 700;
+  margin-top: 2px;
+}
 
 .portal-logo-img {
   height: 48px;
