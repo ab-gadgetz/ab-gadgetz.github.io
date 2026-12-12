@@ -1004,6 +1004,7 @@ async function ensureGhChunk(bundle, kind) {
     if (d?.inventory) bundle.inventory = d.inventory;
     if (d?.catalogRules) bundle.catalogRules = d.catalogRules;
     if (d?.abSupplierCatalog) bundle.abSupplierCatalog = d.abSupplierCatalog;
+    if (workerPhotos?.photos) bundle._workerPhotos = workerPhotos.photos;
     if (workerPhotos?.photos && bundle.inventory?.items?.length) {
       for (const it of bundle.inventory.items) {
         if (Array.isArray(workerPhotos.photos[it.id])) {
@@ -1325,6 +1326,202 @@ function computeAccruedInterestOverlap(inst, startMs, endNextMs, settledEndMap =
   if (overlapEnd <= overlapStart) return 0;
   const monthsEarned = Math.min(term, (overlapEnd - overlapStart) / (86400000 * 30));
   return (fc / term) * monthsEarned;
+}
+
+const APP_REPO_BRAND_CANON = {
+  INFINIX: 'Infinix', TECNO: 'Tecno', REALME: 'Realme', ITEL: 'Itel',
+  REDMI: 'Redmi', VIVO: 'Vivo', HONOR: 'Honor', SAMSUNG: 'Samsung',
+  NUBIA: 'Nubia', ZTE: 'ZTE', POCO: 'Poco', OPPO: 'Oppo', APPLE: 'Apple',
+};
+
+function canonAppRepoBrand(raw, fallbackText = '') {
+  const up = String(raw || '').trim().toUpperCase();
+  if (up && APP_REPO_BRAND_CANON[up]) return APP_REPO_BRAND_CANON[up];
+  if (up && up !== 'OTHER') return String(raw).trim();
+  const u = String(fallbackText || '').toUpperCase();
+  if (/\b(IPHONE|IPAD|APPLE)\b/.test(u)) return 'Apple';
+  if (/\bGALAXY\b|\bSAMSUNG\b/.test(u)) return 'Samsung';
+  if (/\b(XIAOMI|REDMI)\b/.test(u)) return 'Redmi';
+  for (const [k, label] of Object.entries(APP_REPO_BRAND_CANON)) {
+    if (u.includes(k)) return label;
+  }
+  return 'Other';
+}
+
+function renderAppRepoBrandThumb(brandName, compact = false) {
+  const bKey = String(brandName || '').toLowerCase();
+  const accentMap = {
+    infinix: '#77e82a', tecno: '#3b82f6', realme: '#ffd600', itel: '#ff3355',
+    redmi: '#ff6900', vivo: '#60a5fa', honor: '#38bdf8', samsung: '#3b82f6',
+    nubia: '#ef4444', zte: '#06b6d4', poco: '#facc15', oppo: '#10b981', apple: '#f8fafc',
+  };
+  const labelMap = {
+    infinix: 'Infinix', tecno: 'TECNO', realme: 'realme', itel: 'itel',
+    redmi: 'Redmi', vivo: 'vivo', honor: 'HONOR', samsung: 'SAMSUNG',
+    nubia: 'nubia', zte: 'ZTE', poco: 'POCO', oppo: 'oppo', apple: 'Apple',
+  };
+  const accent = accentMap[bKey] || '#e7c55f';
+  const wordmark = bKey === 'apple'
+    ? `<svg width="${compact ? 18 : 28}" height="${compact ? 20 : 30}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3"/></svg>`
+    : `<span style="font-weight:900;font-size:${compact ? '11px' : '21px'};letter-spacing:0.5px;">${labelMap[bKey] || brandName || 'PHONE'}</span>`;
+  return `<div style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:${compact ? 2 : 4}px;background:radial-gradient(circle at 50% 35%, ${accent}22 0%, #141922 78%);color:${accent};padding:${compact ? 3 : 8}px;text-align:center;">${wordmark}<span style="font-size:${compact ? '7px' : '10px'};font-weight:800;letter-spacing:0.8px;color:#fed7aa;background:rgba(124,45,18,0.85);padding:${compact ? '1px 4px' : '2px 7px'};border-radius:999px;border:1px solid #f97316;">REPO</span></div>`;
+}
+
+function resolveRepoCatalogAssets(itemText, items = [], photoMap = null) {
+  const clean = String(itemText || '')
+    .replace(/ACCT\s*#.*$/i, '')
+    .replace(/\(REPO\)|\bREPO\b|REPAIRED\s*UNIT/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const stripSpecs = (s) => String(s || '')
+    .replace(/\b\d{1,2}\s*\/\s*\d{2,4}\s*(?:GB)?\b/gi, '')
+    .replace(/\b(32|64|128|256|512|1024)\s*GB\b/gi, '')
+    .replace(/\b(5G|4G)\b/gi, '');
+  const normToks = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const target = normToks(clean);
+  const targetCore = normToks(stripSpecs(clean));
+  const tTokens = target.split(' ').filter(Boolean);
+  const cTokens = targetCore.split(' ').filter(Boolean);
+
+  const getProdUrls = (p) => {
+    if (!p) return [];
+    if (photoMap && Array.isArray(photoMap[p.id]) && photoMap[p.id].length) return photoMap[p.id].filter(Boolean);
+    if (Array.isArray(p.imageUrls) && p.imageUrls.length) return p.imageUrls.filter(Boolean);
+    if (p.imageUrl) return [p.imageUrl];
+    return [];
+  };
+
+  let srpProd = null, srpScore = 0;
+  let anyProd = null, anyScore = 0;
+  let photoProd = null, photoScore = 0;
+
+  for (const p of items || []) {
+    const pn = String(p.name || p.model || '').toUpperCase();
+    if (/LDU|FREEBIE|FREE\b|DEMO\b/i.test(pn)) continue;
+    const isRepoProd = /REPO|REPAIRED/i.test(pn);
+    const fullLabel = pn.startsWith(String(p.brand || '').toUpperCase()) ? pn : `${p.brand || ''} ${pn}`.trim();
+    const pNorm = normToks(fullLabel);
+    const pCore = normToks(stripSpecs(fullLabel));
+
+    let curScore = 0;
+    if (pNorm === target || normToks(pn) === target) curScore = 2;
+    else {
+      let hits = 0;
+      for (const tok of tTokens) if (pNorm.includes(tok)) hits++;
+      const candScore = hits / Math.max(tTokens.length || 1, normToks(pn).split(' ').filter(Boolean).length || 1);
+      if (hits >= Math.min(2, tTokens.length) && candScore >= 0.5) curScore = candScore;
+    }
+    if (!isRepoProd && curScore > anyScore) {
+      anyScore = curScore;
+      anyProd = p;
+    }
+    if (!isRepoProd && (Number(p.base_price) || 0) > 0 && curScore > srpScore) {
+      srpScore = curScore;
+      srpProd = p;
+    }
+
+    const urls = getProdUrls(p);
+    if (urls.length > 0 && (p.product_type || 'Cellphones') === 'Cellphones') {
+      let pScore = 0;
+      if (pNorm === target || normToks(pn) === target) pScore = 10;
+      else if (targetCore && pCore === targetCore) pScore = 8;
+      else {
+        const coreWords = pCore.split(' ').filter(Boolean);
+        let cHits = 0;
+        for (const tok of cTokens) if (coreWords.includes(tok)) cHits++;
+        const ratio = cHits / Math.max(cTokens.length || 1, coreWords.length || 1);
+        if (cHits >= Math.min(2, cTokens.length) && ratio >= 0.78) pScore = ratio;
+      }
+      if (pScore > photoScore) {
+        photoScore = pScore;
+        photoProd = p;
+      }
+    }
+  }
+
+  const brand = canonAppRepoBrand((srpProd || anyProd || photoProd)?.brand, clean);
+  const customRepoUrls = (photoMap && Array.isArray(photoMap[`repo::${target}`])) ? photoMap[`repo::${target}`].filter(Boolean) : [];
+  const srpUrls = getProdUrls(srpProd || anyProd);
+  const matchedPhotoUrls = (photoProd && canonAppRepoBrand(photoProd.brand, photoProd.name) === brand) ? getProdUrls(photoProd) : [];
+  const imageUrls = customRepoUrls.length ? customRepoUrls : (srpUrls.length ? srpUrls : matchedPhotoUrls);
+  const stripBrandPrefix = (text, bName) => {
+    const escaped = String(bName || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const stripped = escaped ? String(text || '').replace(new RegExp(`^${escaped}\\s+`, 'i'), '').trim() : String(text || '').trim();
+    return stripped || String(text || '').trim();
+  };
+  const modelNoBrand = stripBrandPrefix(clean, brand);
+
+  return {
+    cleanModel: clean,
+    displayModel: `${modelNoBrand} (Repo)`,
+    brand,
+    srpProd,
+    photoTargetId: (srpProd || anyProd)?.id || '',
+    imageUrls,
+    imageUrl: imageUrls[0] || '',
+  };
+}
+
+function buildRepoCatalogItems(targetBranchId, repos = [], lifecycleEntries = {}, items = [], photoMap = null, curDateStr = '') {
+  const isAll = !targetBranchId || targetBranchId === 'ALL';
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const refDate = curDateStr || new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+  const dNow = new Date(`${refDate}T00:00:00Z`);
+  const round50 = (v) => Math.max(0, Math.round((Number(v) || 0) / 50) * 50);
+  const out = [];
+  let seq = 0;
+
+  for (const r of repos || []) {
+    const bid = String(r.branch_id || '').trim();
+    if (!isAll && bid !== targetBranchId) continue;
+    const acctUpper = String(r.account_no || r.item || '').trim().toUpperCase();
+    const rDate = String(r.repo_date || '').slice(0, 10);
+    const repoKey = `${bid}::${acctUpper}::${rDate}`;
+    if (lifecycleEntries[repoKey]?.status !== 'in_inventory') continue;
+
+    const assets = resolveRepoCatalogAssets(r.item, items, photoMap);
+    const matchedSrp = Number(assets.srpProd?.base_price) || 0;
+    const refSrp = matchedSrp > 0 ? matchedSrp : (Number(r.amount) || 0);
+    if (refSrp <= 0) continue;
+
+    const exactCost = Number(assets.srpProd?.cost_price || assets.srpProd?.cost_ab || assets.srpProd?.cost_ak || assets.srpProd?.cost_online || 0) || 0;
+    const dRepo = rDate ? new Date(`${rDate}T00:00:00Z`) : dNow;
+    const daysOnDisplay = Math.max(0, Math.round((dNow - dRepo) / 86400000));
+    const cappedMonths = Math.min(3, Math.floor(daysOnDisplay / 30));
+    const baseRepoSrp = round50(Math.max(500, refSrp - Math.max(500, refSrp * 0.20)));
+    const monthlyStep = round50(Math.min(1000, Math.max(250, baseRepoSrp * 0.05)));
+    const floorSrp = round50(Math.max(refSrp * 0.50, exactCost > 0 ? exactCost * 0.65 : 0));
+    const suggestedSrp = Math.max(floorSrp, baseRepoSrp - monthlyStep * cappedMonths);
+    const discountRate = bid === 'br-bonifacio' ? 0.03 : 0.05;
+    const cashPrice = round50(suggestedSrp * (1 - discountRate));
+
+    const slugAcct = acctUpper.replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || `IDX${seq}`;
+    seq++;
+    out.push({
+      productId: `repo-${bid}-${slugAcct}-${rDate || seq}`,
+      repoKey,
+      repoBranchId: bid,
+      repoBranchName: branchNames[bid] || bid,
+      repoDate: rDate,
+      accountNo: r.account_no || '',
+      sku: r.account_no || 'REPO',
+      brand: assets.brand,
+      model: assets.displayModel,
+      name: `${assets.brand} ${assets.displayModel}`,
+      productType: 'Cellphones',
+      lifecycleStatus: 'Active',
+      basePrice: suggestedSrp,
+      cashPrice,
+      imageUrl: assets.imageUrl,
+      imageUrls: assets.imageUrls,
+      photoTargetId: assets.photoTargetId,
+      isVisible: true,
+      branchAvailable: 1,
+      otherBranches: [],
+      isRepo: true,
+    });
+  }
+  return out;
 }
 
 async function staticGhApi(url, opts = {}) {
@@ -1885,7 +2082,12 @@ async function staticGhApi(url, opts = {}) {
   }
   const catMatch = pathname.match(/^\/api\/catalog\/branch\/([^/]+)$/);
   if (catMatch) {
-    await ensureGhChunk(bundle, 'inventory');
+    const [, workerLc, workerRec] = await Promise.all([
+      ensureGhChunk(bundle, 'inventory'),
+      fetchWorkerState('repo_lifecycle', false).catch(() => null),
+      bundle.allRepos?.length ? Promise.resolve(null) : fetchWorkerLiveReceivables(false).catch(() => null),
+    ]);
+    if (workerRec) applyWorkerReceivablesToBundle(bundle, workerRec);
     const branchId = catMatch[1];
     const isAll = branchId === 'ALL';
     const branch = isAll ? { id: 'ALL', name: 'All Branches', cash_discount_pct: 5 } : bundle.inventory.branches.find((b) => b.id === branchId);
@@ -1910,6 +2112,11 @@ async function staticGhApi(url, opts = {}) {
         isVisible: ruleMap.has(p.id) ? ruleMap.get(p.id) : true, branchAvailable,
       };
     });
+    const localLc = typeof getRepoLifecycleMap === 'function' ? getRepoLifecycleMap() : {};
+    const mergedLc = { ...localLc, ...(workerLc?.entries || {}) };
+    const mergedPhotos = { ...(bundle._workerPhotos || {}), ...(typeof getLocalPhotoOverrides === 'function' ? getLocalPhotoOverrides() : {}) };
+    const repoCatalog = buildRepoCatalogItems(branchId, bundle.allRepos || [], mergedLc, bundle.inventory.items, mergedPhotos, manilaTodayClient());
+    catalog.push(...repoCatalog);
     return { branch, catalog, installmentRates: bundle.installmentRates?.length ? bundle.installmentRates : DEFAULT_INSTALLMENT_RATES };
   }
   if (pathname === '/api/activity') {
@@ -2622,6 +2829,8 @@ function renderPhotoEditor() {
       if (msg) msg.textContent = statusText;
       renderInventory();
       if (state.selectedCustomerId) await loadCustomerCatalog(state.selectedCustomerId);
+      if (state.activeTab === 'catalogs' && typeof loadBranchCatalog === 'function') loadBranchCatalog().catch(() => {});
+      if ((state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) && typeof renderRepoPricingTool === 'function') renderRepoPricingTool();
       renderPhotoEditor();
     } catch (err) {
       if (msg) msg.textContent = err.message;
@@ -2710,6 +2919,8 @@ document.getElementById('addPhotoBtn')?.addEventListener('click', async () => {
     msg.textContent = 'Photo added!';
     renderInventory();
     if (state.selectedCustomerId) await loadCustomerCatalog(state.selectedCustomerId);
+    if (state.activeTab === 'catalogs' && typeof loadBranchCatalog === 'function') loadBranchCatalog().catch(() => {});
+    if ((state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) && typeof renderRepoPricingTool === 'function') renderRepoPricingTool();
     renderPhotoEditor();
   } catch (err) {
     msg.textContent = err.message;
@@ -2757,6 +2968,8 @@ document.getElementById('photoFileInput')?.addEventListener('change', async (e) 
     if (msg) msg.textContent = 'Photo uploaded & saved online!';
     renderInventory();
     if (state.selectedCustomerId) await loadCustomerCatalog(state.selectedCustomerId);
+    if (state.activeTab === 'catalogs' && typeof loadBranchCatalog === 'function') loadBranchCatalog().catch(() => {});
+    if ((state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) && typeof renderRepoPricingTool === 'function') renderRepoPricingTool();
     renderPhotoEditor();
   } catch (err) {
     if (msg) msg.textContent = err.message;
@@ -8649,6 +8862,7 @@ function renderBranchCatalog() {
 
   const filtered = catalog
     .filter((item) => {
+      if (isEditMode && item.isRepo) return false;
       if (pType !== 'ALL' && item.productType !== pType) return false;
       if (!includeUnavail && item.branchAvailable <= 0) return false;
       if (!showHidden && !item.isVisible) return false;
@@ -8658,11 +8872,14 @@ function renderBranchCatalog() {
       return true;
     })
     .sort((a, b) => {
+      const rankDiff = (a.isRepo ? 1 : 0) - (b.isRepo ? 1 : 0);
+      if (!isEditMode && rankDiff !== 0) return rankDiff;
       const diff = (Number(a.basePrice) || 0) - (Number(b.basePrice) || 0);
       return (priceSortAsc ? diff : -diff) || a.model.localeCompare(b.model);
     });
 
   const visibleCount = filtered.filter((i) => i.isVisible).length;
+  const repoCount = filtered.filter((i) => i.isRepo).length;
   const selectAllEl = document.getElementById('catSelectAllVisible');
   if (selectAllEl) {
     selectAllEl.checked = filtered.length > 0 && visibleCount === filtered.length;
@@ -8671,7 +8888,7 @@ function renderBranchCatalog() {
   state.lastFilteredCatalogIds = filtered.map((i) => i.productId);
   document.getElementById('catalogBranchMeta').textContent = isEditMode
     ? `${branch.name} Catalog (Edit Mode) • ${fmtNum(filtered.length)} model(s) shown • ${fmtNum(visibleCount)} visible to customers`
-    : `${branch.name} Customer Catalog • ${fmtNum(filtered.length)} available model(s)`;
+    : `${branch.name} Customer Catalog • ${fmtNum(filtered.length)} available model(s)${repoCount > 0 ? ` • ${fmtNum(repoCount)} repo` : ''}`;
 
   const BRAND_ORDER = [
     'infinix', 'tecno', 'realme', 'itel', 'redmi', 'vivo',
@@ -8748,25 +8965,29 @@ function renderBranchCatalog() {
     }
 
     const displayItems = activeBrand === 'ALL' ? filtered : (groups.get(activeBrand) || []);
-    const cashPct = branch && /bonifacio/i.test(branch.name) ? 3 : 5;
+    const fallbackCashPct = branch && /bonifacio/i.test(branch.name) ? 3 : 5;
     grid.className = 'shopee-grid';
     grid.innerHTML = displayItems
       .map((item) => {
         const theme = BRAND_THEMES[(item.brand || '').toLowerCase()] || { label: item.brand || '', accent: '#e7c55f' };
         const brandLabel = (item.brand || '').toLowerCase() === 'apple' ? 'Apple' : theme.label;
+        const itemCashPct = item.isRepo && item.repoBranchId === 'br-bonifacio' ? 3 : fallbackCashPct;
         const mo4 = calc4MoAmortization(item.basePrice, installmentRates);
         const imgHtml = item.imageUrl
           ? `<img src="${item.imageUrl}" alt="${item.name}" loading="lazy" />`
-          : `<div style="font-size:40px;color:var(--gold);">📱</div>`;
+          : (item.isRepo ? renderAppRepoBrandThumb(item.brand) : `<div style="font-size:40px;color:var(--gold);">📱</div>`);
         const installBanner = mo4 > 0
           ? `<div class="shopee-badge-installment"><span>4-Mo Est</span><span>${fmtCurrency(mo4)}/mo</span></div>`
           : '';
+        const availBadge = item.isRepo
+          ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;">${branch?.id === 'ALL' && item.repoBranchName ? `Repo • ${item.repoBranchName}` : 'Repo Unit'}</span>`
+          : `<span class="shopee-badge-avail">Available</span>`;
         return `
           <div class="shopee-card" data-calc-id="${item.productId}">
             <div class="shopee-thumb">
               ${imgHtml}
               <span class="shopee-badge-brand" style="color:${theme.accent};">${brandLabel}</span>
-              <span class="shopee-badge-avail">Available</span>
+              ${availBadge}
               ${installBanner}
             </div>
             <div class="shopee-body">
@@ -8774,7 +8995,7 @@ function renderBranchCatalog() {
               <div>
                 <div class="shopee-price-row">
                   <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
-                  <span class="shopee-discount-pill">-${cashPct}% Cash</span>
+                  <span class="shopee-discount-pill">-${itemCashPct}% Cash</span>
                 </div>
                 <div class="shopee-srp-sub">
                   <span>SRP ${fmtCurrency(item.basePrice)}</span>
@@ -9039,6 +9260,9 @@ function renderCalcModalPhoto() {
   if (!photos.length) {
     img.classList.add('hidden');
     img.removeAttribute('src');
+    noImg.innerHTML = calcModalState.item?.isRepo
+      ? renderAppRepoBrandThumb(calcModalState.item.brand, false)
+      : '📱';
     noImg.classList.remove('hidden');
     zoomBtn.classList.add('hidden');
     nav.classList.add('hidden');
@@ -9166,7 +9390,14 @@ function openCustomerCalcModal(item, branch, installmentRates) {
   calcModalState.selectedMonths = 4;
 
   document.getElementById('calcModalTitle').textContent = `${item.brand ? item.brand + ' ' : ''}${item.model}`;
-  document.getElementById('calcModalSub').textContent = `${branch ? branch.name : ''} • ${item.branchAvailable > 0 ? 'Available' : 'Out of stock'}`;
+  const subEl = document.getElementById('calcModalSub');
+  if (item.isRepo) {
+    subEl.textContent = `${branch ? branch.name : (item.repoBranchName || '')} • Repo Unit • Available`;
+    subEl.style.color = '#fdba74';
+  } else {
+    subEl.textContent = `${branch ? branch.name : ''} • ${item.branchAvailable > 0 ? 'Available' : 'Out of stock'}`;
+    subEl.style.color = '';
+  }
   document.getElementById('calcSrpText').textContent = fmtCurrency(srp);
   document.getElementById('calcCashText').textContent = `${fmtCurrency(item.cashPrice)} (${cashDiscountPct}% off)`;
   document.getElementById('calcMinDpText').textContent = `Min DP: ${fmtCurrency(minDp)}`;
@@ -17198,9 +17429,11 @@ async function renderRepoPricingTool() {
       + (finalCount > 0 ? ` • <strong style="color:#fbbf24;">${finalCount} at 3+ mos → Cashier Final</strong>` : '');
   }
 
+  const photoMap = { ...(ghBundleCache?._workerPhotos || {}), ...(typeof getLocalPhotoOverrides === 'function' ? getLocalPhotoOverrides() : {}) };
   tbody.innerHTML = filtered.length
     ? filtered.map((r) => {
         const ev = evaluateRepoUnitLoss(r, r.lifecycleStatus, r);
+        const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
         const stageBadge = r.lifecycleStatus === 'sold'
           ? `<span class="badge" style="background:rgba(148,163,184,0.16);color:#cbd5e1;">Sold${r.lifecycleEntry?.byRole ? ` · ${r.lifecycleEntry.byRole}` : ''}</span>`
           : r.lifecycleStatus === 'damaged'
@@ -17220,6 +17453,9 @@ async function renderRepoPricingTool() {
         const resaleHint = r.resaleMatch
           ? `<div class="small" style="color:#4ade80;">Hint: Web AB (REPO) sale ${r.resaleMatch.sale_date}${r.resaleMatch.account_no ? ` • ${r.resaleMatch.account_no}` : ` • ${fmtCurrency(r.resaleMatch.amount)}`}</div>`
           : '';
+        const thumbBox = assets.imageUrl
+          ? `<img src="${assets.imageUrl}" alt="${assets.brand}" class="repo-calc-open" data-repo-key="${r.repoKey}" style="width:36px;height:36px;object-fit:cover;border-radius:6px;cursor:pointer;flex-shrink:0;border:1px solid var(--border-soft);" title="Tap to view photo & installment terms" />`
+          : `<div class="repo-calc-open" data-repo-key="${r.repoKey}" style="width:36px;height:36px;border-radius:6px;overflow:hidden;cursor:pointer;flex-shrink:0;border:1px solid var(--border-soft);" title="Tap to view installment terms">${renderAppRepoBrandThumb(assets.brand, true)}</div>`;
         const glColor = ev.gainLoss >= 0 ? 'var(--green)' : 'var(--danger)';
         const glSign = ev.gainLoss >= 0 ? '+' : '−';
         const gainLossCell = isOwnerView
@@ -17237,7 +17473,16 @@ async function renderRepoPricingTool() {
             <td>${branchNames[r.branch_id] || r.branch_id}</td>
             <td>${r.repo_date || ''}</td>
             <td><strong style="color:var(--gold-bright);white-space:nowrap;">${r.account_no || '—'}</strong><div class="small muted">Orig. Order #</div></td>
-            <td><strong>${r.cleanModel}</strong><div class="small muted">${r.customer_name || ''}</div>${resaleHint}</td>
+            <td>
+              <div style="display:flex;align-items:center;gap:8px;">
+                ${thumbBox}
+                <div style="min-width:0;">
+                  <strong class="repo-calc-open" data-repo-key="${r.repoKey}" style="cursor:pointer;" title="Tap to view photo & installment terms">${r.cleanModel}</strong>
+                  <div class="small muted">${r.customer_name || ''}</div>
+                  ${resaleHint}
+                </div>
+              </div>
+            </td>
             <td class="${isOwnerView ? '' : 'hidden'}">${fmtCurrency(r.amount)}</td>
             <td class="repo-amort-cell${isOwnerView ? '' : ' hidden'}" data-ov-key="${r.amortOvKey}" data-cur-amort="${r.ciAmort}" data-label="${r.cleanModel.replace(/"/g, '&quot;')}" style="cursor:pointer;text-decoration:underline dotted;color:#93c5fd;" title="Click to reconcile 1-month amortization included in CI Target"><strong>${fmtCurrency(r.ciAmort)}</strong><div class="small muted">${r.amortSource}</div></td>
             <td>${r.currentNewSrp > 0 ? fmtCurrency(r.currentNewSrp) : '<span class="muted">Not matched</span>'}</td>
@@ -17245,11 +17490,56 @@ async function renderRepoPricingTool() {
             <td style="color:var(--green);"><strong>${fmtCurrency(r.suggestedSrp)}</strong></td>
             <td style="color:var(--gold-bright);"><strong>${fmtCurrency(r.cashPrice)}</strong></td>
             ${gainLossCell}
-            <td>${stageBadge}</td>
+            <td>
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                ${stageBadge}
+                <button type="button" class="secondary repo-calc-open" data-repo-key="${r.repoKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:var(--gold);color:var(--gold-bright);" title="Show brand photo & installment terms (4/6/9/12 mos)">📲 Terms</button>
+                ${isOwnerView && assets.photoTargetId ? `<button type="button" class="secondary repo-photo-edit" data-pid="${assets.photoTargetId}" style="padding:2px 6px;font-size:10.5px;min-height:0;" title="Upload/edit unit photo">📷</button>` : ''}
+              </div>
+            </td>
           </tr>
         `;
       }).join('')
     : `<tr><td colspan="${isOwnerView ? 13 : 9}" class="muted">No repo units found for this filter. Switch status filter to "All Statuses" to see Sold/Damaged history.</td></tr>`;
+
+  tbody.querySelectorAll('.repo-calc-open').forEach((el) => {
+    el.addEventListener('click', () => {
+      const r = filtered.find((x) => x.repoKey === el.dataset.repoKey);
+      if (!r) return;
+      const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
+      const bObj = {
+        id: r.branch_id,
+        name: branchNames[r.branch_id] || r.branch_id,
+        cash_discount_pct: r.branch_id === 'br-bonifacio' ? 3 : 5,
+      };
+      const rates = state.installmentRates?.length
+        ? state.installmentRates
+        : (ghBundleCache?.installmentRates?.length ? ghBundleCache.installmentRates : DEFAULT_INSTALLMENT_RATES);
+      openCustomerCalcModal(
+        {
+          productId: `repo-${r.repoKey}`,
+          brand: assets.brand,
+          model: assets.displayModel,
+          name: `${assets.brand} ${assets.displayModel}`,
+          basePrice: r.suggestedSrp,
+          cashPrice: r.cashPrice,
+          imageUrl: assets.imageUrl,
+          imageUrls: assets.imageUrls,
+          branchAvailable: r.lifecycleStatus === 'damaged' ? 0 : 1,
+          isRepo: true,
+        },
+        bObj,
+        rates
+      );
+    });
+  });
+
+  tbody.querySelectorAll('.repo-photo-edit').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (btn.dataset.pid && typeof openAdminPhotoModal === 'function') openAdminPhotoModal(btn.dataset.pid);
+    });
+  });
 
   tbody.querySelectorAll('.repo-amort-cell').forEach((cell) => {
     cell.addEventListener('click', () => {

@@ -14,6 +14,172 @@ const BRANCHES = [
 ];
 
 const PORTAL_BASE = 'https://app.abgadgetz.com.ph';
+const AB_WORKER_URL = 'https://ab-gadgetz-worker.ab-gadgetz-worker.workers.dev';
+
+async function fetchWorkerStateBuild(key, timeoutMs = 6000) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(`${AB_WORKER_URL}/api/state/${encodeURIComponent(key)}?_=${Date.now()}`, {
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+const CANON_REPO_BRANDS = {
+  INFINIX: 'Infinix', TECNO: 'Tecno', REALME: 'Realme', ITEL: 'Itel',
+  REDMI: 'Redmi', VIVO: 'Vivo', HONOR: 'Honor', SAMSUNG: 'Samsung',
+  NUBIA: 'Nubia', ZTE: 'ZTE', POCO: 'Poco', OPPO: 'Oppo', APPLE: 'Apple',
+};
+
+function canonRepoBrand(raw, fallbackBrand = '') {
+  const up = String(raw || '').trim().toUpperCase();
+  if (up && CANON_REPO_BRANDS[up]) return CANON_REPO_BRANDS[up];
+  if (up && up !== 'OTHER') return String(raw).trim();
+  const u = String(fallbackBrand || '').toUpperCase();
+  if (/\b(IPHONE|IPAD|APPLE)\b/.test(u)) return 'Apple';
+  if (/\bGALAXY\b|\bSAMSUNG\b/.test(u)) return 'Samsung';
+  if (/\b(XIAOMI|REDMI)\b/.test(u)) return 'Redmi';
+  for (const [k, label] of Object.entries(CANON_REPO_BRANDS)) {
+    if (u.includes(k)) return label;
+  }
+  return 'Other';
+}
+
+function buildRepoCatalogEntriesForBranch(branchObj, allRepos, lifecycleEntries, products, branchPrice, photoOverrides, todayIso) {
+  const entries = [];
+  if (!Array.isArray(allRepos) || !lifecycleEntries) return entries;
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const stripSpecs = (s) => String(s || '')
+    .replace(/\b\d{1,2}\s*\/\s*\d{2,4}\s*(?:GB)?\b/gi, '')
+    .replace(/\b(32|64|128|256|512|1024)\s*GB\b/gi, '')
+    .replace(/\b(5G|4G)\b/gi, '');
+  const normToks = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const round50 = (v) => Math.max(0, Math.round((Number(v) || 0) / 50) * 50);
+  const getProdUrls = (p) => {
+    if (!p) return [];
+    if (Array.isArray(photoOverrides?.[p.id]) && photoOverrides[p.id].length) return photoOverrides[p.id].filter(Boolean);
+    return String(p.image_urls || '').split(/[|\r\n]+/).map((u) => u.trim()).filter(Boolean);
+  };
+  const dNow = new Date(`${todayIso}T00:00:00Z`);
+  const discountRate = (Number(branchObj.cash_discount_pct) || 5) / 100;
+  let seq = 0;
+
+  for (const r of allRepos) {
+    const acctUpper = String(r.account_no || r.item || '').trim().toUpperCase();
+    const rDate = String(r.repo_date || '').slice(0, 10);
+    const repoKey = `${String(r.branch_id || '').trim()}::${acctUpper}::${rDate}`;
+    if (lifecycleEntries[repoKey]?.status !== 'in_inventory') continue;
+
+    const cleanModel = String(r.item || '')
+      .replace(/ACCT\s*#.*$/i, '')
+      .replace(/\(REPO\)|\bREPO\b|REPAIRED\s*UNIT/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const target = normToks(cleanModel);
+    const targetCore = normToks(stripSpecs(cleanModel));
+    const tTokens = target.split(' ').filter(Boolean);
+    const cTokens = targetCore.split(' ').filter(Boolean);
+
+    let srpProd = null;
+    let srpScore = 0;
+    let photoProd = null;
+    let photoScore = 0;
+
+    for (const p of products) {
+      const pn = String(p.name || p.model || '').toUpperCase();
+      if (/REPO|LDU|REPAIRED|FREEBIE|FREE\b|DEMO\b/i.test(pn)) continue;
+      const fullLabel = pn.startsWith(String(p.brand || '').toUpperCase()) ? pn : `${p.brand || ''} ${pn}`.trim();
+      const pNorm = normToks(fullLabel);
+      const pCore = normToks(stripSpecs(fullLabel));
+      const pPrice = branchPrice.get(`${r.branch_id}::${p.id}`) ?? branchPrice.get(`${branchObj.id}::${p.id}`) ?? (Number(p.base_price) || 0);
+
+      if (pPrice > 0) {
+        let sScore = 0;
+        if (pNorm === target || normToks(pn) === target) sScore = 2;
+        else {
+          let hits = 0;
+          for (const tok of tTokens) if (pNorm.includes(tok)) hits++;
+          const candScore = hits / Math.max(tTokens.length || 1, normToks(pn).split(' ').filter(Boolean).length || 1);
+          if (hits >= Math.min(2, tTokens.length) && candScore >= 0.5) sScore = candScore;
+        }
+        if (sScore > srpScore) {
+          srpScore = sScore;
+          srpProd = p;
+        }
+      }
+
+      const urls = getProdUrls(p);
+      if (urls.length > 0 && (p.product_type || 'Cellphones') === 'Cellphones') {
+        let pScore = 0;
+        if (pNorm === target || normToks(pn) === target) pScore = 10;
+        else if (targetCore && pCore === targetCore) pScore = 8;
+        else {
+          const coreWords = pCore.split(' ').filter(Boolean);
+          let cHits = 0;
+          for (const tok of cTokens) if (coreWords.includes(tok)) cHits++;
+          const ratio = cHits / Math.max(cTokens.length || 1, coreWords.length || 1);
+          if (cHits >= Math.min(2, cTokens.length) && ratio >= 0.78) pScore = ratio;
+        }
+        if (pScore > photoScore) {
+          photoScore = pScore;
+          photoProd = p;
+        }
+      }
+    }
+
+    const brand = canonRepoBrand(srpProd?.brand || photoProd?.brand, cleanModel);
+    const repoPhotoOverride = Array.isArray(photoOverrides?.[`repo::${target}`]) ? photoOverrides[`repo::${target}`].filter(Boolean) : [];
+    const srpProdUrls = getProdUrls(srpProd);
+    const matchedPhotoUrls = (photoProd && canonRepoBrand(photoProd.brand, photoProd.name) === brand) ? getProdUrls(photoProd) : [];
+    const imageUrls = repoPhotoOverride.length ? repoPhotoOverride : (srpProdUrls.length ? srpProdUrls : matchedPhotoUrls);
+
+    const webAmt = Number(r.amount) || 0;
+    const matchedSrp = srpProd ? (branchPrice.get(`${r.branch_id}::${srpProd.id}`) ?? Number(srpProd.base_price) ?? 0) : 0;
+    const refSrp = matchedSrp > 0 ? matchedSrp : webAmt;
+    if (refSrp <= 0) continue;
+
+    const exactCost = Number(srpProd?.cost_price || srpProd?.cost_ab || srpProd?.cost_ak || srpProd?.cost_online || 0) || 0;
+    const dRepo = rDate ? new Date(`${rDate}T00:00:00Z`) : dNow;
+    const daysOnDisplay = Math.max(0, Math.round((dNow - dRepo) / 86400000));
+    const cappedMonths = Math.min(3, Math.floor(daysOnDisplay / 30));
+    const baseRepoSrp = round50(Math.max(500, refSrp - Math.max(500, refSrp * 0.20)));
+    const monthlyStep = round50(Math.min(1000, Math.max(250, baseRepoSrp * 0.05)));
+    const floorSrp = round50(Math.max(refSrp * 0.50, exactCost > 0 ? exactCost * 0.65 : 0));
+    const suggestedSrp = Math.max(floorSrp, baseRepoSrp - monthlyStep * cappedMonths);
+    const cashPrice = round50(suggestedSrp * (1 - discountRate));
+
+    const slugAcct = acctUpper.replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || `IDX${seq}`;
+    seq++;
+    const isLocal = r.branch_id === branchObj.id;
+    entries.push({
+      productId: `repo-${r.branch_id}-${slugAcct}-${rDate || seq}`,
+      repoKey,
+      repoBranchId: r.branch_id,
+      repoBranchName: branchNames[r.branch_id] || r.branch_id,
+      repoDate: rDate,
+      accountNo: r.account_no || '',
+      brand,
+      model: `${cleanModel} (Repo)`,
+      name: `${cleanModel} (Repo)`,
+      productType: 'Cellphones',
+      basePrice: suggestedSrp,
+      cashPrice,
+      imageUrl: imageUrls[0] || '',
+      imageUrls,
+      branchAvailable: isLocal ? 1 : 0,
+      otherBranches: isLocal ? [] : [branchNames[r.branch_id] || r.branch_id],
+      isRepo: true,
+    });
+  }
+  return entries;
+}
 
 async function fetchWithRetry(url, options = {}, attempts = 3) {
   let lastErr;
@@ -1202,9 +1368,16 @@ async function main() {
 
   const rawHtml = fs.readFileSync(path.join(publicDir, 'catalog.html'), 'utf8');
   const photoOverridesPath = path.join(publicDir, 'product-photos.json');
-  const photoOverrides = fs.existsSync(photoOverridesPath)
+  const filePhotoOverrides = fs.existsSync(photoOverridesPath)
     ? (JSON.parse(fs.readFileSync(photoOverridesPath, 'utf8'))?.photos || {})
     : {};
+  const [workerPhotosRes, workerLifecycleRes] = await Promise.all([
+    fetchWorkerStateBuild('product_photos'),
+    fetchWorkerStateBuild('repo_lifecycle'),
+  ]);
+  const photoOverrides = { ...filePhotoOverrides, ...(workerPhotosRes?.photos || {}) };
+  const repoLifecycleEntries = workerLifecycleRes?.entries && typeof workerLifecycleRes.entries === 'object' ? workerLifecycleRes.entries : {};
+  const todayBuildIso = manilaDateDaysAgo(0);
   const preOrderPath = path.join(publicDir, 'preorder-units.json');
   const preOrderUnits = fs.existsSync(preOrderPath)
     ? (JSON.parse(fs.readFileSync(preOrderPath, 'utf8'))?.units || [])
@@ -1212,6 +1385,7 @@ async function main() {
   const pcCatalogPath = path.join(publicDir, 'branch-catalogs.json');
   const pcCatalogSnapshot = fs.existsSync(pcCatalogPath) ? JSON.parse(fs.readFileSync(pcCatalogPath, 'utf8')) : null;
   for (const b of BRANCHES) {
+    const repoCatalogItems = buildRepoCatalogEntriesForBranch(b, allRepos, repoLifecycleEntries, products, branchPrice, photoOverrides, todayBuildIso);
     const pcBranch = pcCatalogSnapshot?.[b.slug];
     if (pcBranch && (!liveSynced || process.env.GITHUB_EVENT_NAME === 'push')) {
       if (Array.isArray(pcBranch.catalog)) {
@@ -1221,10 +1395,12 @@ async function main() {
             item.imageUrl = item.imageUrls[0] || '';
           }
         }
+        pcBranch.catalog = [...pcBranch.catalog.filter((x) => !x?.isRepo), ...repoCatalogItems];
       }
+      const bDir = path.join(distDir, b.slug);
       fs.writeFileSync(path.join(distDir, 'data', b.slug + '.json'), JSON.stringify(pcBranch));
-      fs.mkdirSync(path.join(distDir, b.slug), { recursive: true });
-      fs.writeFileSync(path.join(distDir, b.slug, 'index.html'), rawHtml);
+      fs.mkdirSync(bDir, { recursive: true });
+      fs.writeFileSync(path.join(bDir, 'index.html'), rawHtml);
       continue;
     }
     const discountRate = b.cash_discount_pct / 100;
@@ -1291,6 +1467,10 @@ async function main() {
         otherBranches: [],
         isPreOrder: true,
       });
+    }
+
+    for (const rItem of repoCatalogItems) {
+      catalog.push(rItem);
     }
 
     const payload = {

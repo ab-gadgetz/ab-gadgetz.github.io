@@ -19,6 +19,15 @@ const BRAND_THEMES = {
   apple:   { label: 'Apple',   accent: '#f8fafc' },
 };
 
+function renderRepoBrandThumb(brandName, compact = false) {
+  const bKey = String(brandName || '').toLowerCase();
+  const t = BRAND_THEMES[bKey] || { label: brandName || 'PHONE', accent: '#e7c55f' };
+  const wordmark = bKey === 'apple'
+    ? `<svg width="${compact ? 22 : 30}" height="${compact ? 24 : 32}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3"/></svg>`
+    : `<span style="font-weight:900;font-size:${compact ? '15px' : '22px'};letter-spacing:0.6px;">${t.label}</span>`;
+  return `<div style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;background:radial-gradient(circle at 50% 35%, ${t.accent}22 0%, #141922 78%);color:${t.accent};padding:8px;text-align:center;">${wordmark}<span style="font-size:${compact ? '8.5px' : '10px'};font-weight:800;letter-spacing:1px;color:#fed7aa;background:rgba(124,45,18,0.85);padding:2px 7px;border-radius:999px;border:1px solid #f97316;">REPO UNIT</span></div>`;
+}
+
 const pubState = {
   branchSlug: '',
   data: null,
@@ -167,19 +176,26 @@ function renderPublicCatalog() {
       return true;
     })
     .sort((a, b) => {
-      const aRank = (a.branchAvailable || 0) > 0 ? 0 : (a.isPreOrder ? 2 : 1);
-      const bRank = (b.branchAvailable || 0) > 0 ? 0 : (b.isPreOrder ? 2 : 1);
+      const rankOf = (x) => {
+        if ((x.branchAvailable || 0) > 0) return x.isRepo ? 1 : 0;
+        if (x.isPreOrder) return 3;
+        return 2;
+      };
+      const aRank = rankOf(a);
+      const bRank = rankOf(b);
       if (aRank !== bRank) return aRank - bRank;
       const diff = (Number(a.basePrice) || 0) - (Number(b.basePrice) || 0);
       return (asc ? diff : -diff) || a.model.localeCompare(b.model);
     });
 
-  const localAvailCount = filtered.filter((x) => (x.branchAvailable || 0) > 0).length;
+  const localAvailCount = filtered.filter((x) => (x.branchAvailable || 0) > 0 && !x.isRepo).length;
+  const repoCount = filtered.filter((x) => x.isRepo).length;
   const preOrderCount = filtered.filter((x) => x.isPreOrder).length;
-  const otherAvailCount = filtered.length - localAvailCount - preOrderCount;
+  const otherAvailCount = filtered.filter((x) => (x.branchAvailable || 0) <= 0 && !x.isPreOrder && !x.isRepo).length;
   const metaParts = [`${branch.name} Branch`];
-  if (otherAvailCount > 0 || preOrderCount > 0) {
+  if (otherAvailCount > 0 || preOrderCount > 0 || repoCount > 0) {
     metaParts.push(`${fmtNum(localAvailCount)} in stock`);
+    if (repoCount > 0) metaParts.push(`${fmtNum(repoCount)} repo`);
     if (otherAvailCount > 0) metaParts.push(`${fmtNum(otherAvailCount)} at other branches`);
     if (preOrderCount > 0) metaParts.push(`${fmtNum(preOrderCount)} pre-order`);
   } else {
@@ -239,19 +255,22 @@ function renderPublicCatalog() {
       const mo4 = calc4MoAmortization(item.basePrice, installmentRates);
       const imgHtml = item.imageUrl
         ? `<img src="${item.imageUrl}" alt="${item.name}" loading="lazy" />`
-        : `<div style="font-size:40px;color:var(--gold);">📱</div>`;
+        : (item.isRepo ? renderRepoBrandThumb(item.brand) : `<div style="font-size:40px;color:var(--gold);">📱</div>`);
       const installBanner = mo4 > 0
         ? `<div class="shopee-badge-installment"><span>4-Mo Est</span><span>${fmtCurrency(mo4)}/mo</span></div>`
         : '';
       const isComp = pubState.compareIds.includes(item.productId);
       const isLocal = (item.branchAvailable || 0) > 0;
       const isPreOrder = Boolean(item.isPreOrder);
+      const isRepo = Boolean(item.isRepo);
       const otherList = Array.isArray(item.otherBranches) ? item.otherBranches : [];
       const availBadgeHtml = isPreOrder
         ? `<span class="shopee-badge-avail" style="background:#3b0764;color:#e9d5ff;border-color:#a855f7;box-shadow:0 2px 6px rgba(0,0,0,0.45);">Pre-Order</span>`
-        : isLocal
-          ? `<span class="shopee-badge-avail" style="background:rgba(21,25,31,0.92);">Available</span>`
-          : `<span class="shopee-badge-avail" style="background:#15191f;color:#fbbf24;border-color:#fbbf24;box-shadow:0 2px 6px rgba(0,0,0,0.45);">At ${otherList.join(' / ')}</span>`;
+        : isRepo
+          ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;box-shadow:0 2px 6px rgba(0,0,0,0.45);">${isLocal ? 'Repo Unit' : `Repo @ ${otherList.join(' / ')}`}</span>`
+          : isLocal
+            ? `<span class="shopee-badge-avail" style="background:rgba(21,25,31,0.92);">Available</span>`
+            : `<span class="shopee-badge-avail" style="background:#15191f;color:#fbbf24;border-color:#fbbf24;box-shadow:0 2px 6px rgba(0,0,0,0.45);">At ${otherList.join(' / ')}</span>`;
       const hasPrice = Number(item.basePrice) > 0;
       const priceBlockHtml = hasPrice
         ? `
@@ -425,7 +444,7 @@ function openCompareModal() {
           const winMonthly = Number.isFinite(bestMonthly) && e.lowestMonthly === bestMonthly;
           const imgHtml = it.imageUrl
             ? `<img src="${it.imageUrl}" alt="${it.model}" />`
-            : `<span style="font-size:36px;">📱</span>`;
+            : (it.isRepo ? renderRepoBrandThumb(it.brand, true) : `<span style="font-size:36px;">📱</span>`);
           return `
             <div class="compare-col">
               <div class="compare-photo">${imgHtml}</div>
@@ -510,6 +529,9 @@ function renderCalcModalPhoto() {
   if (!photos.length) {
     img.classList.add('hidden');
     img.removeAttribute('src');
+    noImg.innerHTML = calcModalState.item?.isRepo
+      ? renderRepoBrandThumb(calcModalState.item.brand, true)
+      : '📱';
     noImg.classList.remove('hidden');
     zoomBtn.classList.add('hidden');
     nav.classList.add('hidden');
@@ -622,6 +644,11 @@ function openCustomerCalcModal(item, branch, installmentRates) {
   if (item.isPreOrder) {
     subEl.textContent = `Pre-Order • Inquire at ${branch.name} Branch`;
     subEl.style.color = '#e9d5ff';
+  } else if (item.isRepo) {
+    subEl.textContent = (item.branchAvailable || 0) > 0
+      ? `Repo Unit • Available at ${branch.name} Branch`
+      : `Repo Unit • Located at AB-Gadgetz ${otherList.join(' & ')}`;
+    subEl.style.color = '#fdba74';
   } else if ((item.branchAvailable || 0) <= 0 && otherList.length) {
     subEl.textContent = `Out of stock in ${branch.name} • Available at AB-Gadgetz ${otherList.join(' & ')}`;
     subEl.style.color = '#fbbf24';
@@ -919,6 +946,22 @@ async function initPublicCatalog() {
     return;
   }
   const data = await res.json();
+  // Live-filter repo units against Cloudflare D1 repo_lifecycle so Sold/Damaged units vanish immediately
+  if (Array.isArray(data.catalog) && data.catalog.some((x) => x.isRepo && x.repoKey)) {
+    try {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const tmr = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
+      const lcRes = await fetch(`https://ab-gadgetz-worker.ab-gadgetz-worker.workers.dev/api/state/repo_lifecycle?_=${Date.now()}`, ctrl ? { signal: ctrl.signal } : {}).catch(() => null);
+      if (tmr) clearTimeout(tmr);
+      if (lcRes && lcRes.ok) {
+        const lc = await lcRes.json().catch(() => null);
+        const entries = lc?.entries;
+        if (entries && typeof entries === 'object') {
+          data.catalog = data.catalog.filter((it) => !it.isRepo || !it.repoKey || entries[it.repoKey]?.status === 'in_inventory');
+        }
+      }
+    } catch {}
+  }
   pubState.data = data;
   document.title = `${data.branch.name} Catalog`;
   document.getElementById('pubBranchTitle').textContent = `${data.branch.name.toUpperCase()} CATALOG`;
