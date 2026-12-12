@@ -17831,7 +17831,7 @@ async function renderRepoPricingTool() {
   const finalCount = activeForCi.filter((x) => x.needsCashierFinal).length;
 
   if (sumEl) {
-    const depStat = renderDepositedRepoSection(allDeposits, branchFilter, searchQ, pdByAcct, instByAcct, amortOv);
+    const depStat = renderDepositedRepoSection(allDeposits, branchFilter, searchQ, pdByAcct, instByAcct, amortOverrides);
     const netLossSign = activeLossTotals.net >= 0 ? '+' : '−';
     const netLossColor = activeLossTotals.net >= 0 ? 'var(--green)' : 'var(--danger)';
     const netLossPct = activeLossTotals.orig > 0 ? Math.abs((activeLossTotals.net / activeLossTotals.orig) * 100).toFixed(1) : '0.0';
@@ -17846,7 +17846,7 @@ async function renderRepoPricingTool() {
       + (isOwnerView ? ` • <strong>CI Target Amort.: ${fmtCurrency(totalCiAmort)}</strong>` : '')
       + (finalCount > 0 ? ` • <strong style="color:#fbbf24;">${finalCount} at 3+ mos → Cashier Final</strong>` : '');
   } else {
-    renderDepositedRepoSection(allDeposits, branchFilter, searchQ, pdByAcct, instByAcct, amortOv);
+    renderDepositedRepoSection(allDeposits, branchFilter, searchQ, pdByAcct, instByAcct, amortOverrides);
   }
 
   const photoMap = { ...(ghBundleCache?._workerPhotos || {}), ...(typeof getLocalPhotoOverrides === 'function' ? getLocalPhotoOverrides() : {}) };
