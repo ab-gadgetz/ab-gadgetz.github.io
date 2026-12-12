@@ -52,6 +52,21 @@ function canonRepoBrand(raw, fallbackBrand = '') {
   return 'Other';
 }
 
+const isRepoProductEntry = (p) => {
+  if (!p) return false;
+  if (p.isRepo) return true;
+  const cat = String(p.category || '').trim();
+  const sku = String(p.sku || '').trim();
+  const codes = String(p.website_codes || p.websiteCodes || '').trim();
+  const name = String(p.name || '').trim();
+  const model = String(p.model || '').trim();
+  return /^REPO$/i.test(cat)
+    || /\bREPO-\d+/i.test(sku)
+    || /\bREPO-\d+/i.test(codes)
+    || /\(\s*(?:REPAIRED|REPO)\s*\)|\bREPO\b\s*$/i.test(name)
+    || /\(\s*(?:REPAIRED|REPO)\s*\)|\bREPO\b\s*$/i.test(model);
+};
+
 function buildRepoCatalogEntriesForBranch(branchObj, allRepos, lifecycleEntries, products, branchPrice, photoOverrides, todayIso) {
   const entries = [];
   if (!Array.isArray(allRepos) || !lifecycleEntries) return entries;
@@ -1439,7 +1454,7 @@ async function main() {
             item.imageUrl = item.imageUrls[0] || '';
           }
         }
-        pcBranch.catalog = [...pcBranch.catalog.filter((x) => !x?.isRepo), ...repoCatalogItems];
+        pcBranch.catalog = [...pcBranch.catalog.filter((x) => !x?.isRepo && !isRepoProductEntry(x)), ...repoCatalogItems];
       }
       const bDir = path.join(distDir, b.slug);
       fs.writeFileSync(path.join(distDir, 'data', b.slug + '.json'), JSON.stringify(pcBranch));
@@ -1451,6 +1466,7 @@ async function main() {
     const catalogId = `cat-${b.id}`;
     const catalog = [];
     for (const p of products) {
+      if (isRepoProductEntry(p)) continue;
       if ((p.lifecycle_status || 'Active') === 'Discontinued') continue;
       const ruleKey = `${catalogId}::${p.id}`;
       const isVisible = ruleMap.has(ruleKey) ? ruleMap.get(ruleKey) : true;

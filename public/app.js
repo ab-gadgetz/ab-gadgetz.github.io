@@ -34,6 +34,21 @@ const isFreebieAccessory = (item) => {
   return p <= 5;
 };
 
+const isRepoInventoryItem = (item) => {
+  if (!item) return false;
+  if (item.isRepo) return true;
+  const cat = String(item.category || '').trim();
+  const sku = String(item.sku || '').trim();
+  const codes = String(item.website_codes || item.websiteCodes || '').trim();
+  const name = String(item.name || '').trim();
+  const model = String(item.model || '').trim();
+  return /^REPO$/i.test(cat)
+    || /\bREPO-\d+/i.test(sku)
+    || /\bREPO-\d+/i.test(codes)
+    || /\(\s*(?:REPAIRED|REPO)\s*\)|\bREPO\b\s*$/i.test(name)
+    || /\(\s*(?:REPAIRED|REPO)\s*\)|\bREPO\b\s*$/i.test(model);
+};
+
 const DEFAULT_INSTALLMENT_RATES = [
   { months: 4, monthly_rate: 0.09 },
   { months: 6, monthly_rate: 0.08 },
@@ -2105,6 +2120,7 @@ async function staticGhApi(url, opts = {}) {
     await ensureGhChunk(bundle, 'inventory');
     const reorderSuggestions = [];
     for (const item of bundle.inventory.items) {
+      if (isRepoInventoryItem(item)) continue;
       if (item.lifecycle_status !== 'Active') continue;
       for (const b of bundle.inventory.branches) {
         const cell = item.byBranch[b.id];
@@ -2159,7 +2175,9 @@ async function staticGhApi(url, opts = {}) {
       ruleMap.set(r.product_id, prev === undefined ? Boolean(r.is_visible) : prev || Boolean(r.is_visible));
     }
     const discountRate = ((branch?.cash_discount_pct || 5) / 100);
-    const catalog = bundle.inventory.items.map((p) => {
+    const catalog = bundle.inventory.items
+      .filter((p) => !isRepoInventoryItem(p))
+      .map((p) => {
       const branchAvailable = isAll
         ? bundle.inventory.branches.reduce((s, b) => s + (p.byBranch[b.id]?.qtyAvailable || 0), 0)
         : (p.byBranch[branchId]?.qtyAvailable || 0);
@@ -2611,7 +2629,7 @@ function populateSelects() {
     if (gb) gb.value = state.userBranchId;
   }
 
-  const cats = [...new Set(items.map((i) => i.brand || i.category))].sort();
+  const cats = [...new Set(items.filter((i) => !isRepoInventoryItem(i)).map((i) => i.brand || i.category))].sort();
   const catSel = document.getElementById('invCategory');
   const curCat = catSel.value;
   catSel.innerHTML = '<option value="">All Brands / Categories</option>' +
@@ -3132,6 +3150,7 @@ function renderInventory() {
 
   const scopedItems = [];
   for (const item of items) {
+    if (isRepoInventoryItem(item)) continue;
     const itemType = item.product_type || 'Cellphones';
     if (!selectedTypes.includes(itemType)) continue;
 
@@ -3570,6 +3589,7 @@ function renderHealth() {
 
   const alerts = [];
   for (const item of state.inventory.items) {
+    if (isRepoInventoryItem(item)) continue;
     if (item.lifecycle_status !== 'Active') continue;
     for (const b of branches) {
       const cell = item.byBranch[b.id];
@@ -3613,6 +3633,7 @@ function computeStockSwapSuggestions({ typeFilter = 'Cellphones', targetBranchId
   const suggestions = [];
 
   for (const item of items) {
+    if (isRepoInventoryItem(item)) continue;
     if ((item.lifecycle_status || 'Active') !== 'Active') continue;
     const pType = item.product_type || 'Cellphones';
     if (typeFilter !== 'ALL' && pType !== typeFilter) continue;
@@ -4348,6 +4369,7 @@ function buildRestockDraftPlan() {
   const candidates = [];
   const obsoleteList = [];
   for (const item of items) {
+    if (isRepoInventoryItem(item)) continue;
     if ((item.lifecycle_status || 'Active') !== 'Active') continue;
     const pType = item.product_type || 'Cellphones';
     if (typeFilter !== 'ALL' && pType !== typeFilter) continue;
@@ -7945,7 +7967,7 @@ function renderCostCompareTool() {
   if (abBadge) {
     abBadge.textContent = abCatCount > 0 ? `(${abCatCount} • ${state.abSupplierCatalog?.stockDate || 'Nov 23'})` : '';
   }
-  const abSubjCount = (state.inventory?.items || []).filter((it) => it.lifecycle_status === 'Subject to Phaseout').length;
+  const abSubjCount = (state.inventory?.items || []).filter((it) => !isRepoInventoryItem(it) && it.lifecycle_status === 'Subject to Phaseout').length;
   const abPhasedBadge = document.getElementById('abPhaseoutTrackerBadge');
   if (abPhasedBadge) {
     abPhasedBadge.textContent = abSubjCount > 0 ? `(${abSubjCount})` : '';
@@ -7971,6 +7993,7 @@ function renderCostCompareTool() {
   const supplierWins = { 'AB Main Supplier': 0, 'A&K': 0, 'Online Purchase': 0 };
 
   for (const item of items) {
+    if (isRepoInventoryItem(item)) continue;
     if (!['Active', 'Subject to Phaseout'].includes(item.lifecycle_status || 'Active')) continue;
     const pType = item.product_type || 'Cellphones';
     if (typeFilter !== 'ALL' && pType !== typeFilter) continue;
@@ -9052,8 +9075,11 @@ function renderBranchCatalog() {
     },
   };
 
+  const brandNewItems = filtered.filter((x) => !x.isRepo);
+  const repoItems = filtered.filter((x) => x.isRepo);
+
   const groups = new Map();
-  for (const item of filtered) {
+  for (const item of brandNewItems) {
     const brand = item.brand || 'Other';
     if (!groups.has(brand)) groups.set(brand, []);
     groups.get(brand).push(item);
@@ -9069,7 +9095,7 @@ function renderBranchCatalog() {
     return oa - ob || a[0].localeCompare(b[0]);
   });
 
-  if (!groups.size) {
+  if (!filtered.length) {
     if (brandStrip) brandStrip.classList.add('hidden');
     grid.className = 'brand-grid';
     grid.innerHTML = '<div class="muted small">No available units match this filter in this branch.</div>';
@@ -9077,27 +9103,33 @@ function renderBranchCatalog() {
   }
 
   if (!isEditMode) {
-    const selectedBrand = state.catalogSelectedBrand || 'ALL';
-    if (selectedBrand === 'REPO' && (isRepoType || repoCount === 0)) {
-      state.catalogSelectedBrand = 'ALL';
-    } else if (selectedBrand !== 'ALL' && selectedBrand !== 'REPO' && !groups.has(selectedBrand)) {
-      state.catalogSelectedBrand = 'ALL';
+    if (isRepoType) {
+      state.catalogSelectedBrand = 'REPO';
+    } else {
+      const selectedBrand = state.catalogSelectedBrand || 'ALL';
+      if (selectedBrand === 'REPO' && repoItems.length === 0) {
+        state.catalogSelectedBrand = 'ALL';
+      } else if (selectedBrand !== 'ALL' && selectedBrand !== 'REPO' && !groups.has(selectedBrand)) {
+        state.catalogSelectedBrand = 'ALL';
+      }
     }
     const activeBrand = state.catalogSelectedBrand || 'ALL';
 
     if (brandStrip) {
       brandStrip.classList.remove('hidden');
-      brandStrip.innerHTML = [
-        `<button type="button" class="shopee-brand-chip ${activeBrand === 'ALL' ? 'active' : ''}" data-brand="ALL">${isRepoType ? 'All Repos' : 'All'} (${filtered.length})</button>`,
-        ...(!isRepoType && repoCount > 0
-          ? [`<button type="button" class="shopee-brand-chip ${activeBrand === 'REPO' ? 'active' : ''}" data-brand="REPO" style="border-color:#f97316;color:${activeBrand === 'REPO' ? '#fff' : '#fdba74'};background:${activeBrand === 'REPO' ? '#c2410c' : 'rgba(124,45,18,0.45)'};">🟠 Repo Units (${repoCount})</button>`]
-          : []),
-        ...sortedGroups.map(([b, list]) => {
-          const t = BRAND_THEMES[b.toLowerCase()] || { label: b };
-          const labelText = b.toLowerCase() === 'apple' ? 'Apple' : t.label;
-          return `<button type="button" class="shopee-brand-chip ${activeBrand === b ? 'active' : ''}" data-brand="${b}">${labelText} (${list.length})</button>`;
-        }),
-      ].join('');
+      brandStrip.innerHTML = isRepoType
+        ? `<button type="button" class="shopee-brand-chip active" data-brand="REPO" style="border-color:#f97316;color:#fff;background:#c2410c;">🟠 Repo Units (${repoItems.length})</button>`
+        : [
+            `<button type="button" class="shopee-brand-chip ${activeBrand === 'ALL' ? 'active' : ''}" data-brand="ALL">All (${filtered.length})</button>`,
+            ...(repoItems.length > 0
+              ? [`<button type="button" class="shopee-brand-chip ${activeBrand === 'REPO' ? 'active' : ''}" data-brand="REPO" style="border-color:#f97316;color:${activeBrand === 'REPO' ? '#fff' : '#fdba74'};background:${activeBrand === 'REPO' ? '#c2410c' : 'rgba(124,45,18,0.45)'};">🟠 Repo Units (${repoItems.length})</button>`]
+              : []),
+            ...sortedGroups.map(([b, list]) => {
+              const t = BRAND_THEMES[b.toLowerCase()] || { label: b };
+              const labelText = b.toLowerCase() === 'apple' ? 'Apple' : t.label;
+              return `<button type="button" class="shopee-brand-chip ${activeBrand === b ? 'active' : ''}" data-brand="${b}">${labelText} (${list.length})</button>`;
+            }),
+          ].join('');
       brandStrip.querySelectorAll('.shopee-brand-chip').forEach((chip) => {
         chip.addEventListener('click', () => {
           state.catalogSelectedBrand = chip.dataset.brand;
@@ -9106,53 +9138,67 @@ function renderBranchCatalog() {
       });
     }
 
-    const displayItems = activeBrand === 'ALL'
-      ? filtered
-      : activeBrand === 'REPO'
-        ? filtered.filter((x) => x.isRepo)
-        : (groups.get(activeBrand) || []);
     const fallbackCashPct = branch && /bonifacio/i.test(branch.name) ? 3 : 5;
-    grid.className = 'shopee-grid';
-    grid.innerHTML = displayItems
-      .map((item) => {
-        const theme = BRAND_THEMES[(item.brand || '').toLowerCase()] || { label: item.brand || '', accent: '#e7c55f' };
-        const brandLabel = (item.brand || '').toLowerCase() === 'apple' ? 'Apple' : theme.label;
-        const itemCashPct = item.isRepo && item.repoBranchId === 'br-bonifacio' ? 3 : fallbackCashPct;
-        const mo4 = calc4MoAmortization(item.basePrice, installmentRates);
-        const imgHtml = item.imageUrl
-          ? `<img src="${item.imageUrl}" alt="${item.name}" loading="lazy" />`
-          : (item.isRepo ? renderAppRepoBrandThumb(item.brand) : `<div style="font-size:40px;color:var(--gold);">📱</div>`);
-        const installBanner = mo4 > 0
-          ? `<div class="shopee-badge-installment"><span>4-Mo Est</span><span>${fmtCurrency(mo4)}/mo</span></div>`
-          : '';
-        const availBadge = item.isRepo
-          ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;">${branch?.id === 'ALL' && item.repoBranchName ? `Repo • ${item.repoBranchName}` : 'Repo Unit'}</span>`
-          : `<span class="shopee-badge-avail">Available</span>`;
-        return `
-          <div class="shopee-card" data-calc-id="${item.productId}">
-            <div class="shopee-thumb">
-              ${imgHtml}
-              <span class="shopee-badge-brand" style="color:${theme.accent};">${brandLabel}</span>
-              ${availBadge}
-              ${installBanner}
-            </div>
-            <div class="shopee-body">
-              <div class="shopee-title"><img src="${LOGO_SQUARE_SRC}" alt="Logo" class="shopee-mall-logo" />${item.model}</div>
-              <div>
-                <div class="shopee-price-row">
-                  <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
-                  <span class="shopee-discount-pill">-${itemCashPct}% Cash</span>
-                </div>
-                <div class="shopee-srp-sub">
-                  <span>SRP ${fmtCurrency(item.basePrice)}</span>
-                  <span style="color:var(--gold);">Installment ›</span>
-                </div>
+    const renderPortalShopeeCard = (item) => {
+      const theme = BRAND_THEMES[(item.brand || '').toLowerCase()] || { label: item.brand || '', accent: '#e7c55f' };
+      const brandLabel = (item.brand || '').toLowerCase() === 'apple' ? 'Apple' : theme.label;
+      const itemCashPct = item.isRepo && item.repoBranchId === 'br-bonifacio' ? 3 : fallbackCashPct;
+      const mo4 = calc4MoAmortization(item.basePrice, installmentRates);
+      const imgHtml = item.imageUrl
+        ? `<img src="${item.imageUrl}" alt="${item.name}" loading="lazy" />`
+        : (item.isRepo ? renderAppRepoBrandThumb(item.brand) : `<div style="font-size:40px;color:var(--gold);">📱</div>`);
+      const installBanner = mo4 > 0
+        ? `<div class="shopee-badge-installment"><span>4-Mo Est</span><span>${fmtCurrency(mo4)}/mo</span></div>`
+        : '';
+      const availBadge = item.isRepo
+        ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;">${branch?.id === 'ALL' && item.repoBranchName ? `Repo • ${item.repoBranchName}` : 'Repo Unit'}</span>`
+        : `<span class="shopee-badge-avail">Available</span>`;
+      return `
+        <div class="shopee-card" data-calc-id="${item.productId}">
+          <div class="shopee-thumb">
+            ${imgHtml}
+            <span class="shopee-badge-brand" style="color:${theme.accent};">${brandLabel}</span>
+            ${availBadge}
+            ${installBanner}
+          </div>
+          <div class="shopee-body">
+            <div class="shopee-title"><img src="${LOGO_SQUARE_SRC}" alt="Logo" class="shopee-mall-logo" />${item.model}</div>
+            <div>
+              <div class="shopee-price-row">
+                <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
+                <span class="shopee-discount-pill">-${itemCashPct}% Cash</span>
+              </div>
+              <div class="shopee-srp-sub">
+                <span>SRP ${fmtCurrency(item.basePrice)}</span>
+                <span style="color:var(--gold);">Installment ›</span>
               </div>
             </div>
           </div>
-        `;
-      })
-      .join('');
+        </div>
+      `;
+    };
+
+    if (activeBrand === 'ALL' && brandNewItems.length > 0 && repoItems.length > 0) {
+      grid.className = 'catalog-split-sections';
+      grid.innerHTML = `
+        <div>
+          <div class="catalog-section-head"><span>🆕 BRAND NEW</span><span>${fmtNum(brandNewItems.length)} model(s)</span></div>
+          <div class="shopee-grid">${brandNewItems.map(renderPortalShopeeCard).join('')}</div>
+        </div>
+        <div>
+          <div class="catalog-section-head repo"><span>🟠 REPO UNITS</span><span>${fmtNum(repoItems.length)} unit(s)</span></div>
+          <div class="shopee-grid">${repoItems.map(renderPortalShopeeCard).join('')}</div>
+        </div>
+      `;
+    } else {
+      const displayItems = (activeBrand === 'REPO' || isRepoType)
+        ? repoItems
+        : activeBrand === 'ALL'
+          ? brandNewItems
+          : (groups.get(activeBrand) || []);
+      grid.className = 'shopee-grid';
+      grid.innerHTML = displayItems.map(renderPortalShopeeCard).join('');
+    }
 
     grid.querySelectorAll('.shopee-card[data-calc-id]').forEach((card) => {
       card.addEventListener('click', () => {
@@ -9772,7 +9818,10 @@ document.querySelectorAll('.cat-branch-btn').forEach((btn) => {
   });
 });
 document.getElementById('catEditMode').addEventListener('change', renderBranchCatalog);
-document.getElementById('catProductType').addEventListener('change', renderBranchCatalog);
+document.getElementById('catProductType').addEventListener('change', () => {
+  state.catalogSelectedBrand = 'ALL';
+  renderBranchCatalog();
+});
 document.getElementById('catPriceRange').addEventListener('change', renderBranchCatalog);
 document.getElementById('catRamRom').addEventListener('change', renderBranchCatalog);
 document.getElementById('catPriceSortBtn').addEventListener('click', () => {
@@ -19922,6 +19971,7 @@ function getScopedInventoryForExport(productType) {
 
   const result = [];
   for (const item of items) {
+    if (isRepoInventoryItem(item)) continue;
     const itemType = item.product_type || 'Cellphones';
     if (itemType !== productType) continue;
     let qty = 0;

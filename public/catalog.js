@@ -209,8 +209,11 @@ function renderPublicCatalog() {
   }
   document.getElementById('pubCatalogMeta').textContent = metaParts.join(' • ');
 
+  const brandNewItems = filtered.filter((x) => !x.isRepo);
+  const repoItems = filtered.filter((x) => x.isRepo);
+
   const groups = new Map();
-  for (const item of filtered) {
+  for (const item of brandNewItems) {
     const b = item.brand || 'Other';
     if (!groups.has(b)) groups.set(b, []);
     groups.get(b).push(item);
@@ -226,13 +229,16 @@ function renderPublicCatalog() {
   const strip = document.getElementById('pubBrandStrip');
   const grid = document.getElementById('pubCatalogGrid');
 
-  if (!groups.size) {
+  if (!filtered.length) {
     strip.classList.add('hidden');
+    grid.className = 'shopee-grid';
     grid.innerHTML = '<div class="muted small">No available units match this filter in this branch.</div>';
     return;
   }
 
-  if (pubState.selectedBrand === 'REPO' && (isRepoType || repoCount === 0)) {
+  if (isRepoType) {
+    pubState.selectedBrand = 'REPO';
+  } else if (pubState.selectedBrand === 'REPO' && repoItems.length === 0) {
     pubState.selectedBrand = 'ALL';
   } else if (pubState.selectedBrand !== 'ALL' && pubState.selectedBrand !== 'REPO' && !groups.has(pubState.selectedBrand)) {
     pubState.selectedBrand = 'ALL';
@@ -240,16 +246,18 @@ function renderPublicCatalog() {
   const activeBrand = pubState.selectedBrand;
 
   strip.classList.remove('hidden');
-  strip.innerHTML = [
-    `<button type="button" class="shopee-brand-chip ${activeBrand === 'ALL' ? 'active' : ''}" data-brand="ALL">${isRepoType ? 'All Repos' : 'All'} (${fmtNum(filtered.length)})</button>`,
-    ...(!isRepoType && repoCount > 0
-      ? [`<button type="button" class="shopee-brand-chip ${activeBrand === 'REPO' ? 'active' : ''}" data-brand="REPO" style="border-color:#f97316;color:${activeBrand === 'REPO' ? '#fff' : '#fdba74'};background:${activeBrand === 'REPO' ? '#c2410c' : 'rgba(124,45,18,0.45)'};">🟠 Repo Units (${fmtNum(repoCount)})</button>`]
-      : []),
-    ...sortedGroups.map(([b, list]) => {
-      const t = BRAND_THEMES[b.toLowerCase()] || { label: b };
-      return `<button type="button" class="shopee-brand-chip ${activeBrand === b ? 'active' : ''}" data-brand="${b}">${t.label} (${fmtNum(list.length)})</button>`;
-    }),
-  ].join('');
+  strip.innerHTML = isRepoType
+    ? `<button type="button" class="shopee-brand-chip active" data-brand="REPO" style="border-color:#f97316;color:#fff;background:#c2410c;">🟠 Repo Units (${fmtNum(repoItems.length)})</button>`
+    : [
+        `<button type="button" class="shopee-brand-chip ${activeBrand === 'ALL' ? 'active' : ''}" data-brand="ALL">All (${fmtNum(filtered.length)})</button>`,
+        ...(repoItems.length > 0
+          ? [`<button type="button" class="shopee-brand-chip ${activeBrand === 'REPO' ? 'active' : ''}" data-brand="REPO" style="border-color:#f97316;color:${activeBrand === 'REPO' ? '#fff' : '#fdba74'};background:${activeBrand === 'REPO' ? '#c2410c' : 'rgba(124,45,18,0.45)'};">🟠 Repo Units (${fmtNum(repoItems.length)})</button>`]
+          : []),
+        ...sortedGroups.map(([b, list]) => {
+          const t = BRAND_THEMES[b.toLowerCase()] || { label: b };
+          return `<button type="button" class="shopee-brand-chip ${activeBrand === b ? 'active' : ''}" data-brand="${b}">${t.label} (${fmtNum(list.length)})</button>`;
+        }),
+      ].join('');
   strip.querySelectorAll('.shopee-brand-chip').forEach((chip) => {
     chip.addEventListener('click', () => {
       pubState.selectedBrand = chip.dataset.brand;
@@ -257,75 +265,89 @@ function renderPublicCatalog() {
     });
   });
 
-  const displayItems = activeBrand === 'ALL'
-    ? filtered
-    : activeBrand === 'REPO'
-      ? filtered.filter((x) => x.isRepo)
-      : (groups.get(activeBrand) || []);
   const cashPct = branch.cash_discount_pct ?? (/bonifacio/i.test(branch.name) ? 3 : 5);
-
-  grid.innerHTML = displayItems
-    .map((item) => {
-      const theme = BRAND_THEMES[(item.brand || '').toLowerCase()] || { label: item.brand || '', accent: '#e7c55f' };
-      const mo4 = calc4MoAmortization(item.basePrice, installmentRates);
-      const imgHtml = item.imageUrl
-        ? `<img src="${item.imageUrl}" alt="${item.name}" loading="lazy" />`
-        : (item.isRepo ? renderRepoBrandThumb(item.brand) : `<div style="font-size:40px;color:var(--gold);">📱</div>`);
-      const installBanner = mo4 > 0
-        ? `<div class="shopee-badge-installment"><span>4-Mo Est</span><span>${fmtCurrency(mo4)}/mo</span></div>`
-        : '';
-      const isComp = pubState.compareIds.includes(item.productId);
-      const isLocal = (item.branchAvailable || 0) > 0;
-      const isPreOrder = Boolean(item.isPreOrder);
-      const isRepo = Boolean(item.isRepo);
-      const otherList = Array.isArray(item.otherBranches) ? item.otherBranches : [];
-      const availBadgeHtml = isPreOrder
-        ? `<span class="shopee-badge-avail" style="background:#3b0764;color:#e9d5ff;border-color:#a855f7;box-shadow:0 2px 6px rgba(0,0,0,0.45);">Pre-Order</span>`
-        : isRepo
-          ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;box-shadow:0 2px 6px rgba(0,0,0,0.45);">${isLocal ? 'Repo Unit' : `Repo @ ${otherList.join(' / ')}`}</span>`
-          : isLocal
-            ? `<span class="shopee-badge-avail" style="background:rgba(21,25,31,0.92);">Available</span>`
-            : `<span class="shopee-badge-avail" style="background:#15191f;color:#fbbf24;border-color:#fbbf24;box-shadow:0 2px 6px rgba(0,0,0,0.45);">At ${otherList.join(' / ')}</span>`;
-      const hasPrice = Number(item.basePrice) > 0;
-      const priceBlockHtml = hasPrice
-        ? `
-          <div class="shopee-price-row">
-            <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
-            <span class="shopee-discount-pill">-${cashPct}% Cash</span>
-          </div>
-          <div class="shopee-srp-sub">
-            <span>SRP ${fmtCurrency(item.basePrice)}</span>
-            <span style="color:var(--gold);">${isPreOrder ? 'Pre-Order ›' : 'Installment ›'}</span>
-          </div>`
-        : `
-          <div class="shopee-price-row">
-            <span class="shopee-price-main" style="color:#e9d5ff;">Pre-Order</span>
-          </div>
-          <div class="shopee-srp-sub">
-            <span>Price TBA</span>
-            <span style="color:#c084fc;">View Photos ›</span>
-          </div>`;
-      return `
-        <div class="shopee-card" data-calc-id="${item.productId}">
-          <div class="shopee-thumb">
-            ${imgHtml}
-            <span class="shopee-badge-brand" style="color:${theme.accent};">${theme.label}</span>
-            ${availBadgeHtml}
-            ${installBanner}
-          </div>
-          <div class="shopee-body">
-            <div class="shopee-title"><span class="logo-branch-pill"><img src="../ab-logo-square.png" alt="Logo" class="shopee-mall-logo" /><span>${branch.name}</span></span>${item.model}</div>
-            <div>
-              ${priceBlockHtml}
-              <button type="button" class="shopee-compare-btn ${isComp ? 'selected' : ''}" data-compare-id="${item.productId}">
-                ${isComp ? '✓ In Compare' : '+ Compare'}
-              </button>
-            </div>
+  const renderPubCardHtml = (item) => {
+    const theme = BRAND_THEMES[(item.brand || '').toLowerCase()] || { label: item.brand || '', accent: '#e7c55f' };
+    const mo4 = calc4MoAmortization(item.basePrice, installmentRates);
+    const imgHtml = item.imageUrl
+      ? `<img src="${item.imageUrl}" alt="${item.name}" loading="lazy" />`
+      : (item.isRepo ? renderRepoBrandThumb(item.brand) : `<div style="font-size:40px;color:var(--gold);">📱</div>`);
+    const installBanner = mo4 > 0
+      ? `<div class="shopee-badge-installment"><span>4-Mo Est</span><span>${fmtCurrency(mo4)}/mo</span></div>`
+      : '';
+    const isComp = pubState.compareIds.includes(item.productId);
+    const isLocal = (item.branchAvailable || 0) > 0;
+    const isPreOrder = Boolean(item.isPreOrder);
+    const isRepo = Boolean(item.isRepo);
+    const otherList = Array.isArray(item.otherBranches) ? item.otherBranches : [];
+    const availBadgeHtml = isPreOrder
+      ? `<span class="shopee-badge-avail" style="background:#3b0764;color:#e9d5ff;border-color:#a855f7;box-shadow:0 2px 6px rgba(0,0,0,0.45);">Pre-Order</span>`
+      : isRepo
+        ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;box-shadow:0 2px 6px rgba(0,0,0,0.45);">${isLocal ? 'Repo Unit' : `Repo @ ${otherList.join(' / ')}`}</span>`
+        : isLocal
+          ? `<span class="shopee-badge-avail" style="background:rgba(21,25,31,0.92);">Available</span>`
+          : `<span class="shopee-badge-avail" style="background:#15191f;color:#fbbf24;border-color:#fbbf24;box-shadow:0 2px 6px rgba(0,0,0,0.45);">At ${otherList.join(' / ')}</span>`;
+    const hasPrice = Number(item.basePrice) > 0;
+    const priceBlockHtml = hasPrice
+      ? `
+        <div class="shopee-price-row">
+          <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
+          <span class="shopee-discount-pill">-${cashPct}% Cash</span>
+        </div>
+        <div class="shopee-srp-sub">
+          <span>SRP ${fmtCurrency(item.basePrice)}</span>
+          <span style="color:var(--gold);">${isPreOrder ? 'Pre-Order ›' : 'Installment ›'}</span>
+        </div>`
+      : `
+        <div class="shopee-price-row">
+          <span class="shopee-price-main" style="color:#e9d5ff;">Pre-Order</span>
+        </div>
+        <div class="shopee-srp-sub">
+          <span>Price TBA</span>
+          <span style="color:#c084fc;">View Photos ›</span>
+        </div>`;
+    return `
+      <div class="shopee-card" data-calc-id="${item.productId}">
+        <div class="shopee-thumb">
+          ${imgHtml}
+          <span class="shopee-badge-brand" style="color:${theme.accent};">${theme.label}</span>
+          ${availBadgeHtml}
+          ${installBanner}
+        </div>
+        <div class="shopee-body">
+          <div class="shopee-title"><span class="logo-branch-pill"><img src="../ab-logo-square.png" alt="Logo" class="shopee-mall-logo" /><span>${branch.name}</span></span>${item.model}</div>
+          <div>
+            ${priceBlockHtml}
+            <button type="button" class="shopee-compare-btn ${isComp ? 'selected' : ''}" data-compare-id="${item.productId}">
+              ${isComp ? '✓ In Compare' : '+ Compare'}
+            </button>
           </div>
         </div>
-      `;
-    })
-    .join('');
+      </div>
+    `;
+  };
+
+  if (activeBrand === 'ALL' && brandNewItems.length > 0 && repoItems.length > 0) {
+    grid.className = 'catalog-split-sections';
+    grid.innerHTML = `
+      <div>
+        <div class="catalog-section-head"><span>🆕 BRAND NEW</span><span>${fmtNum(brandNewItems.length)} model(s)</span></div>
+        <div class="shopee-grid">${brandNewItems.map(renderPubCardHtml).join('')}</div>
+      </div>
+      <div>
+        <div class="catalog-section-head repo"><span>🟠 REPO UNITS</span><span>${fmtNum(repoItems.length)} unit(s)</span></div>
+        <div class="shopee-grid">${repoItems.map(renderPubCardHtml).join('')}</div>
+      </div>
+    `;
+  } else {
+    const displayItems = (activeBrand === 'REPO' || isRepoType)
+      ? repoItems
+      : activeBrand === 'ALL'
+        ? brandNewItems
+        : (groups.get(activeBrand) || []);
+    grid.className = 'shopee-grid';
+    grid.innerHTML = displayItems.map(renderPubCardHtml).join('');
+  }
 
   grid.querySelectorAll('.shopee-compare-btn[data-compare-id]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
@@ -944,7 +966,10 @@ document.getElementById('customDpInput').addEventListener('input', (e) => {
 });
 
 document.getElementById('pubSearchInput').addEventListener('input', renderPublicCatalog);
-document.getElementById('pubProductType').addEventListener('change', renderPublicCatalog);
+document.getElementById('pubProductType').addEventListener('change', () => {
+  pubState.selectedBrand = 'ALL';
+  renderPublicCatalog();
+});
 document.getElementById('pubPriceRange').addEventListener('change', renderPublicCatalog);
 document.getElementById('pubRamRom').addEventListener('change', renderPublicCatalog);
 document.getElementById('pubPriceSortBtn').addEventListener('click', () => {

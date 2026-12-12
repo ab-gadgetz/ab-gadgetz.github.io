@@ -885,6 +885,31 @@ button.danger { background: #a33a35; color: #fff; }
   grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
   gap: 10px;
 }
+.catalog-split-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.catalog-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  background: rgba(231, 197, 95, 0.1);
+  border: 1px solid rgba(231, 197, 95, 0.35);
+  color: var(--gold-bright);
+}
+.catalog-section-head.repo {
+  background: rgba(124, 45, 18, 0.38);
+  border-color: rgba(249, 115, 22, 0.55);
+  color: #fed7aa;
+}
 @media (max-width: 600px) {
   .shopee-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
