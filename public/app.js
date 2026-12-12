@@ -539,9 +539,12 @@ function saveEquitySnapshotsMap(snapshotsMap) {
   return saveCloudKvState('equity_snapshots', 'ab_equity_snapshots_v1', { snapshots: snapshotsMap }, { immediate: true });
 }
 
+const AUTO_REPO_INV_START_DATE = '2026-12-01';
+
 function getRepoLifecycleKey(r) {
   const b = String(r?.branch_id || '').trim();
-  const id = String(r?.account_no || r?.cleanModel || r?.item || '').trim().toUpperCase();
+  const cleanModel = String(r?.cleanModel || String(r?.item || '').replace(/ACCT\s*#.*$/i, '').trim()).trim();
+  const id = String(r?.account_no || cleanModel || r?.item || '').trim().toUpperCase();
   const dt = String(r?.repo_date || '').slice(0, 10);
   return `${b}::${id}::${dt}`;
 }
@@ -554,7 +557,9 @@ function getRepoLifecycleMap() {
 function getRepoLifecycleStatus(r, lifecycleMap = null) {
   const m = lifecycleMap || getRepoLifecycleMap();
   const st = String(m[getRepoLifecycleKey(r)]?.status || '').trim().toLowerCase();
-  if (st === 'in_inventory' || st === 'damaged' || st === 'sold') return st;
+  if (st === 'in_inventory' || st === 'damaged' || st === 'sold' || st === 'untagged') return st;
+  const dt = String(r?.repo_date || '').slice(0, 10);
+  if (dt && dt >= AUTO_REPO_INV_START_DATE) return 'in_inventory';
   return 'untagged';
 }
 
@@ -1532,8 +1537,8 @@ function buildRepoCatalogItems(targetBranchId, repos = [], lifecycleEntries = {}
     if (!isAll && bid !== targetBranchId) continue;
     const acctUpper = String(r.account_no || r.item || '').trim().toUpperCase();
     const rDate = String(r.repo_date || '').slice(0, 10);
-    const repoKey = `${bid}::${acctUpper}::${rDate}`;
-    if (lifecycleEntries[repoKey]?.status !== 'in_inventory') continue;
+    const repoKey = getRepoLifecycleKey(r);
+    if (getRepoLifecycleStatus(r, lifecycleEntries) !== 'in_inventory') continue;
 
     const assets = resolveRepoCatalogAssets(r.item, items, photoMap);
     const matchedSrp = Number(assets.srpProd?.base_price) || 0;
@@ -18033,7 +18038,8 @@ async function renderRepoPricingTool() {
       const rk = btn.dataset.repoKey;
       const tag = btn.dataset.tag;
       if (!rk || !tag) return;
-      const curStatus = String(getRepoLifecycleMap()[rk]?.status || 'untagged').trim().toLowerCase();
+      const curRow = filtered.find((x) => x.repoKey === rk);
+      const curStatus = curRow?.lifecycleStatus || String(getRepoLifecycleMap()[rk]?.status || 'untagged').trim().toLowerCase();
       const nextStatus = curStatus === tag ? 'untagged' : tag;
       saveRepoLifecycleUpdates({
         [rk]: {
@@ -18056,7 +18062,7 @@ document.getElementById('markRestSoldBtn')?.addEventListener('click', () => {
   const ok = window.confirm(
     `Mark ${untagged.length} untagged repo unit(s) in ${branchLabel} as Sold?\n\n` +
     `• Units already tagged "📦 In Inv." (${lastRepoStatusSummary.inInv}) or "⚠️ Damaged" (${lastRepoStatusSummary.damaged}) stay untouched.\n` +
-    `• New future repos from Web AB will remain "🆕 Untagged" for review.`
+    `• New repos synced from Web AB starting Dec 2026 auto-enter "📦 In Inv." automatically.`
   );
   if (!ok) return;
   const nowIso = new Date().toISOString();

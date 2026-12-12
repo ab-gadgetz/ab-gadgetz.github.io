@@ -67,6 +67,18 @@ const isRepoProductEntry = (p) => {
     || /\(\s*(?:REPAIRED|REPO)\s*\)|\bREPO\b\s*$/i.test(model);
 };
 
+const AUTO_REPO_INV_START_DATE = '2026-12-01';
+
+function resolveBuildRepoStatus(r, lifecycleEntries) {
+  const cleanModel = String(r?.item || '').replace(/ACCT\s*#.*$/i, '').trim();
+  const acctUpper = String(r?.account_no || cleanModel || r?.item || '').trim().toUpperCase();
+  const rDate = String(r?.repo_date || '').slice(0, 10);
+  const repoKey = `${String(r?.branch_id || '').trim()}::${acctUpper}::${rDate}`;
+  const st = String(lifecycleEntries?.[repoKey]?.status || '').trim().toLowerCase();
+  if (st === 'in_inventory' || st === 'damaged' || st === 'sold' || st === 'untagged') return { repoKey, status: st };
+  return { repoKey, status: rDate && rDate >= AUTO_REPO_INV_START_DATE ? 'in_inventory' : 'untagged' };
+}
+
 function buildRepoCatalogEntriesForBranch(branchObj, allRepos, lifecycleEntries, products, branchPrice, photoOverrides, todayIso) {
   const entries = [];
   if (!Array.isArray(allRepos) || !lifecycleEntries) return entries;
@@ -89,8 +101,8 @@ function buildRepoCatalogEntriesForBranch(branchObj, allRepos, lifecycleEntries,
   for (const r of allRepos) {
     const acctUpper = String(r.account_no || r.item || '').trim().toUpperCase();
     const rDate = String(r.repo_date || '').slice(0, 10);
-    const repoKey = `${String(r.branch_id || '').trim()}::${acctUpper}::${rDate}`;
-    if (lifecycleEntries[repoKey]?.status !== 'in_inventory') continue;
+    const { repoKey, status: effRepoStatus } = resolveBuildRepoStatus(r, lifecycleEntries);
+    if (effRepoStatus !== 'in_inventory') continue;
 
     const cleanModel = String(r.item || '')
       .replace(/ACCT\s*#.*$/i, '')
@@ -594,25 +606,38 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
   const depositBranchesOk = new Set();
   for (const b of BRANCHES) {
     try {
-      const rRes = await fetchWithRetry(`${PORTAL_BASE}/panel/franchise/repo_lists/${b.portalId}`, { headers: { Cookie: cookieHeader(jar) } });
-      if (rRes.ok) {
+      const seenRepoKeys = new Set();
+      for (let page = 1; page <= 3; page++) {
+        const suffix = page === 1 ? '' : `?page=${page}`;
+        const rRes = await fetchWithRetry(`${PORTAL_BASE}/panel/franchise/repo_lists/${b.portalId}${suffix}`, { headers: { Cookie: cookieHeader(jar) } });
+        if (!rRes.ok) break;
         const rHtml = await rRes.text();
+        let pageRows = 0;
         for (const tr of rHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
           const tds = extractCells(tr[1]);
           if (tds.length < 6 || !/^\d{4}-\d{2}-\d{2}/.test(tds[0])) continue;
+          pageRows++;
+          const repoDate = tds[0].slice(0, 10);
+          if (page > 1 && repoDate < AUTO_REPO_INV_START_DATE) continue;
           const itemRaw = String(tds[1] || '').trim();
           const acctMatch = itemRaw.match(/ACCT\s*#?:?\s*([A-Z0-9-]+)/i);
+          const acctNo = acctMatch ? acctMatch[1] : '';
+          const dedupeKey = `${b.id}::${(acctNo || itemRaw).toUpperCase()}::${repoDate}`;
+          if (seenRepoKeys.has(dedupeKey)) continue;
+          seenRepoKeys.add(dedupeKey);
           liveRepos.push({
             branch_id: b.id,
-            repo_date: tds[0].slice(0, 10),
+            repo_date: repoDate,
             item: itemRaw,
-            account_no: acctMatch ? acctMatch[1] : '',
+            account_no: acctNo,
             customer_name: String(tds[2] || '').trim(),
             amount: parseNum(tds[4] || 0),
             balance: parseNum(tds[5] || 0),
             status: String(tds[6] || 'repo').trim(),
           });
         }
+        const hasNextPage = new RegExp(`repo_lists/${b.portalId}\\?page=${page + 1}\\b`, 'i').test(rHtml);
+        if (!hasNextPage || pageRows === 0) break;
       }
     } catch {}
     try {

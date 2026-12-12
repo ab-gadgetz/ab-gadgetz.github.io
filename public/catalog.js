@@ -997,7 +997,12 @@ async function initPublicCatalog() {
         const lc = await lcRes.json().catch(() => null);
         const entries = lc?.entries;
         if (entries && typeof entries === 'object') {
-          data.catalog = data.catalog.filter((it) => !it.isRepo || !it.repoKey || entries[it.repoKey]?.status === 'in_inventory');
+          data.catalog = data.catalog.filter((it) => {
+            if (!it.isRepo || !it.repoKey) return true;
+            const st = String(entries[it.repoKey]?.status || '').trim().toLowerCase();
+            if (st === 'in_inventory' || st === 'damaged' || st === 'sold' || st === 'untagged') return st === 'in_inventory';
+            return String(it.repoDate || '').slice(0, 10) >= '2026-12-01';
+          });
         }
       }
     } catch {}
