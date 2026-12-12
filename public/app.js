@@ -18086,176 +18086,6 @@ document.getElementById('repoSearchInput')?.addEventListener('keydown', (e) => {
     renderRepoPricingTool();
   }
 });
-document.getElementById('copyRepoListBtn')?.addEventListener('click', async () => {
-  const statusFilter = document.getElementById('repoConfirmFilter')?.value || 'ACTIVE_VIEW';
-  const exportRows = (statusFilter === 'SOLD' || statusFilter === 'DAMAGED')
-    ? lastRepoPricingRows
-    : lastRepoPricingRows.filter((r) => r.lifecycleStatus !== 'sold' && r.lifecycleStatus !== 'damaged');
-  if (!exportRows.length) return;
-  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
-  const lines = [
-    `AB-GADGETZ REPO RESALE PRICE LIST (${todayStr})`,
-    ...exportRows.map((r, idx) =>
-      `${idx + 1}. [${branchNames[r.branch_id] || r.branch_id} · ${(REPO_STATUS_META[r.lifecycleStatus]?.label || r.lifecycleStatus)}] ${r.cleanModel} (Orig. Order #: ${r.account_no || '—'}) | Repo: ${r.repo_date} | SRP: ${fmtCurrency(r.suggestedSrp)} | Cash: ${fmtCurrency(r.cashPrice)}${r.needsCashierFinal ? ' [3+ MOS CASHIER FINAL]' : ''}`
-    ),
-  ];
-  try {
-    await navigator.clipboard.writeText(lines.join('\n'));
-    const btn = document.getElementById('copyRepoListBtn');
-    if (btn) {
-      const orig = btn.textContent;
-      btn.textContent = '✓ Copied!';
-      setTimeout(() => { btn.textContent = orig; }, 2000);
-    }
-  } catch {}
-});
-
-document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
-  const jspdfNs = window.jspdf;
-  if (!jspdfNs || typeof jspdfNs.jsPDF !== 'function') {
-    alert('PDF generator library is still loading. Please try again.');
-    return;
-  }
-  const statusFilter = document.getElementById('repoConfirmFilter')?.value || 'ACTIVE_VIEW';
-  const exportRows = (statusFilter === 'SOLD' || statusFilter === 'DAMAGED')
-    ? lastRepoPricingRows
-    : lastRepoPricingRows.filter((r) => r.lifecycleStatus !== 'sold' && r.lifecycleStatus !== 'damaged');
-  if (!exportRows.length) {
-    alert('No unsold repo units in the current list to export. Tag units as 📦 In Inv. or switch filter.');
-    return;
-  }
-  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
-  const branchFilter = document.getElementById('globalBranch')?.value || 'ALL';
-  const scope = document.getElementById('repoScopeFilter')?.value || 'ALL_ACTIVE';
-  const monthVal = document.getElementById('repoMonthInput')?.value || todayStr.slice(0, 7);
-  const scopeLabel = scope === 'THIS_MONTH' ? `Month: ${todayStr.slice(0, 7)}` : scope === 'MONTH' ? `Month: ${monthVal}` : 'All Active Repos';
-  const branchLabel = branchFilter === 'ALL' ? 'All Branches' : (branchNames[branchFilter] || branchFilter);
-
-  const doc = new jspdfNs.jsPDF({ orientation: 'landscape', unit: 'in', format: 'letter', compress: true });
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const margin = 24 / 72;
-  const php = (n) => `PHP ${fmtNum(Math.round(Number(n) || 0))}`;
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.setTextColor(27, 25, 19);
-  doc.text('AB-GADGETZ · REPO UNITS & RESALE PRICE LIST', pageWidth / 2, 30 / 72, { align: 'center' });
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(79, 73, 58);
-  doc.text(`${branchLabel} · ${scopeLabel} · ${exportRows.length} unit(s) · Generated ${todayStr}`, pageWidth / 2, 43 / 72, { align: 'center' });
-
-  const isOwnerView = state.userRole === 'ADMIN';
-  const head = [[
-    '#',
-    'Status',
-    'Branch',
-    'Repo Date',
-    'Unit / Model',
-    'Orig. Inst. Order #',
-    ...(isOwnerView ? ['Web AB Amt', 'Amort. (CI Ded.)'] : []),
-    'Current New SRP',
-    ...(isOwnerView ? ['Old Rule Price'] : []),
-    'Suggested Repo SRP',
-    'Cash Price',
-    ...(isOwnerView ? ['Orig Cost / Gain-Loss'] : []),
-    'Stage / Action',
-  ]];
-
-  const body = exportRows.map((r, idx) => {
-    const ev = evaluateRepoUnitLoss(r, r.lifecycleStatus, r);
-    const glText = `${php(ev.origCost)} / ${ev.gainLoss >= 0 ? '+' : '-'}${php(Math.abs(ev.gainLoss))}`;
-    return [
-      String(idx + 1),
-      REPO_STATUS_META[r.lifecycleStatus]?.label || r.lifecycleStatus,
-      branchNames[r.branch_id] || r.branch_id,
-      r.repo_date || '',
-      r.cleanModel || '',
-      r.account_no || '',
-      ...(isOwnerView ? [php(r.amount), php(r.ciAmort)] : []),
-      r.currentNewSrp > 0 ? php(r.currentNewSrp) : 'N/A',
-      ...(isOwnerView ? [php(r.oldPrice)] : []),
-      php(r.suggestedSrp),
-      php(r.cashPrice),
-      ...(isOwnerView ? [glText] : []),
-      r.lifecycleStatus === 'sold'
-        ? 'Sold'
-        : r.lifecycleStatus === 'damaged'
-          ? 'Damaged / Write-Off'
-          : r.needsCashierFinal
-            ? `3+ mos (${r.daysOnDisplay}d) - Cashier Final`
-            : r.monthsElapsed === 0
-              ? 'New Repo (Mo 0)'
-              : `Month ${r.monthsElapsed} (${r.daysOnDisplay}d)`,
-    ];
-  });
-
-  doc.autoTable({
-    startY: 54 / 72,
-    margin: { left: margin, right: margin, bottom: margin },
-    head,
-    body,
-    theme: 'grid',
-    styles: {
-      font: 'helvetica',
-      fontSize: isOwnerView ? 6.6 : 7.5,
-      cellPadding: 3 / 72,
-      textColor: [27, 25, 19],
-      lineColor: [75, 70, 58],
-      lineWidth: 0.65 / 72,
-    },
-    columnStyles: isOwnerView
-      ? {
-          0: { halign: 'center', cellWidth: 0.25 },
-          1: { halign: 'center', cellWidth: 0.58 },
-          6: { halign: 'right' },
-          7: { halign: 'right', fontStyle: 'bold' },
-          8: { halign: 'right' },
-          9: { halign: 'right' },
-          10: { halign: 'right', fontStyle: 'bold' },
-          11: { halign: 'right', fontStyle: 'bold' },
-          12: { halign: 'right' },
-        }
-      : {
-          0: { halign: 'center', cellWidth: 0.25 },
-          1: { halign: 'center', cellWidth: 0.58 },
-          6: { halign: 'right' },
-          7: { halign: 'right', fontStyle: 'bold' },
-          8: { halign: 'right', fontStyle: 'bold' },
-        },
-    headStyles: { fillColor: [235, 226, 190], textColor: [30, 30, 30], fontStyle: 'bold' },
-  });
-
-  const subjectDepExport = (lastDepositedRepoRows || []).filter((d) => d.windowKind !== 'FUTURE');
-  if (subjectDepExport.length > 0) {
-    const startY2 = (doc.lastAutoTable?.finalY || 1.2) + 0.25;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10.5);
-    doc.setTextColor(27, 25, 19);
-    doc.text('DEPOSITED UNITS — SUBJECT FOR REPOSSESSION (THIS MONTH / NEXT MONTH)', margin, startY2);
-    doc.autoTable({
-      startY: startY2 + 0.08,
-      margin: { left: margin, right: margin, bottom: margin },
-      head: [['#', 'Branch', 'Orig. Order #', 'Unit & Customer', 'Deposit Date', 'Repo Window', 'Balance Due', 'Est. Repo SRP', 'Est. Cash']],
-      body: subjectDepExport.map((d, idx) => [
-        String(idx + 1),
-        branchNames[d.branch_id] || d.branch_id,
-        d.account_no || '',
-        `${d.cleanModel || ''}${d.customer_name ? ` (${d.customer_name})` : ''}`,
-        d.depositDate || 'Not Set',
-        d.windowLabel || '',
-        php(d.balance),
-        php(d.suggestedSrp),
-        php(d.cashPrice),
-      ]),
-      theme: 'grid',
-      styles: { font: 'helvetica', fontSize: 7.2, cellPadding: 3 / 72, textColor: [27, 25, 19], lineColor: [75, 70, 58], lineWidth: 0.65 / 72 },
-      headStyles: { fillColor: [253, 230, 138], textColor: [30, 30, 30], fontStyle: 'bold' },
-    });
-  }
-
-  doc.save(`AB_Gadgetz_Repo_List_${todayStr}.pdf`);
-});
 
 function setSalesMonthRange(ym) {
   if (!/^\d{4}-\d{2}$/.test(ym)) return;
@@ -20422,7 +20252,7 @@ function generateInventoryPdfForType(productType, reportDateStr, movementsList =
   return renderDailyInventoryPdfDocument({ ...report, productType, fileName, blankQuantities });
 }
 
-async function downloadRepoDailyInventoryPdf(blankQuantities = false) {
+async function downloadRepoDailyInventoryPdf() {
   try {
     if (!state.quotasData) {
       state.quotasData = await api('/api/quotas').catch(() => state.quotasData);
@@ -20448,16 +20278,14 @@ async function downloadRepoDailyInventoryPdf(blankQuantities = false) {
       return;
     }
     const branchSlug = report.branchLabel.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '');
-    const suffix = blankQuantities ? 'Blank_Count_Sheet' : 'Daily_Stock_Balances';
-    const fileName = `AB_Gadgetz_${branchSlug}_Repo_Cellphones_${suffix}_${reportDateStr}.pdf`;
-    renderDailyInventoryPdfDocument({ ...report, productType: 'Repo Cellphones', fileName, blankQuantities, showOrigOrderCol: true });
+    const fileName = `AB_Gadgetz_${branchSlug}_Repo_Cellphones_Daily_Stock_Balances_${reportDateStr}.pdf`;
+    renderDailyInventoryPdfDocument({ ...report, productType: 'Repo Cellphones', fileName, blankQuantities: false, showOrigOrderCol: true });
   } catch (err) {
     alert(err.message || 'Unable to generate Repo Daily Inventory PDF.');
   }
 }
 
-document.getElementById('downloadRepoDailyPdfBtn')?.addEventListener('click', () => downloadRepoDailyInventoryPdf(false));
-document.getElementById('downloadRepoBlankPdfBtn')?.addEventListener('click', () => downloadRepoDailyInventoryPdf(true));
+document.getElementById('downloadRepoDailyPdfBtn')?.addEventListener('click', () => downloadRepoDailyInventoryPdf());
 
 async function downloadInventoryPdf(blankQuantities = false) {
   try {
