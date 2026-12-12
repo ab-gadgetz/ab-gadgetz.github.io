@@ -52,6 +52,97 @@ function canonRepoBrand(raw, fallbackBrand = '') {
   return 'Other';
 }
 
+const REPO_MODEL_FALLBACK_PHOTOS = [
+  [/\bREDMI\s*15C\s*5G\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-15c.jpg'],
+  [/\bREDMI\s*15C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-15c-4g.jpg'],
+  [/\bREDMI\s*14C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-14c.jpg'],
+  [/\bREDMI\s*NOTE\s*14\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-note-14-4g-gl.jpg'],
+  [/\bHONOR\s*X6C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/honor-x6c.jpg'],
+  [/\bHONOR\s*X7D\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/honor-x7d-4g.jpg'],
+  [/\bINFINIX\s*HOT\s*60I\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/infinix-hot-60i.jpg'],
+  [/\bINFINIX\s*SMART\s*10\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/infinix-smart-10.jpg'],
+  [/\bVIVO\s*Y04\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/vivo-y04.jpg'],
+  [/\bITEL\s*A100C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/itel-a100c.jpg'],
+  [/\b(?:BRUDO|BRODU)\b.*\b1908\b|\bBTS\s*-?\s*1908\b/i, '/img/cat-speaker.png'],
+];
+
+function resolveCategoryFallbackPhoto(item) {
+  const text = `${item?.name || ''} ${item?.model || ''} ${item?.category || ''} ${item?.brand || ''}`.toUpperCase();
+  const pType = item?.product_type || item?.productType || '';
+  if (/BLUETOOTH\s*SPEAKER|\bSPEAKER\b|\bBRUDO\b|\bBRODU\b|\bBTS\s*-?\s*\d/i.test(text)) return '/img/cat-speaker.png';
+  if (/MICROPHONE|\bMIC\b|KTS\s*M10|JBL\s*30S/i.test(text)) return '/img/cat-mic.png';
+  if (/POWERBANK|POWER\s*BANK|\b(?:10|20)K\s*MAH\b/i.test(text)) return '/img/cat-powerbank.png';
+  if (/EARPHONE|HEADSET|HEADPHONE|EARBUD|AIRPOD|\bBUDS\b/i.test(text)) return '/img/cat-headset.png';
+  if (/CHARGER|ADAPTER|ADAPTOR|BAVIN\s*PC|QNET\s*HEAD/i.test(text)) return '/img/cat-charger.png';
+  if (/CABLE|\bCORD\b|TYPE\s*C|MICRO\s*USB|BAVIN\s*CB|HOCO\s*X/i.test(text)) return '/img/cat-cable.png';
+  if (/TEMPERED/i.test(text)) return '/img/cat-tempered.png';
+  if (/\bCASE\b|ARMOR|XUNDD|SILICON/i.test(text)) return '/img/cat-case.png';
+  if (/MEMORY\s*CARD|SD\s*CARD/i.test(text)) return '/img/cat-memory.png';
+  if (/FLASHDRIVE|FLASH\s*DRIVE|\bUSB\s*\//i.test(text)) return '/img/cat-flashdrive.png';
+  if (/\bSIM\b|SIM\s*CARD/i.test(text)) return '/img/cat-sim.png';
+  if (/BATTERY|BATTERIES/i.test(text)) return '/img/cat-battery.png';
+  if (/KEYPAD|ITEL\s*POWER\s*120|ITEL\s*(?:9020|9310|2210)|\bI16\s*PRO\b/i.test(text)) return '/img/cat-keypad.png';
+  if (pType === 'Cellphones' || item?.isRepo) return '/img/cat-phone.png';
+  return '/img/cat-accessory.png';
+}
+
+function findSameBrandPhonePhoto(targetItem, products, getUrlsFn, targetRefPrice = 0) {
+  const brand = canonRepoBrand(targetItem?.brand, targetItem?.name || targetItem?.model || '');
+  const text = `${targetItem?.name || ''} ${targetItem?.model || ''} ${targetItem?.category || ''}`.toUpperCase();
+  if (/KEYPAD|SPEAKER|\bBRUDO\b|\bBRODU\b|\bBTS\s*\d|POWER\s*120|WASHING|SINGLE\s*TUB/i.test(text)) return '';
+  const stripCore = (s) => String(s || '')
+    .replace(/\b\d{1,2}\s*\/\s*\d{2,4}\s*(?:GB)?\b/gi, '')
+    .replace(/\b(?:32|64|128|256|512|1024)\s*GB\b/gi, '')
+    .replace(/\b(?:5G|4G)\b/gi, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const targetCore = stripCore(`${brand} ${targetItem?.model || targetItem?.name || ''}`);
+  const refPrice = Number(targetRefPrice || targetItem?.base_price || targetItem?.basePrice || 0) || 0;
+  let coreMatchUrl = '';
+  let closestUrl = '';
+  let bestDiff = Infinity;
+  for (const p of products || []) {
+    if ((p.product_type || p.productType || 'Cellphones') !== 'Cellphones') continue;
+    const urls = getUrlsFn(p);
+    if (!urls.length) continue;
+    const pBrand = canonRepoBrand(p.brand, p.name || p.model || '');
+    if (pBrand !== brand) continue;
+    const pCore = stripCore(`${pBrand} ${p.model || p.name || ''}`);
+    if (targetCore && pCore === targetCore) {
+      coreMatchUrl = urls[0];
+      break;
+    }
+    const diff = refPrice > 0 && Number(p.base_price) > 0 ? Math.abs(Number(p.base_price) - refPrice) : 0;
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      closestUrl = urls[0];
+    }
+  }
+  return coreMatchUrl || closestUrl;
+}
+
+function findFallbackPhotoForProduct(p, products, photoOverrides) {
+  const getProdUrls = (cand) => {
+    if (!cand) return [];
+    if (Array.isArray(photoOverrides?.[cand.id]) && photoOverrides[cand.id].length) return photoOverrides[cand.id].filter(Boolean);
+    if (Array.isArray(cand.imageUrls) && cand.imageUrls.length) return cand.imageUrls.filter(Boolean);
+    if (cand.imageUrl) return [cand.imageUrl];
+    return String(cand.image_urls || '').split(/[|\r\n]+/).map((u) => u.trim()).filter(Boolean);
+  };
+  const pType = p?.product_type || p?.productType || 'Cellphones';
+  if (pType === 'Cellphones') {
+    const label = `${p?.brand || ''} ${p?.model || p?.name || ''}`;
+    for (const [rx, url] of REPO_MODEL_FALLBACK_PHOTOS) {
+      if (rx.test(label)) return url;
+    }
+    const brandPhoto = findSameBrandPhonePhoto(p, products, getProdUrls);
+    if (brandPhoto) return brandPhoto;
+  }
+  return resolveCategoryFallbackPhoto(p);
+}
+
 const isRepoProductEntry = (p) => {
   if (!p) return false;
   if (p.isRepo) return true;
@@ -162,15 +253,32 @@ function buildRepoCatalogEntriesForBranch(branchObj, allRepos, lifecycleEntries,
     }
 
     const brand = canonRepoBrand(srpProd?.brand || photoProd?.brand, cleanModel);
-    const repoPhotoOverride = Array.isArray(photoOverrides?.[`repo::${target}`]) ? photoOverrides[`repo::${target}`].filter(Boolean) : [];
-    const srpProdUrls = getProdUrls(srpProd);
-    const matchedPhotoUrls = (photoProd && canonRepoBrand(photoProd.brand, photoProd.name) === brand) ? getProdUrls(photoProd) : [];
-    const imageUrls = repoPhotoOverride.length ? repoPhotoOverride : (srpProdUrls.length ? srpProdUrls : matchedPhotoUrls);
-
     const webAmt = Number(r.amount) || 0;
     const matchedSrp = srpProd ? (branchPrice.get(`${r.branch_id}::${srpProd.id}`) ?? Number(srpProd.base_price) ?? 0) : 0;
     const refSrp = matchedSrp > 0 ? matchedSrp : webAmt;
     if (refSrp <= 0) continue;
+
+    const repoPhotoOverride = Array.isArray(photoOverrides?.[`repo::${target}`]) ? photoOverrides[`repo::${target}`].filter(Boolean) : [];
+    const srpProdUrls = getProdUrls(srpProd);
+    const matchedPhotoUrls = (photoProd && canonRepoBrand(photoProd.brand, photoProd.name) === brand) ? getProdUrls(photoProd) : [];
+    let imageUrls = repoPhotoOverride.length ? repoPhotoOverride : (srpProdUrls.length ? srpProdUrls : matchedPhotoUrls);
+    if (!imageUrls.length) {
+      const fullRepoLabel = `${brand} ${cleanModel}`.trim();
+      let modelFallbackUrl = '';
+      for (const [rx, url] of REPO_MODEL_FALLBACK_PHOTOS) {
+        if (rx.test(fullRepoLabel)) {
+          modelFallbackUrl = url;
+          break;
+        }
+      }
+      if (!modelFallbackUrl) {
+        modelFallbackUrl = findSameBrandPhonePhoto({ brand, model: cleanModel, name: fullRepoLabel }, products, getProdUrls, refSrp);
+      }
+      if (!modelFallbackUrl) {
+        modelFallbackUrl = resolveCategoryFallbackPhoto({ name: fullRepoLabel, model: cleanModel, category: brand, product_type: 'Cellphones', isRepo: true });
+      }
+      if (modelFallbackUrl) imageUrls = [modelFallbackUrl];
+    }
 
     const exactCost = Number(srpProd?.cost_price || srpProd?.cost_ab || srpProd?.cost_ak || srpProd?.cost_online || 0) || 0;
     const dRepo = rDate ? new Date(`${rDate}T00:00:00Z`) : dNow;
@@ -1451,6 +1559,15 @@ async function main() {
       fs.copyFileSync(path.join(publicDir, file), path.join(distDir, file));
     }
   }
+  const srcImgDir = path.join(publicDir, 'img');
+  if (fs.existsSync(srcImgDir)) {
+    const destImgDir = path.join(distDir, 'img');
+    fs.mkdirSync(destImgDir, { recursive: true });
+    for (const f of fs.readdirSync(srcImgDir)) {
+      const fp = path.join(srcImgDir, f);
+      if (fs.statSync(fp).isFile()) fs.copyFileSync(fp, path.join(destImgDir, f));
+    }
+  }
 
   const rawHtml = fs.readFileSync(path.join(publicDir, 'catalog.html'), 'utf8');
   const photoOverridesPath = path.join(publicDir, 'product-photos.json');
@@ -1479,6 +1596,13 @@ async function main() {
           if (Array.isArray(photoOverrides[item.productId])) {
             item.imageUrls = photoOverrides[item.productId];
             item.imageUrl = item.imageUrls[0] || '';
+          }
+          if (!item.imageUrl) {
+            const fbUrl = findFallbackPhotoForProduct(item, products, photoOverrides);
+            if (fbUrl) {
+              item.imageUrls = [fbUrl];
+              item.imageUrl = fbUrl;
+            }
           }
         }
         pcBranch.catalog = [...pcBranch.catalog.filter((x) => !x?.isRepo && !isRepoProductEntry(x)), ...repoCatalogItems];
@@ -1510,9 +1634,10 @@ async function main() {
         }
         if (otherBranches.length === 0) continue;
       }
-      const imageUrls = Array.isArray(photoOverrides[p.id])
+      const rawImageUrls = Array.isArray(photoOverrides[p.id])
         ? photoOverrides[p.id]
         : String(p.image_urls || '').split(/[|\r\n]+/).map((u) => u.trim()).filter(Boolean);
+      const imageUrls = rawImageUrls.length ? rawImageUrls : [findFallbackPhotoForProduct(p, products, photoOverrides)].filter(Boolean);
       let price = branchPrice.get(`${b.id}::${p.id}`) ?? p.base_price;
       if ((!price || price <= 0) && otherBranches.length > 0) {
         for (const ob of BRANCHES) {
@@ -1626,9 +1751,10 @@ async function main() {
         updatedAt: effectiveSyncedAt,
       };
     }
-    const imageUrls = Array.isArray(photoOverrides[p.id])
+    const rawImageUrls = Array.isArray(photoOverrides[p.id])
       ? photoOverrides[p.id]
       : String(p.image_urls || '').split(/[|\r\n]+/).map((u) => u.trim()).filter(Boolean);
+    const imageUrls = rawImageUrls.length ? rawImageUrls : [findFallbackPhotoForProduct(p, products, photoOverrides)].filter(Boolean);
     const { image_urls: _dropImageUrls, ...prodClean } = p;
     return {
       ...prodClean,

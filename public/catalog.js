@@ -19,6 +19,45 @@ const BRAND_THEMES = {
   apple:   { label: 'Apple',   accent: '#f8fafc' },
 };
 
+const PUB_REPO_MODEL_FALLBACK_PHOTOS = [
+  [/\bREDMI\s*15C\s*5G\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-15c.jpg'],
+  [/\bREDMI\s*15C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-15c-4g.jpg'],
+  [/\bREDMI\s*14C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-14c.jpg'],
+  [/\bREDMI\s*NOTE\s*14\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-note-14-4g-gl.jpg'],
+  [/\bHONOR\s*X6C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/honor-x6c.jpg'],
+  [/\bHONOR\s*X7D\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/honor-x7d-4g.jpg'],
+  [/\bINFINIX\s*HOT\s*60I\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/infinix-hot-60i.jpg'],
+  [/\bINFINIX\s*SMART\s*10\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/infinix-smart-10.jpg'],
+  [/\bVIVO\s*Y04\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/vivo-y04.jpg'],
+  [/\bITEL\s*A100C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/itel-a100c.jpg'],
+  [/\b(?:BRUDO|BRODU)\b.*\b1908\b|\bBTS\s*-?\s*1908\b/i, '/img/cat-speaker.png'],
+];
+
+function resolvePubFallbackPhoto(item) {
+  if (!item) return '/img/cat-accessory.png';
+  const text = `${item.name || ''} ${item.model || ''} ${item.category || ''} ${item.brand || ''}`.toUpperCase();
+  if (item.isRepo || (item.productType || 'Cellphones') === 'Cellphones') {
+    for (const [rx, url] of PUB_REPO_MODEL_FALLBACK_PHOTOS) {
+      if (rx.test(text)) return url;
+    }
+  }
+  if (/BLUETOOTH\s*SPEAKER|\bSPEAKER\b|\bBRUDO\b|\bBRODU\b|\bBTS\s*-?\s*\d/i.test(text)) return '/img/cat-speaker.png';
+  if (/MICROPHONE|\bMIC\b|KTS\s*M10|JBL\s*30S/i.test(text)) return '/img/cat-mic.png';
+  if (/POWERBANK|POWER\s*BANK|\b(?:10|20)K\s*MAH\b/i.test(text)) return '/img/cat-powerbank.png';
+  if (/EARPHONE|HEADSET|HEADPHONE|EARBUD|AIRPOD|\bBUDS\b/i.test(text)) return '/img/cat-headset.png';
+  if (/CHARGER|ADAPTER|ADAPTOR|BAVIN\s*PC|QNET\s*HEAD/i.test(text)) return '/img/cat-charger.png';
+  if (/CABLE|\bCORD\b|TYPE\s*C|MICRO\s*USB|BAVIN\s*CB|HOCO\s*X/i.test(text)) return '/img/cat-cable.png';
+  if (/TEMPERED/i.test(text)) return '/img/cat-tempered.png';
+  if (/\bCASE\b|ARMOR|XUNDD|SILICON/i.test(text)) return '/img/cat-case.png';
+  if (/MEMORY\s*CARD|SD\s*CARD/i.test(text)) return '/img/cat-memory.png';
+  if (/FLASHDRIVE|FLASH\s*DRIVE|\bUSB\s*\//i.test(text)) return '/img/cat-flashdrive.png';
+  if (/\bSIM\b|SIM\s*CARD/i.test(text)) return '/img/cat-sim.png';
+  if (/BATTERY|BATTERIES/i.test(text)) return '/img/cat-battery.png';
+  if (/KEYPAD|ITEL\s*POWER\s*120|ITEL\s*(?:9020|9310|2210)|\bI16\s*PRO\b/i.test(text)) return '/img/cat-keypad.png';
+  if ((item.productType || 'Cellphones') === 'Cellphones' || item.isRepo) return '/img/cat-phone.png';
+  return '/img/cat-accessory.png';
+}
+
 function renderRepoBrandThumb(brandName, compact = false) {
   const bKey = String(brandName || '').toLowerCase();
   const t = BRAND_THEMES[bKey] || { label: brandName || 'PHONE', accent: '#e7c55f' };
@@ -269,9 +308,8 @@ function renderPublicCatalog() {
   const renderPubCardHtml = (item) => {
     const theme = BRAND_THEMES[(item.brand || '').toLowerCase()] || { label: item.brand || '', accent: '#e7c55f' };
     const mo4 = calc4MoAmortization(item.basePrice, installmentRates);
-    const imgHtml = item.imageUrl
-      ? `<img src="${item.imageUrl}" alt="${item.name}" loading="lazy" />`
-      : (item.isRepo ? renderRepoBrandThumb(item.brand) : `<div style="font-size:40px;color:var(--gold);">📱</div>`);
+    const cardImg = item.imageUrl || resolvePubFallbackPhoto(item);
+    const imgHtml = `<img src="${cardImg}" alt="${item.name}" loading="lazy" />`;
     const installBanner = mo4 > 0
       ? `<div class="shopee-badge-installment"><span>4-Mo Est</span><span>${fmtCurrency(mo4)}/mo</span></div>`
       : '';
@@ -502,9 +540,8 @@ function openCompareModal() {
           const winSpec = bestSpecScore > 0 && e.spec.score === bestSpecScore;
           const winCash = bestCashPrice > 0 && e.cashPrice === bestCashPrice;
           const winMonthly = Number.isFinite(bestMonthly) && e.lowestMonthly === bestMonthly;
-          const imgHtml = it.imageUrl
-            ? `<img src="${it.imageUrl}" alt="${it.model}" />`
-            : (it.isRepo ? renderRepoBrandThumb(it.brand, true) : `<span style="font-size:36px;">📱</span>`);
+          const cmpImg = it.imageUrl || resolvePubFallbackPhoto(it);
+          const imgHtml = `<img src="${cmpImg}" alt="${it.model}" />`;
           return `
             <div class="compare-col">
               <div class="compare-photo">${imgHtml}</div>
@@ -592,13 +629,13 @@ function renderCalcModalPhoto() {
   const zoomBtn = document.getElementById('calcZoomBtn');
   const nav = document.getElementById('calcPhotoNav');
   const count = document.getElementById('calcPhotoCount');
-  const photos = calcModalState.photos;
+  const photos = calcModalState.photos?.length
+    ? calcModalState.photos
+    : (calcModalState.item ? [resolvePubFallbackPhoto(calcModalState.item)] : []);
   if (!photos.length) {
     img.classList.add('hidden');
     img.removeAttribute('src');
-    noImg.innerHTML = calcModalState.item?.isRepo
-      ? renderRepoBrandThumb(calcModalState.item.brand, true)
-      : '📱';
+    noImg.innerHTML = '📱';
     noImg.classList.remove('hidden');
     zoomBtn.classList.add('hidden');
     nav.classList.add('hidden');

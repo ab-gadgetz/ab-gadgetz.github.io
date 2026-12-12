@@ -1428,6 +1428,94 @@ function renderAppRepoBrandThumb(brandName, compact = false) {
   return `<div style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:${compact ? 2 : 4}px;background:radial-gradient(circle at 50% 35%, ${accent}22 0%, #141922 78%);color:${accent};padding:${compact ? 3 : 8}px;text-align:center;">${wordmark}<span style="font-size:${compact ? '7px' : '10px'};font-weight:800;letter-spacing:0.8px;color:#fed7aa;background:rgba(124,45,18,0.85);padding:${compact ? '1px 4px' : '2px 7px'};border-radius:999px;border:1px solid #f97316;">REPO</span></div>`;
 }
 
+const REPO_MODEL_FALLBACK_PHOTOS = [
+  [/\bREDMI\s*15C\s*5G\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-15c.jpg'],
+  [/\bREDMI\s*15C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-15c-4g.jpg'],
+  [/\bREDMI\s*14C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-14c.jpg'],
+  [/\bREDMI\s*NOTE\s*14\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-note-14-4g-gl.jpg'],
+  [/\bHONOR\s*X6C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/honor-x6c.jpg'],
+  [/\bHONOR\s*X7D\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/honor-x7d-4g.jpg'],
+  [/\bINFINIX\s*HOT\s*60I\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/infinix-hot-60i.jpg'],
+  [/\bINFINIX\s*SMART\s*10\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/infinix-smart-10.jpg'],
+  [/\bVIVO\s*Y04\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/vivo-y04.jpg'],
+  [/\bITEL\s*A100C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/itel-a100c.jpg'],
+  [/\b(?:BRUDO|BRODU)\b.*\b1908\b|\bBTS\s*-?\s*1908\b/i, '/img/cat-speaker.png'],
+];
+
+function resolveCategoryFallbackPhoto(item) {
+  const text = `${item?.name || ''} ${item?.model || ''} ${item?.category || ''} ${item?.brand || ''}`.toUpperCase();
+  const pType = item?.product_type || item?.productType || '';
+  if (/BLUETOOTH\s*SPEAKER|\bSPEAKER\b|\bBRUDO\b|\bBRODU\b|\bBTS\s*-?\s*\d/i.test(text)) return '/img/cat-speaker.png';
+  if (/MICROPHONE|\bMIC\b|KTS\s*M10|JBL\s*30S/i.test(text)) return '/img/cat-mic.png';
+  if (/POWERBANK|POWER\s*BANK|\b(?:10|20)K\s*MAH\b/i.test(text)) return '/img/cat-powerbank.png';
+  if (/EARPHONE|HEADSET|HEADPHONE|EARBUD|AIRPOD|\bBUDS\b/i.test(text)) return '/img/cat-headset.png';
+  if (/CHARGER|ADAPTER|ADAPTOR|BAVIN\s*PC|QNET\s*HEAD/i.test(text)) return '/img/cat-charger.png';
+  if (/CABLE|\bCORD\b|TYPE\s*C|MICRO\s*USB|BAVIN\s*CB|HOCO\s*X/i.test(text)) return '/img/cat-cable.png';
+  if (/TEMPERED/i.test(text)) return '/img/cat-tempered.png';
+  if (/\bCASE\b|ARMOR|XUNDD|SILICON/i.test(text)) return '/img/cat-case.png';
+  if (/MEMORY\s*CARD|SD\s*CARD/i.test(text)) return '/img/cat-memory.png';
+  if (/FLASHDRIVE|FLASH\s*DRIVE|\bUSB\s*\//i.test(text)) return '/img/cat-flashdrive.png';
+  if (/\bSIM\b|SIM\s*CARD/i.test(text)) return '/img/cat-sim.png';
+  if (/BATTERY|BATTERIES/i.test(text)) return '/img/cat-battery.png';
+  if (/KEYPAD|ITEL\s*POWER\s*120|ITEL\s*(?:9020|9310|2210)|\bI16\s*PRO\b/i.test(text)) return '/img/cat-keypad.png';
+  if (pType === 'Cellphones' || item?.isRepo) return '/img/cat-phone.png';
+  return '/img/cat-accessory.png';
+}
+
+function findSameBrandPhonePhotoApp(targetItem, items = [], targetRefPrice = 0) {
+  const brand = canonAppRepoBrand(targetItem?.brand, targetItem?.name || targetItem?.model || '');
+  const text = `${targetItem?.name || ''} ${targetItem?.model || ''} ${targetItem?.category || ''}`.toUpperCase();
+  if (/KEYPAD|SPEAKER|\bBRUDO\b|\bBRODU\b|\bBTS\s*\d|POWER\s*120|WASHING|SINGLE\s*TUB/i.test(text)) return '';
+  const stripCore = (s) => String(s || '')
+    .replace(/\b\d{1,2}\s*\/\s*\d{2,4}\s*(?:GB)?\b/gi, '')
+    .replace(/\b(?:32|64|128|256|512|1024)\s*GB\b/gi, '')
+    .replace(/\b(?:5G|4G)\b/gi, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const targetCore = stripCore(`${brand} ${targetItem?.model || targetItem?.name || ''}`);
+  const refPrice = Number(targetRefPrice || targetItem?.base_price || targetItem?.basePrice || 0) || 0;
+  let coreMatchUrl = '';
+  let closestUrl = '';
+  let bestDiff = Infinity;
+  for (const p of items || []) {
+    if ((p.product_type || p.productType || 'Cellphones') !== 'Cellphones') continue;
+    const url = (Array.isArray(p.imageUrls) && p.imageUrls.find(Boolean)) || p.imageUrl || '';
+    if (!url || /^\/img\/cat-/i.test(url)) continue;
+    const pBrand = canonAppRepoBrand(p.brand, p.name || p.model || '');
+    if (pBrand !== brand) continue;
+    const pCore = stripCore(`${pBrand} ${p.model || p.name || ''}`);
+    if (targetCore && pCore === targetCore) {
+      coreMatchUrl = url;
+      break;
+    }
+    const diff = refPrice > 0 && Number(p.base_price) > 0 ? Math.abs(Number(p.base_price) - refPrice) : 0;
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      closestUrl = url;
+    }
+  }
+  return coreMatchUrl || closestUrl;
+}
+
+function getItemThumbUrl(item, itemsList = null) {
+  if (!item) return '/img/cat-accessory.png';
+  const direct = item.imageUrl || (Array.isArray(item.imageUrls) && item.imageUrls.find(Boolean)) || '';
+  if (direct) return direct;
+  const srcItems = itemsList || state.inventory?.items || [];
+  const pType = item.product_type || item.productType || 'Cellphones';
+  if (pType === 'Cellphones') {
+    const label = `${item.brand || ''} ${item.model || item.name || ''}`;
+    for (const [rx, url] of REPO_MODEL_FALLBACK_PHOTOS) {
+      if (rx.test(label)) return url;
+    }
+    const brandPhoto = findSameBrandPhonePhotoApp(item, srcItems, Number(item.base_price || item.basePrice || 0));
+    if (brandPhoto) return brandPhoto;
+  }
+  return resolveCategoryFallbackPhoto(item);
+}
+
 function resolveRepoCatalogAssets(itemText, items = [], photoMap = null) {
   const clean = String(itemText || '')
     .replace(/ACCT\s*#.*$/i, '')
@@ -1504,7 +1592,24 @@ function resolveRepoCatalogAssets(itemText, items = [], photoMap = null) {
   const customRepoUrls = (photoMap && Array.isArray(photoMap[`repo::${target}`])) ? photoMap[`repo::${target}`].filter(Boolean) : [];
   const srpUrls = getProdUrls(srpProd || anyProd);
   const matchedPhotoUrls = (photoProd && canonAppRepoBrand(photoProd.brand, photoProd.name) === brand) ? getProdUrls(photoProd) : [];
-  const imageUrls = customRepoUrls.length ? customRepoUrls : (srpUrls.length ? srpUrls : matchedPhotoUrls);
+  let imageUrls = customRepoUrls.length ? customRepoUrls : (srpUrls.length ? srpUrls : matchedPhotoUrls);
+  if (!imageUrls.length) {
+    const fullRepoLabel = `${brand} ${clean}`.trim();
+    let fbUrl = '';
+    for (const [rx, url] of REPO_MODEL_FALLBACK_PHOTOS) {
+      if (rx.test(fullRepoLabel)) {
+        fbUrl = url;
+        break;
+      }
+    }
+    if (!fbUrl) {
+      fbUrl = findSameBrandPhonePhotoApp({ brand, model: clean, name: fullRepoLabel }, items, Number((srpProd || anyProd)?.base_price) || 0);
+    }
+    if (!fbUrl) {
+      fbUrl = resolveCategoryFallbackPhoto({ name: fullRepoLabel, model: clean, category: brand, product_type: 'Cellphones', isRepo: true });
+    }
+    if (fbUrl) imageUrls = [fbUrl];
+  }
   const stripBrandPrefix = (text, bName) => {
     const escaped = String(bName || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const stripped = escaped ? String(text || '').replace(new RegExp(`^${escaped}\\s+`, 'i'), '').trim() : String(text || '').trim();
@@ -3100,9 +3205,8 @@ function renderModelCard(item, visibleBranches) {
         ? `<span class="lifecycle-pill" style="background:rgba(245,158,11,0.18);color:#fbbf24;border-color:rgba(245,158,11,0.45);" title="Not in latest AB supplier stock update (${item.supplier_missing_since || '2026-11-23'}). Auto-phaseout after 3 months (${addMonthsIsoClient(item.supplier_missing_since || '2026-11-23', 3)}).">Subject to Phaseout • Since ${item.supplier_missing_since || 'Nov 23'}</span>`
         : `<span class="lifecycle-pill">${item.lifecycle_status}</span>`
       : '';
-  const thumb = item.imageUrl
-    ? `<img src="${item.imageUrl}" alt="${item.name}" style="width:52px;height:52px;object-fit:contain;background:#fff;border-radius:9px;padding:2px;flex:0 0 52px;box-shadow:0 2px 8px rgba(0,0,0,.3);" loading="lazy" />`
-    : `<div style="width:52px;height:52px;border-radius:9px;background:#171c23;border:1px solid var(--border-soft);display:grid;place-items:center;color:var(--gold);font-size:20px;flex:0 0 52px;">📱</div>`;
+  const thumbUrl = getItemThumbUrl(item);
+  const thumb = `<img src="${thumbUrl}" alt="${item.name}" style="width:52px;height:52px;object-fit:contain;background:#fff;border-radius:9px;padding:2px;flex:0 0 52px;box-shadow:0 2px 8px rgba(0,0,0,.3);" loading="lazy" />`;
   const isSel = isAdmin && state.selectedProducts.has(item.id);
   const qtyCls = item.scopedAvail === 0 ? 'model-card-qty zero' : 'model-card-qty';
   const isFreebie = isFreebieAccessory(item);
@@ -3314,9 +3418,8 @@ function renderInventory() {
     const cashPrice = Math.round((Number(item.base_price) || 0) * (1 - discountRate));
     const isPhone = (item.product_type || 'Cellphones') === 'Cellphones';
     const mo4 = isPhone ? calc4MoAmortization(item.base_price, rates) : 0;
-    const imgHtml = item.imageUrl
-      ? `<img src="${item.imageUrl}" alt="${item.name}" loading="lazy" />`
-      : `<div style="font-size:40px;color:var(--gold);">${isPhone ? '📱' : '🎧'}</div>`;
+    const cardImg = getItemThumbUrl(item);
+    const imgHtml = `<img src="${cardImg}" alt="${item.name}" loading="lazy" />`;
     const installBanner = mo4 > 0
       ? `<div class="shopee-badge-installment"><span>4-Mo Est</span><span>${fmtCurrency(mo4)}/mo</span></div>`
       : '';
@@ -9151,9 +9254,8 @@ function renderBranchCatalog() {
       const brandLabel = (item.brand || '').toLowerCase() === 'apple' ? 'Apple' : theme.label;
       const itemCashPct = item.isRepo && item.repoBranchId === 'br-bonifacio' ? 3 : fallbackCashPct;
       const mo4 = calc4MoAmortization(item.basePrice, installmentRates);
-      const imgHtml = item.imageUrl
-        ? `<img src="${item.imageUrl}" alt="${item.name}" loading="lazy" />`
-        : (item.isRepo ? renderAppRepoBrandThumb(item.brand) : `<div style="font-size:40px;color:var(--gold);">📱</div>`);
+      const cardImg = getItemThumbUrl(item);
+      const imgHtml = `<img src="${cardImg}" alt="${item.name}" loading="lazy" />`;
       const installBanner = mo4 > 0
         ? `<div class="shopee-badge-installment"><span>4-Mo Est</span><span>${fmtCurrency(mo4)}/mo</span></div>`
         : '';
@@ -9260,9 +9362,8 @@ function renderBranchCatalog() {
       const cardsHtml = isExpanded
         ? list
             .map((item) => {
-              const thumb = item.imageUrl
-                ? `<img src="${item.imageUrl}" alt="${item.name}" style="width:52px;height:52px;object-fit:contain;background:#fff;border-radius:9px;padding:2px;flex:0 0 52px;box-shadow:0 2px 8px rgba(0,0,0,.3);" loading="lazy" />`
-                : `<div style="width:52px;height:52px;border-radius:9px;background:#171c23;border:1px solid var(--border-soft);display:grid;place-items:center;color:var(--gold);font-size:20px;flex:0 0 52px;">📱</div>`;
+              const editThumbUrl = getItemThumbUrl(item);
+              const thumb = `<img src="${editThumbUrl}" alt="${item.name}" style="width:52px;height:52px;object-fit:contain;background:#fff;border-radius:9px;padding:2px;flex:0 0 52px;box-shadow:0 2px 8px rgba(0,0,0,.3);" loading="lazy" />`;
               const mo4 = calc4MoAmortization(item.basePrice, installmentRates);
               const qtyCls = item.branchAvailable === 0 ? 'model-card-qty zero' : 'model-card-qty';
               const poMatch = (isEditMode && item.branchAvailable <= 0) ? findPreOrderMatchForCatalogItem(item) : null;
@@ -9607,9 +9708,10 @@ function openCustomerCalcModal(item, branch, installmentRates) {
   calcModalState.rates = (Array.isArray(installmentRates) && installmentRates.length)
     ? installmentRates
     : (state.installmentRates?.length ? state.installmentRates : DEFAULT_INSTALLMENT_RATES);
-  calcModalState.photos = Array.isArray(item.imageUrls) && item.imageUrls.length
+  const modalPhotos = Array.isArray(item.imageUrls) && item.imageUrls.length
     ? item.imageUrls
-    : (item.imageUrl ? [item.imageUrl] : []);
+    : [getItemThumbUrl(item)].filter(Boolean);
+  calcModalState.photos = modalPhotos;
   calcModalState.photoIdx = 0;
   calcModalState.selectedMonths = 4;
 
