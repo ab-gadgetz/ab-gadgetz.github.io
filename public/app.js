@@ -9940,6 +9940,28 @@ function computeConsolidatedPnlMetrics(sd, start, end, badDebtOverride = null) {
       .reduce((s, inst) => s + (Number(inst.deposit) || 0), 0);
     const recycledIn = principalCollected + c.gp + i.abWebCashInterest + downpayments;
     const capitalOut = i.estCogs + exp;
+    const repoLifecycle = typeof getRepoLifecycleMap === 'function' ? getRepoLifecycleMap() : {};
+    let repoPeriodCount = 0;
+    let repoOrigCostPeriod = 0;
+    let repoCostLossPeriod = 0;
+    let repoDamagedCostPeriod = 0;
+    let repoSrpLossPeriod = 0;
+    for (const r of sd.receivables?.repos || []) {
+      if (bid !== 'ALL' && r.branch_id !== bid) continue;
+      const rDate = String(r.repo_date || '').slice(0, 10);
+      if (!rDate || rDate < start || rDate > end) continue;
+      const rSt = typeof getRepoLifecycleStatus === 'function' ? getRepoLifecycleStatus(r, repoLifecycle) : 'untagged';
+      if (rSt === 'sold') continue;
+      const rp = typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r) : { cashPrice: 0 };
+      const refVal = Number(rp.refSrp || r.amount) || 0;
+      const origCost = Number(rp.origCost) > 0 ? Number(rp.origCost) : Math.round(refVal * 0.85);
+      const cashVal = rSt === 'damaged' ? 0 : (Number(rp.cashPrice) || 0);
+      repoPeriodCount++;
+      repoOrigCostPeriod += origCost;
+      repoCostLossPeriod += Math.max(0, origCost - cashVal);
+      if (rSt === 'damaged') repoDamagedCostPeriod += origCost;
+      repoSrpLossPeriod += Math.max(0, refVal - cashVal);
+    }
     return {
       branchId: bid,
       cashGross: c.gross,
@@ -9969,6 +9991,11 @@ function computeConsolidatedPnlMetrics(sd, start, end, badDebtOverride = null) {
       recycledIn,
       capitalOut,
       loanPoolNet: recycledIn - capitalOut,
+      repoPeriodCount,
+      repoOrigCostPeriod,
+      repoCostLossPeriod,
+      repoDamagedCostPeriod,
+      repoSrpLossPeriod,
     };
   };
 
@@ -10025,7 +10052,12 @@ function computeReceivablesHealthMetrics(rec, paymentsInput = null) {
 
   const cohortByBranch = {};
   for (const bid of branchIds) {
-    cohortByBranch[bid] = { cohortCount: 0, fpdCount: 0, fpdBal: 0, repoCount: 0, repoMatchedCount: 0, repoUnpaidBal: 0, repoResaleTotal: 0, repoCashResaleAll: 0, repoLoss: 0 };
+    cohortByBranch[bid] = {
+      cohortCount: 0, fpdCount: 0, fpdBal: 0, repoCount: 0, repoMatchedCount: 0,
+      repoUnpaidBal: 0, repoResaleTotal: 0, repoCashResaleAll: 0, repoLoss: 0,
+      repoOrigCost: 0, repoCostLoss: 0, repoSrpTotal: 0, repoSrpLoss: 0,
+      repoDamagedCount: 0, repoDamagedCost: 0,
+    };
   }
   const fpdAccounts = [];
 
@@ -10084,11 +10116,19 @@ function computeReceivablesHealthMetrics(rec, paymentsInput = null) {
     if (repoSt === 'sold') continue;
     const b = cohortByBranch[bid];
     b.repoCount++;
-    const row = repoSt === 'damaged'
-      ? { cashPrice: 0 }
-      : (typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r, pdByKey, instByAcct) : { cashPrice: 0 });
-    const cashVal = Number(row.cashPrice) || 0;
+    const row = typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r, pdByKey, instByAcct) : { cashPrice: 0 };
+    const cashVal = repoSt === 'damaged' ? 0 : (Number(row.cashPrice) || 0);
+    const refSrpVal = Number(row.refSrp || r.amount) || 0;
+    const origCostVal = Number(row.origCost) > 0 ? Number(row.origCost) : Math.round(refSrpVal * 0.85);
     b.repoCashResaleAll += cashVal;
+    b.repoOrigCost += origCostVal;
+    b.repoCostLoss += Math.max(0, origCostVal - cashVal);
+    b.repoSrpTotal += refSrpVal;
+    b.repoSrpLoss += Math.max(0, refSrpVal - cashVal);
+    if (repoSt === 'damaged') {
+      b.repoDamagedCount++;
+      b.repoDamagedCost += origCostVal;
+    }
 
     const k = `${bid}::${String(r.account_no || '').trim().toUpperCase()}`;
     const pd = pdByKey.get(k);
@@ -10118,6 +10158,8 @@ function computeReceivablesHealthMetrics(rec, paymentsInput = null) {
       expectedMo: expMo,
       efficiencyPct: expMo > 0 ? (colMo / expMo) * 100 : 0,
       repoLossPct: b.repoUnpaidBal > 0 ? (b.repoLoss / b.repoUnpaidBal) * 100 : 0,
+      repoCostLossPct: b.repoOrigCost > 0 ? (b.repoCostLoss / b.repoOrigCost) * 100 : 0,
+      repoSrpLossPct: b.repoSrpTotal > 0 ? (b.repoSrpLoss / b.repoSrpTotal) * 100 : 0,
     };
   });
 
@@ -10134,13 +10176,21 @@ function computeReceivablesHealthMetrics(rec, paymentsInput = null) {
       acc.repoResaleTotal += r.repoResaleTotal;
       acc.repoCashResaleAll += r.repoCashResaleAll;
       acc.repoLoss += r.repoLoss;
+      acc.repoOrigCost += r.repoOrigCost;
+      acc.repoCostLoss += r.repoCostLoss;
+      acc.repoSrpTotal += r.repoSrpTotal;
+      acc.repoSrpLoss += r.repoSrpLoss;
+      acc.repoDamagedCount += r.repoDamagedCount;
+      acc.repoDamagedCost += r.repoDamagedCost;
       return acc;
     },
-    { branchId: 'ALL', branchName: 'All Branches', cohortCount: 0, fpdCount: 0, fpdBal: 0, collectedMo: 0, expectedMo: 0, repoCount: 0, repoMatchedCount: 0, repoUnpaidBal: 0, repoResaleTotal: 0, repoCashResaleAll: 0, repoLoss: 0 }
+    { branchId: 'ALL', branchName: 'All Branches', cohortCount: 0, fpdCount: 0, fpdBal: 0, collectedMo: 0, expectedMo: 0, repoCount: 0, repoMatchedCount: 0, repoUnpaidBal: 0, repoResaleTotal: 0, repoCashResaleAll: 0, repoLoss: 0, repoOrigCost: 0, repoCostLoss: 0, repoSrpTotal: 0, repoSrpLoss: 0, repoDamagedCount: 0, repoDamagedCost: 0 }
   );
   tot.fpdPct = tot.cohortCount > 0 ? (tot.fpdCount / tot.cohortCount) * 100 : 0;
   tot.efficiencyPct = tot.expectedMo > 0 ? (tot.collectedMo / tot.expectedMo) * 100 : 0;
   tot.repoLossPct = tot.repoUnpaidBal > 0 ? (tot.repoLoss / tot.repoUnpaidBal) * 100 : 0;
+  tot.repoCostLossPct = tot.repoOrigCost > 0 ? (tot.repoCostLoss / tot.repoOrigCost) * 100 : 0;
+  tot.repoSrpLossPct = tot.repoSrpTotal > 0 ? (tot.repoSrpLoss / tot.repoSrpTotal) * 100 : 0;
 
   return { rows, total: tot, fpdAccounts, curYm };
 }
@@ -10478,6 +10528,7 @@ async function loadFinance(forceRefresh = false) {
       rowHtml('C. Total Consolidated Gross Contribution (A + B)', (c) => c.totalGrossContrib, { bold: true, drill: 'cash' }),
       rowHtml('D. Less: Operating Expenses', (c) => -c.expenses, { color: 'var(--danger)', drill: 'expenses' }),
       rowHtml('E. REAL CONSOLIDATED NET INCOME (Accrual Method)', (c) => c.realAccrualNet, { bold: true, autoColor: true, drill: 'expenses' }),
+      rowHtml('Memo: Period Repo Loss vs. Orig. Cost (Reserve Check — Covered Inside Bad Debt)', (c) => -c.repoCostLossPeriod, { color: '#f59e0b', drill: 'installment' }),
       rowHtml('Reference: Net Income (Cash-Collected Interest Basis)', (c) => c.realCashInterestNet, { bold: true, color: 'var(--gold-bright)', drill: 'cash_interest' }),
       rowHtml('Memo: AB Web "Gross Sales" (Cash Inflow = DP + Cash + Coll)', (c) => c.abWebCashInflow, { color: 'var(--muted)', drill: 'cash' }),
     ].join('');
@@ -14822,15 +14873,19 @@ function renderReceivables() {
     state.lastRecHealth = health;
     if (calibBadge) {
       calibBadge.textContent = health.total.repoMatchedCount > 0
-        ? `Matched Repo Loss: ${health.total.repoLossPct.toFixed(1)}% (${fmtNum(health.total.repoMatchedCount)}/${fmtNum(health.total.repoCount)} repos) vs 5.0% Reserve`
-        : `${fmtNum(health.total.repoCount)} Repos • Est. Cash Resale: ${fmtCurrency(health.total.repoCashResaleAll)}`;
+        ? `Matched Bal. Loss: ${health.total.repoLossPct.toFixed(1)}% (${fmtNum(health.total.repoMatchedCount)}/${fmtNum(health.total.repoCount)}) • Cost Loss: ${health.total.repoCostLossPct.toFixed(1)}% vs 5.0% Reserve`
+        : `${fmtNum(health.total.repoCount)} Unsold/Damaged • Orig. Cost Loss: ${fmtCurrency(health.total.repoCostLoss)} (${health.total.repoCostLossPct.toFixed(1)}%) • SRP Gap: ${fmtCurrency(health.total.repoSrpLoss)}`;
     }
     const renderHealthRow = (r, isTotal = false) => {
       const fpdColor = r.fpdPct >= 15 ? 'var(--danger)' : r.fpdPct >= 8 ? '#f59e0b' : 'var(--green)';
       const effColor = r.efficiencyPct >= 85 ? 'var(--green)' : r.efficiencyPct >= 65 ? '#dfd09b' : '#f59e0b';
-      const lossText = r.repoMatchedCount > 0
-        ? `${fmtCurrency(r.repoLoss)} loss (${r.repoLossPct.toFixed(1)}%)<div class="small muted">Bal ${fmtCurrency(r.repoUnpaidBal)} vs Resale ${fmtCurrency(r.repoResaleTotal)} (${r.repoMatchedCount}/${r.repoCount})</div>`
-        : `<span class="muted">Resale Est. ${fmtCurrency(r.repoCashResaleAll)}</span><div class="small muted">Unpaid bal. N/A (${r.repoCount})</div>`;
+      const costLine = `Cost Loss: <strong>${fmtCurrency(r.repoCostLoss)}</strong> (${r.repoCostLossPct.toFixed(1)}%)`;
+      const srpSub = `Orig Cost ${fmtCurrency(r.repoOrigCost)} vs Resale ${fmtCurrency(r.repoCashResaleAll)} • SRP Gap ${fmtCurrency(r.repoSrpLoss)}`;
+      const dmgSub = r.repoDamagedCount > 0 ? `<div class="small" style="color:var(--danger);">⚠️ ${fmtNum(r.repoDamagedCount)} Damaged = ${fmtCurrency(r.repoDamagedCost)} write-off</div>` : '';
+      const balLine = r.repoMatchedCount > 0
+        ? `<div class="small muted">Bal ${fmtCurrency(r.repoUnpaidBal)} vs Resale ${fmtCurrency(r.repoResaleTotal)} (${r.repoLossPct.toFixed(1)}% matched bal loss)</div>`
+        : '';
+      const lossText = `${costLine}<div class="small muted">${srpSub}</div>${dmgSub}${balLine}`;
       return `
         <tr${isTotal ? ' style="background:rgba(255,255,255,0.04);font-weight:700;"' : ''}>
           <td><strong>${r.branchName}</strong></td>
@@ -16168,8 +16223,11 @@ function computeSalesInstStats(sd, start, end, finance, badDebtPct) {
       s.newCount++;
       s.newPrincipal += principal;
       s.contractSales += cashEquivSrp;
-      const matchedCost = estimateProductCostByName(inst.unit);
-      const unitCogs = matchedCost > 0 ? matchedCost : cashEquivSrp * 0.85;
+      const isRepoResale = /\bREPO\b/i.test(String(inst.unit || ''));
+      const matchedCost = isRepoResale ? 0 : estimateProductCostByName(inst.unit);
+      const unitCogs = isRepoResale
+        ? Math.round(cashEquivSrp * (bid === 'br-bonifacio' ? 0.97 : 0.95))
+        : (matchedCost > 0 ? matchedCost : cashEquivSrp * 0.85);
       s.estCogs += unitCogs;
       s.merchGp += Math.max(0, cashEquivSrp - unitCogs);
     }
@@ -16294,6 +16352,7 @@ function renderSalesConsolidatedTool() {
     row('C. Total Consolidated Gross Contribution (A + B)', (c) => c.totalGrossContrib, { bold: true, drill: 'cash' }),
     row('D. Less: Shared Branch Operating Expenses (Deducted ONCE)', (c) => -c.expenses, { color: 'var(--danger)', drill: 'expenses' }),
     row('E. REAL CONSOLIDATED NET INCOME (Accrual Method)', (c) => c.realAccrualNet, { bold: true, auto: true, drill: 'expenses' }),
+    row('Memo: Period Repo Loss vs. Orig. Cost (Reserve Audit — Covered in Bad Debt)', (c) => -c.repoCostLossPeriod, { color: '#f59e0b', drill: 'installment' }),
     row('Memo: One-Time Opening Allowance (Aging-Based — Synced w/ Receivables Tab)', (c) => c.openingAllowance, { color: '#f59e0b', drill: 'opening_allowance' }),
     row('Memo: Hidden Rebate Profit Overstatement in AB Web (~67% Principal Share)', (c) => -c.unrecordedPrincipalLoss, { color: '#f59e0b', drill: 'rebates_detected' }),
     row('Reference: Consolidated Net Income (Cash-Collected Int., Adj. for Penalties & 2.5% Rebates)', (c) => c.realCashInterestNet, { bold: true, color: 'var(--gold-bright)', drill: 'cash_interest' }),
@@ -16855,7 +16914,9 @@ function computeRepoPricingRow(r, pdByAcct = null, instByAcct = null, overrides 
   const matched = matchNewProductForRepo(r.item);
   const currentNewSrp = Number(matched?.base_price) || 0;
   const refSrp = currentNewSrp > 0 ? currentNewSrp : webAmt;
-  const unitCost = Number(matched?.cost_ab || matched?.cost_ak || matched?.cost_online || 0) || 0;
+  const exactSupplierCost = Number(matched?.cost_price || matched?.cost_ab || matched?.cost_ak || matched?.cost_online || 0) || 0;
+  const hasExactCost = exactSupplierCost > 0;
+  const origCost = hasExactCost ? exactSupplierCost : (refSrp > 0 ? Math.round(refSrp * 0.85) : 0);
   const { ciAmort, amortSource, ovKey } = resolveRepoCiAmortization(r, pdByAcct, instByAcct, overrides);
 
   const repoDate = String(r.repo_date || '').slice(0, 10);
@@ -16876,16 +16937,22 @@ function computeRepoPricingRow(r, pdByAcct = null, instByAcct = null, overrides 
   // Improved resale pricing: smooth 20% initial markdown off Current SRP + proportional 5%/mo aging (min ₱250, max ₱1,000/mo, max 3 mos) + 50% SRP floor
   const baseRepoSrp = roundToNearest50(Math.max(500, refSrp - Math.max(500, refSrp * 0.20)));
   const monthlyStep = roundToNearest50(Math.min(1000, Math.max(250, baseRepoSrp * 0.05)));
-  const floorSrp = roundToNearest50(Math.max(refSrp * 0.50, unitCost > 0 ? unitCost * 0.65 : 0));
+  const floorSrp = roundToNearest50(Math.max(refSrp * 0.50, exactSupplierCost > 0 ? exactSupplierCost * 0.65 : 0));
   const suggestedSrp = Math.max(floorSrp, baseRepoSrp - (monthlyStep * cappedMonths));
   const cashPct = r.branch_id === 'br-bonifacio' ? 0.03 : 0.05;
   const cashPrice = roundToNearest50(suggestedSrp * (1 - cashPct));
+  const costLoss = Math.max(0, origCost - cashPrice);
+  const srpLoss = Math.max(0, refSrp - cashPrice);
 
   return {
     ...r,
     cleanModel: String(r.item || '').replace(/ACCT\s*#.*$/i, '').trim(),
     currentNewSrp,
     refSrp,
+    origCost,
+    hasExactCost,
+    costLoss,
+    srpLoss,
     ciAmort,
     amortSource,
     amortOvKey: ovKey,
@@ -17079,14 +17146,16 @@ async function renderRepoPricingTool() {
   lastRepoPricingRows = filtered;
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
   const inInvResaleCash = inInvRows.reduce((s, x) => s + (Number(x.cashPrice) || 0), 0);
+  const inInvOrigCost = inInvRows.reduce((s, x) => s + (Number(x.origCost) || 0), 0);
+  const damagedOrigCost = damagedRows.reduce((s, x) => s + (Number(x.origCost) || 0), 0);
   const activeForCi = filtered.filter((x) => x.lifecycleStatus === 'in_inventory' || x.lifecycleStatus === 'untagged');
   const totalCiAmort = activeForCi.reduce((s, x) => s + (Number(x.ciAmort) || 0), 0);
   const finalCount = activeForCi.filter((x) => x.needsCashierFinal).length;
 
   if (sumEl) {
     sumEl.innerHTML =
-      `<strong style="color:var(--green);">📦 ${inInvRows.length} In Inv. (${fmtCurrency(inInvResaleCash)} cash val)</strong>`
-      + ` • <strong style="color:var(--danger);">⚠️ ${damagedRows.length} Damaged</strong>`
+      `<strong style="color:var(--green);">📦 ${inInvRows.length} In Inv. (${fmtCurrency(inInvResaleCash)} cash vs ${fmtCurrency(inInvOrigCost)} orig. cost)</strong>`
+      + ` • <strong style="color:var(--danger);">⚠️ ${damagedRows.length} Damaged${damagedOrigCost > 0 ? ` (${fmtCurrency(damagedOrigCost)} cost write-off)` : ''}</strong>`
       + ` • <span style="color:var(--muted);">✅ ${soldRows.length} Sold</span>`
       + ` • <strong style="color:var(--gold-bright);">🆕 ${untaggedInScope.length} Untagged</strong>`
       + ` • Showing <strong>${filtered.length}</strong> of ${inScopeRows.length}`
@@ -18466,11 +18535,12 @@ async function downloadFinancialExcel(sourceTab = 'finance') {
 
     // Sheet 5: Credit Health & Repos
     const sHealth = wb.addWorksheet('Credit Health & Repos');
-    [1, 2, 3, 4, 5, 6].forEach((ci) => { sHealth.getColumn(ci).width = 18; });
-    styleHeader(sHealth.addRow(['Branch', 'Cohort (35-120d)', 'FPD Count', 'FPD %', 'Mo. Coll. Eff %', 'Est. Repo Loss']));
+    [1, 2, 3, 4, 5, 6, 7, 8, 9].forEach((ci) => { sHealth.getColumn(ci).width = 18; });
+    styleHeader(sHealth.addRow(['Branch', 'Cohort (35-120d)', 'FPD Count', 'FPD %', 'Mo. Coll. Eff %', 'Orig. Cost Loss', 'Cost Loss %', 'Damaged Units', 'Matched Bal. Loss']));
     for (const r of [...rep.health.rows, rep.health.total]) {
-      const row = sHealth.addRow([r.branchName, r.cohortCount, r.fpdCount, `${r.fpdPct.toFixed(1)}%`, `${r.efficiencyPct.toFixed(1)}%`, r.repoLoss]);
+      const row = sHealth.addRow([r.branchName, r.cohortCount, r.fpdCount, `${r.fpdPct.toFixed(1)}%`, `${r.efficiencyPct.toFixed(1)}%`, r.repoCostLoss, `${r.repoCostLossPct.toFixed(1)}%`, r.repoDamagedCount, r.repoLoss]);
       row.getCell(6).numFmt = phpFmt;
+      row.getCell(9).numFmt = phpFmt;
     }
 
     const buf = await wb.xlsx.writeBuffer();
@@ -18520,6 +18590,7 @@ async function downloadFinancialPdf(sourceTab = 'finance') {
         ['Total Consolidated Gross Contrib.', ...pCols.map((c) => fmtPhp(c.totalGrossContrib))],
         ['Operating Expenses', ...pCols.map((c) => fmtPhp(-c.expenses))],
         ['REAL NET INCOME (Accrual)', ...pCols.map((c) => fmtPhp(c.realAccrualNet))],
+        ['Memo: Period Repo Loss vs Orig Cost', ...pCols.map((c) => fmtPhp(-c.repoCostLossPeriod))],
         ['Ref: Cash-Interest Net Income', ...pCols.map((c) => fmtPhp(c.realCashInterestNet))],
       ],
       theme: 'grid',
@@ -18541,6 +18612,7 @@ async function downloadFinancialPdf(sourceTab = 'finance') {
         ['ESTIMATED NET BUSINESS EQUITY', fmtPhp(rep.bs.netEquity), rep.bs.lastSnap ? `Prior (${rep.bs.lastSnapKey}): ${fmtPhp(rep.bs.lastSnap.netEquity)}` : ''],
         [`Break-Even (${rep.be.targetYm})`, `${rep.be.pctProjCovered.toFixed(0)}% Covered`, `MTD GP ${fmtPhp(rep.be.gpMtd)} vs Est. OpEx ${fmtPhp(rep.be.projectedFullOpEx)}`],
         ['1st-Payment Default & Coll. Eff.', `FPD ${rep.health.total.fpdPct.toFixed(1)}% | Eff ${rep.health.total.efficiencyPct.toFixed(1)}%`, `${rep.health.total.fpdCount}/${rep.health.total.cohortCount} FPD (35-120d)`],
+        ['Repo Loss vs Orig. Cost', `${fmtPhp(rep.health.total.repoCostLoss)} (${rep.health.total.repoCostLossPct.toFixed(1)}%)`, `${fmtNum(rep.health.total.repoDamagedCount)} damaged (${fmtPhp(rep.health.total.repoDamagedCost)}) • SRP gap ${fmtPhp(rep.health.total.repoSrpLoss)}`],
       ],
       theme: 'grid',
       styles: { font: 'helvetica', fontSize: 7.8, cellPadding: 2.8 / 72, textColor: [27, 25, 19] },
