@@ -9916,6 +9916,17 @@ function getPreviousMatchingRange(start, end) {
   return { start: pStart, end: pEnd, label: `${pStart} → ${pEnd}` };
 }
 
+function evaluateRepoUnitLoss(r, rSt = 'untagged', rp = null) {
+  const row = rp || (typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r) : { cashPrice: 0 });
+  const refSrp = Number(row.refSrp || r?.amount) || 0;
+  const origCost = Number(row.origCost) > 0 ? Number(row.origCost) : Math.round(refSrp * 0.85);
+  const resaleCash = rSt === 'damaged' ? 0 : (Number(row.cashPrice) || 0);
+  const gainLoss = resaleCash - origCost;
+  const costLoss = Math.max(0, origCost - resaleCash);
+  const srpLoss = Math.max(0, refSrp - resaleCash);
+  return { row, refSrp, origCost, resaleCash, gainLoss, costLoss, srpLoss, isDamaged: rSt === 'damaged' };
+}
+
 function computeConsolidatedPnlMetrics(sd, start, end, badDebtOverride = null) {
   if (!sd) return null;
   const rawBd = badDebtOverride != null ? badDebtOverride : document.getElementById('accrualBadDebtPct')?.value;
@@ -9953,15 +9964,12 @@ function computeConsolidatedPnlMetrics(sd, start, end, badDebtOverride = null) {
       if (!rDate || rDate < start || rDate > end) continue;
       const rSt = typeof getRepoLifecycleStatus === 'function' ? getRepoLifecycleStatus(r, repoLifecycle) : 'untagged';
       if (rSt === 'sold') continue;
-      const rp = typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r) : { cashPrice: 0 };
-      const refVal = Number(rp.refSrp || r.amount) || 0;
-      const origCost = Number(rp.origCost) > 0 ? Number(rp.origCost) : Math.round(refVal * 0.85);
-      const cashVal = rSt === 'damaged' ? 0 : (Number(rp.cashPrice) || 0);
+      const ev = evaluateRepoUnitLoss(r, rSt);
       repoPeriodCount++;
-      repoOrigCostPeriod += origCost;
-      repoCostLossPeriod += Math.max(0, origCost - cashVal);
-      if (rSt === 'damaged') repoDamagedCostPeriod += origCost;
-      repoSrpLossPeriod += Math.max(0, refVal - cashVal);
+      repoOrigCostPeriod += ev.origCost;
+      repoCostLossPeriod += ev.costLoss;
+      if (ev.isDamaged) repoDamagedCostPeriod += ev.origCost;
+      repoSrpLossPeriod += ev.srpLoss;
     }
     return {
       branchId: bid,
@@ -10118,17 +10126,16 @@ function computeReceivablesHealthMetrics(rec, paymentsInput = null) {
     const b = cohortByBranch[bid];
     b.repoCount++;
     const row = typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r, pdByKey, instByAcct) : { cashPrice: 0 };
-    const cashVal = repoSt === 'damaged' ? 0 : (Number(row.cashPrice) || 0);
-    const refSrpVal = Number(row.refSrp || r.amount) || 0;
-    const origCostVal = Number(row.origCost) > 0 ? Number(row.origCost) : Math.round(refSrpVal * 0.85);
+    const ev = evaluateRepoUnitLoss(r, repoSt, row);
+    const cashVal = ev.resaleCash;
     b.repoCashResaleAll += cashVal;
-    b.repoOrigCost += origCostVal;
-    b.repoCostLoss += Math.max(0, origCostVal - cashVal);
-    b.repoSrpTotal += refSrpVal;
-    b.repoSrpLoss += Math.max(0, refSrpVal - cashVal);
-    if (repoSt === 'damaged') {
+    b.repoOrigCost += ev.origCost;
+    b.repoCostLoss += ev.costLoss;
+    b.repoSrpTotal += ev.refSrp;
+    b.repoSrpLoss += ev.srpLoss;
+    if (ev.isDamaged) {
       b.repoDamagedCount++;
-      b.repoDamagedCost += origCostVal;
+      b.repoDamagedCost += ev.origCost;
     }
 
     const k = `${bid}::${String(r.account_no || '').trim().toUpperCase()}`;
@@ -10507,7 +10514,8 @@ async function loadFinance(forceRefresh = false) {
           const v = Number(fn(c)) || 0;
           const bid = colBranches[idx];
           const clr = opts.autoColor ? (v >= 0 ? 'var(--green)' : 'var(--danger)') : opts.color || '';
-          const dAttrs = `class="sales-drill-cell" data-drill-kind="${drill}" data-drill-branch="${bid}" data-drill-label="${label.replace(/"/g, '&quot;')}" title="Click to inspect supporting computation" style="cursor:pointer;text-decoration:underline dotted;${clr ? `color:${clr};` : ''}"`;
+          const dMode = opts.drillMode ? ` data-drill-mode="${opts.drillMode}"` : '';
+          const dAttrs = `class="sales-drill-cell" data-drill-kind="${drill}" data-drill-branch="${bid}"${dMode} data-drill-label="${label.replace(/"/g, '&quot;')}" title="Click to inspect supporting computation" style="cursor:pointer;text-decoration:underline dotted;${clr ? `color:${clr};` : ''}"`;
           return `<td ${dAttrs}>${opts.bold ? `<strong>${fmtCurrency(v)}</strong>` : fmtCurrency(v)}</td>`;
         })
         .join('')}</tr>`;
@@ -10529,7 +10537,7 @@ async function loadFinance(forceRefresh = false) {
       rowHtml('C. Total Consolidated Gross Contribution (A + B)', (c) => c.totalGrossContrib, { bold: true, drill: 'cash' }),
       rowHtml('D. Less: Operating Expenses', (c) => -c.expenses, { color: 'var(--danger)', drill: 'expenses' }),
       rowHtml('E. REAL CONSOLIDATED NET INCOME (Accrual Method)', (c) => c.realAccrualNet, { bold: true, autoColor: true, drill: 'expenses' }),
-      rowHtml('Memo: Period Repo Loss vs. Orig. Cost (Reserve Check — Covered Inside Bad Debt)', (c) => -c.repoCostLossPeriod, { color: '#f59e0b', drill: 'installment' }),
+      rowHtml('Memo: Period Repo Loss vs. Orig. Cost (Reserve Check — Covered Inside Bad Debt)', (c) => -c.repoCostLossPeriod, { color: '#f59e0b', drill: 'repo_loss', drillMode: 'period' }),
       rowHtml('Reference: Net Income (Cash-Collected Interest Basis)', (c) => c.realCashInterestNet, { bold: true, color: 'var(--gold-bright)', drill: 'cash_interest' }),
       rowHtml('Memo: AB Web "Gross Sales" (Cash Inflow = DP + Cash + Coll)', (c) => c.abWebCashInflow, { color: 'var(--muted)', drill: 'cash' }),
     ].join('');
@@ -14900,7 +14908,7 @@ function renderReceivables() {
             <div class="small muted">${fmtCurrency(r.collectedMo)} / ${fmtCurrency(r.expectedMo)}</div>
           </td>
           <td>${fmtNum(r.repoCount)}</td>
-          <td>${lossText}</td>
+          <td class="sales-drill-cell" data-drill-kind="repo_loss" data-drill-branch="${r.branchId}" data-drill-mode="all_active" data-drill-label="Repo Gain / Loss Audit (${r.branchName})" style="cursor:pointer;" title="Click to inspect per-unit repo gain/loss breakdown">${lossText}</td>
         </tr>`;
     };
     const showRows = document.getElementById('globalBranch')?.value
@@ -16330,7 +16338,8 @@ function renderSalesConsolidatedTool() {
         const v = fn(col);
         const bid = colBranches[idx];
         const clr = opts.auto ? (v >= 0 ? 'var(--green)' : 'var(--danger)') : opts.color || '';
-        const dAttrs = `class="sales-drill-cell" data-drill-kind="${drill}" data-drill-branch="${bid}" data-drill-label="${label.replace(/"/g, '&quot;')}" title="Click to inspect actual computation" style="cursor:pointer;text-decoration:underline dotted;${clr ? `color:${clr};` : ''}"`;
+        const dMode = opts.drillMode ? ` data-drill-mode="${opts.drillMode}"` : '';
+        const dAttrs = `class="sales-drill-cell" data-drill-kind="${drill}" data-drill-branch="${bid}"${dMode} data-drill-label="${label.replace(/"/g, '&quot;')}" title="Click to inspect actual computation" style="cursor:pointer;text-decoration:underline dotted;${clr ? `color:${clr};` : ''}"`;
         return `<td ${dAttrs}>${opts.bold ? `<strong>${fmtCurrency(v)}</strong>` : fmtCurrency(v)}</td>`;
       })
       .join('')}</tr>`;
@@ -16353,7 +16362,7 @@ function renderSalesConsolidatedTool() {
     row('C. Total Consolidated Gross Contribution (A + B)', (c) => c.totalGrossContrib, { bold: true, drill: 'cash' }),
     row('D. Less: Shared Branch Operating Expenses (Deducted ONCE)', (c) => -c.expenses, { color: 'var(--danger)', drill: 'expenses' }),
     row('E. REAL CONSOLIDATED NET INCOME (Accrual Method)', (c) => c.realAccrualNet, { bold: true, auto: true, drill: 'expenses' }),
-    row('Memo: Period Repo Loss vs. Orig. Cost (Reserve Audit — Covered in Bad Debt)', (c) => -c.repoCostLossPeriod, { color: '#f59e0b', drill: 'installment' }),
+    row('Memo: Period Repo Loss vs. Orig. Cost (Reserve Audit — Covered in Bad Debt)', (c) => -c.repoCostLossPeriod, { color: '#f59e0b', drill: 'repo_loss', drillMode: 'period' }),
     row('Memo: One-Time Opening Allowance (Aging-Based — Synced w/ Receivables Tab)', (c) => c.openingAllowance, { color: '#f59e0b', drill: 'opening_allowance' }),
     row('Memo: Hidden Rebate Profit Overstatement in AB Web (~67% Principal Share)', (c) => -c.unrecordedPrincipalLoss, { color: '#f59e0b', drill: 'rebates_detected' }),
     row('Reference: Consolidated Net Income (Cash-Collected Int., Adj. for Penalties & 2.5% Rebates)', (c) => c.realCashInterestNet, { bold: true, color: 'var(--gold-bright)', drill: 'cash_interest' }),
@@ -16943,6 +16952,7 @@ function computeRepoPricingRow(r, pdByAcct = null, instByAcct = null, overrides 
   const cashPct = r.branch_id === 'br-bonifacio' ? 0.03 : 0.05;
   const cashPrice = roundToNearest50(suggestedSrp * (1 - cashPct));
   const costLoss = Math.max(0, origCost - cashPrice);
+  const gainLoss = cashPrice - origCost;
   const srpLoss = Math.max(0, refSrp - cashPrice);
 
   return {
@@ -16953,6 +16963,7 @@ function computeRepoPricingRow(r, pdByAcct = null, instByAcct = null, overrides 
     origCost,
     hasExactCost,
     costLoss,
+    gainLoss,
     srpLoss,
     ciAmort,
     amortSource,
@@ -17145,20 +17156,37 @@ async function renderRepoPricingTool() {
     });
 
   lastRepoPricingRows = filtered;
+  const isOwnerView = state.userRole === 'ADMIN';
+  document.getElementById('repoGainLossTh')?.classList.toggle('hidden', !isOwnerView);
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
   const inInvResaleCash = inInvRows.reduce((s, x) => s + (Number(x.cashPrice) || 0), 0);
   const inInvOrigCost = inInvRows.reduce((s, x) => s + (Number(x.origCost) || 0), 0);
   const damagedOrigCost = damagedRows.reduce((s, x) => s + (Number(x.origCost) || 0), 0);
+  const activeLossUnits = inScopeRows.filter((x) => x.lifecycleStatus !== 'sold');
+  const activeLossTotals = activeLossUnits.reduce(
+    (acc, x) => {
+      const ev = evaluateRepoUnitLoss(x, x.lifecycleStatus, x);
+      acc.orig += ev.origCost;
+      acc.resale += ev.resaleCash;
+      acc.net += ev.gainLoss;
+      return acc;
+    },
+    { orig: 0, resale: 0, net: 0 }
+  );
   const activeForCi = filtered.filter((x) => x.lifecycleStatus === 'in_inventory' || x.lifecycleStatus === 'untagged');
   const totalCiAmort = activeForCi.reduce((s, x) => s + (Number(x.ciAmort) || 0), 0);
   const finalCount = activeForCi.filter((x) => x.needsCashierFinal).length;
 
   if (sumEl) {
+    const netLossSign = activeLossTotals.net >= 0 ? '+' : '−';
+    const netLossColor = activeLossTotals.net >= 0 ? 'var(--green)' : 'var(--danger)';
+    const netLossPct = activeLossTotals.orig > 0 ? Math.abs((activeLossTotals.net / activeLossTotals.orig) * 100).toFixed(1) : '0.0';
     sumEl.innerHTML =
-      `<strong style="color:var(--green);">📦 ${inInvRows.length} In Inv. (${fmtCurrency(inInvResaleCash)} cash vs ${fmtCurrency(inInvOrigCost)} orig. cost)</strong>`
-      + ` • <strong style="color:var(--danger);">⚠️ ${damagedRows.length} Damaged${damagedOrigCost > 0 ? ` (${fmtCurrency(damagedOrigCost)} cost write-off)` : ''}</strong>`
+      `<strong style="color:var(--green);">📦 ${inInvRows.length} In Inv.${isOwnerView ? ` (${fmtCurrency(inInvResaleCash)} cash vs ${fmtCurrency(inInvOrigCost)} orig. cost)` : ''}</strong>`
+      + ` • <strong style="color:var(--danger);">⚠️ ${damagedRows.length} Damaged${isOwnerView && damagedOrigCost > 0 ? ` (${fmtCurrency(damagedOrigCost)} cost write-off)` : ''}</strong>`
       + ` • <span style="color:var(--muted);">✅ ${soldRows.length} Sold</span>`
       + ` • <strong style="color:var(--gold-bright);">🆕 ${untaggedInScope.length} Untagged</strong>`
+      + (isOwnerView ? ` • <strong style="color:${netLossColor};">Net Gain/Loss: ${netLossSign}${fmtCurrency(Math.abs(activeLossTotals.net))} (${netLossPct}%)</strong>` : '')
       + ` • Showing <strong>${filtered.length}</strong> of ${inScopeRows.length}`
       + ` • <strong>CI Target Amort.: ${fmtCurrency(totalCiAmort)}</strong>`
       + (finalCount > 0 ? ` • <strong style="color:#fbbf24;">${finalCount} at 3+ mos → Cashier Final</strong>` : '');
@@ -17166,6 +17194,7 @@ async function renderRepoPricingTool() {
 
   tbody.innerHTML = filtered.length
     ? filtered.map((r) => {
+        const ev = evaluateRepoUnitLoss(r, r.lifecycleStatus, r);
         const stageBadge = r.lifecycleStatus === 'sold'
           ? `<span class="badge" style="background:rgba(148,163,184,0.16);color:#cbd5e1;">Sold${r.lifecycleEntry?.byRole ? ` · ${r.lifecycleEntry.byRole}` : ''}</span>`
           : r.lifecycleStatus === 'damaged'
@@ -17185,6 +17214,11 @@ async function renderRepoPricingTool() {
         const resaleHint = r.resaleMatch
           ? `<div class="small" style="color:#4ade80;">Hint: Web AB (REPO) sale ${r.resaleMatch.sale_date}${r.resaleMatch.account_no ? ` • ${r.resaleMatch.account_no}` : ` • ${fmtCurrency(r.resaleMatch.amount)}`}</div>`
           : '';
+        const glColor = ev.gainLoss >= 0 ? 'var(--green)' : 'var(--danger)';
+        const glSign = ev.gainLoss >= 0 ? '+' : '−';
+        const gainLossCell = isOwnerView
+          ? `<td><strong style="color:${glColor};">${glSign}${fmtCurrency(Math.abs(ev.gainLoss))}</strong>${ev.isDamaged ? ' <span class="small" style="color:var(--danger);">(Write-Off)</span>' : ''}<div class="small muted">${r.hasExactCost ? 'Orig Cost' : 'Est Cost ~85%'}: ${fmtCurrency(ev.origCost)} • SRP Gap: ${ev.srpLoss > 0 ? `−${fmtCurrency(ev.srpLoss)}` : '₱0.00'}</div></td>`
+          : '<td class="hidden"></td>';
         return `
           <tr style="${rowStyle}">
             <td>
@@ -17204,11 +17238,12 @@ async function renderRepoPricingTool() {
             <td style="color:var(--muted);text-decoration:line-through;">${fmtCurrency(r.oldPrice)}</td>
             <td style="color:var(--green);"><strong>${fmtCurrency(r.suggestedSrp)}</strong></td>
             <td style="color:var(--gold-bright);"><strong>${fmtCurrency(r.cashPrice)}</strong></td>
+            ${gainLossCell}
             <td>${stageBadge}</td>
           </tr>
         `;
       }).join('')
-    : '<tr><td colspan="12" class="muted">No repo units found for this filter. Switch status filter to "All Statuses" to see Sold/Damaged history.</td></tr>';
+    : `<tr><td colspan="${isOwnerView ? 13 : 12}" class="muted">No repo units found for this filter. Switch status filter to "All Statuses" to see Sold/Damaged history.</td></tr>`;
 
   tbody.querySelectorAll('.repo-amort-cell').forEach((cell) => {
     cell.addEventListener('click', () => {
@@ -17338,6 +17373,7 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
   doc.setTextColor(79, 73, 58);
   doc.text(`${branchLabel} · ${scopeLabel} · ${exportRows.length} unit(s) · Generated ${todayStr}`, pageWidth / 2, 43 / 72, { align: 'center' });
 
+  const includeCostCol = state.userRole === 'ADMIN';
   const head = [[
     '#',
     'Status',
@@ -17351,32 +17387,38 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
     'Old Rule Price',
     'Suggested Repo SRP',
     'Cash Price',
+    ...(includeCostCol ? ['Orig Cost / Gain-Loss'] : []),
     'Stage / Action',
   ]];
 
-  const body = exportRows.map((r, idx) => [
-    String(idx + 1),
-    REPO_STATUS_META[r.lifecycleStatus]?.label || r.lifecycleStatus,
-    branchNames[r.branch_id] || r.branch_id,
-    r.repo_date || '',
-    r.cleanModel || '',
-    r.account_no || '',
-    php(r.amount),
-    php(r.ciAmort),
-    r.currentNewSrp > 0 ? php(r.currentNewSrp) : 'N/A',
-    php(r.oldPrice),
-    php(r.suggestedSrp),
-    php(r.cashPrice),
-    r.lifecycleStatus === 'sold'
-      ? 'Sold'
-      : r.lifecycleStatus === 'damaged'
-        ? 'Damaged / Write-Off'
-        : r.needsCashierFinal
-          ? `3+ mos (${r.daysOnDisplay}d) - Cashier Final`
-          : r.monthsElapsed === 0
-            ? 'New Repo (Mo 0)'
-            : `Month ${r.monthsElapsed} (${r.daysOnDisplay}d)`,
-  ]);
+  const body = exportRows.map((r, idx) => {
+    const ev = evaluateRepoUnitLoss(r, r.lifecycleStatus, r);
+    const glText = `${php(ev.origCost)} / ${ev.gainLoss >= 0 ? '+' : '-'}${php(Math.abs(ev.gainLoss))}`;
+    return [
+      String(idx + 1),
+      REPO_STATUS_META[r.lifecycleStatus]?.label || r.lifecycleStatus,
+      branchNames[r.branch_id] || r.branch_id,
+      r.repo_date || '',
+      r.cleanModel || '',
+      r.account_no || '',
+      php(r.amount),
+      php(r.ciAmort),
+      r.currentNewSrp > 0 ? php(r.currentNewSrp) : 'N/A',
+      php(r.oldPrice),
+      php(r.suggestedSrp),
+      php(r.cashPrice),
+      ...(includeCostCol ? [glText] : []),
+      r.lifecycleStatus === 'sold'
+        ? 'Sold'
+        : r.lifecycleStatus === 'damaged'
+          ? 'Damaged / Write-Off'
+          : r.needsCashierFinal
+            ? `3+ mos (${r.daysOnDisplay}d) - Cashier Final`
+            : r.monthsElapsed === 0
+              ? 'New Repo (Mo 0)'
+              : `Month ${r.monthsElapsed} (${r.daysOnDisplay}d)`,
+    ];
+  });
 
   doc.autoTable({
     startY: 54 / 72,
@@ -17386,7 +17428,7 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
     theme: 'grid',
     styles: {
       font: 'helvetica',
-      fontSize: 7.0,
+      fontSize: includeCostCol ? 6.6 : 7.0,
       cellPadding: 3 / 72,
       textColor: [27, 25, 19],
       lineColor: [75, 70, 58],
@@ -17401,6 +17443,7 @@ document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
       9: { halign: 'right' },
       10: { halign: 'right', fontStyle: 'bold' },
       11: { halign: 'right', fontStyle: 'bold' },
+      ...(includeCostCol ? { 12: { halign: 'right' } } : {}),
     },
     headStyles: { fillColor: [235, 226, 190], textColor: [30, 30, 30], fontStyle: 'bold' },
   });
@@ -17951,7 +17994,7 @@ document.getElementById('accrualBadDebtPct')?.addEventListener('input', renderSa
 function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverride = '', sdOverride = null) {
   const sd = sdOverride || (state.activeTab === 'finance' && state.finSalesContext ? state.finSalesContext : state.salesData);
   const modal = document.getElementById('salesDrilldownModal');
-  if (kind !== 'fpd_list' && (!sd || !modal)) return;
+  if (kind !== 'fpd_list' && kind !== 'repo_loss' && (!sd || !modal)) return;
   if (!modal) return;
   const bNames = { 'br-bonifacio': 'Bonifacio', 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', ALL: 'All Branches' };
   const branchLabel = bNames[branchId] || branchId;
@@ -18238,6 +18281,92 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
         : '<tr><td colspan="6" class="muted">Zero First-Payment Default accounts in the 35–120d cohort!</td></tr>') +
       `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="5">TOTAL FPD (${accts.length} accounts)</td><td style="color:var(--danger);">${fmtCurrency(sBal)}</td></tr>`;
     formulaEl.innerHTML = `<strong>First-Payment Default Definition:</strong> Contracts released 35–120 days ago that have <strong>0 recorded payments</strong> and are ≥15 days past due with ≥90% balance unpaid.`;
+  } else if (kind === 'repo_loss') {
+    const isPeriodScope = modeOverride === 'period' && Boolean(sd?.start && sd?.end);
+    const recSrc = sd?.receivables || state.receivables || state.salesFullCache?.receivables || {};
+    const rawRepos = (recSrc.repos && recSrc.repos.length) ? recSrc.repos : (state.quotasData?.repos || ghBundleCache?.allRepos || []);
+    const allInsts = recSrc.installments || ghBundleCache?.allInstallments || state.quotasData?.installments || [];
+    const allPds = recSrc.pastDues || state.quotasData?.pastDues || ghBundleCache?.allPastDues || [];
+    const pdByAcct = new Map();
+    for (const pd of allPds) {
+      if (!pd.account_no) continue;
+      const k = `${pd.branch_id || ''}::${String(pd.account_no).trim().toUpperCase()}`;
+      if (!pdByAcct.has(k)) pdByAcct.set(k, pd);
+    }
+    const instByAcct = new Map();
+    for (const inst of allInsts) {
+      if (!inst.account_no) continue;
+      const k = `${inst.branch_id || ''}::${String(inst.account_no).trim().toUpperCase()}`;
+      if (!instByAcct.has(k)) instByAcct.set(k, inst);
+    }
+    const repoLifecycle = typeof getRepoLifecycleMap === 'function' ? getRepoLifecycleMap() : {};
+    const amortOverrides = typeof getRepoAmortOverrides === 'function' ? getRepoAmortOverrides() : {};
+    let includeSold = false;
+
+    const renderRepoLossModal = () => {
+      let soldCountInScope = 0;
+      const items = [];
+      for (const r of rawRepos) {
+        if (!matchBranch(r.branch_id)) continue;
+        const rDate = String(r.repo_date || '').slice(0, 10);
+        if (isPeriodScope && (!rDate || rDate < sd.start || rDate > sd.end)) continue;
+        const rSt = typeof getRepoLifecycleStatus === 'function' ? getRepoLifecycleStatus(r, repoLifecycle) : 'untagged';
+        if (rSt === 'sold') {
+          soldCountInScope++;
+          if (!includeSold) continue;
+        }
+        const rp = typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r, pdByAcct, instByAcct, amortOverrides) : { cashPrice: 0, cleanModel: r.item || '' };
+        const ev = evaluateRepoUnitLoss(r, rSt, rp);
+        items.push({ r, rSt, rp, ev, rDate });
+      }
+      items.sort((a, b) => String(b.rDate).localeCompare(String(a.rDate)));
+
+      let totOrig = 0, totResale = 0, totGainLoss = 0, totCostLoss = 0, totSrpGap = 0, totDmgCost = 0, dmgCount = 0;
+      for (const x of items) {
+        totOrig += x.ev.origCost;
+        totResale += x.ev.resaleCash;
+        totGainLoss += x.ev.gainLoss;
+        totCostLoss += x.ev.costLoss;
+        totSrpGap += x.ev.srpLoss;
+        if (x.ev.isDamaged) {
+          dmgCount++;
+          totDmgCost += x.ev.origCost;
+        }
+      }
+
+      document.getElementById('salesDrilldownSub').textContent = isPeriodScope
+        ? `Period: ${sd.start} → ${sd.end} • ${items.length} repo unit(s)`
+        : `All Active / Damaged Repos • ${items.length} repo unit(s)`;
+
+      thead.innerHTML = '<tr><th>Repo Date</th><th>Branch</th><th>Orig. Order #</th><th>Model / Unit</th><th>Status</th><th>Orig. Cost</th><th>Resale Cash</th><th>Gain / Loss</th><th>SRP Gap</th></tr>';
+      const rowsHtml = items.length
+        ? items.map(({ r, rSt, rp, ev, rDate }) => {
+            const stLabel = rSt === 'damaged' ? '<span class="badge badge-danger">Damaged</span>' : rSt === 'in_inventory' ? '<span class="badge badge-ok">In Inv.</span>' : rSt === 'sold' ? '<span class="badge">Sold</span>' : '<span class="badge badge-warn">Untagged</span>';
+            const glClr = ev.gainLoss >= 0 ? 'var(--green)' : 'var(--danger)';
+            const glSign = ev.gainLoss >= 0 ? '+' : '−';
+            return `<tr><td>${rDate || '—'}</td><td>${bNames[r.branch_id] || r.branch_name || r.branch_id}</td><td><strong>${r.account_no || '—'}</strong></td><td><strong>${rp.cleanModel || r.item || ''}</strong><div class="small muted">${r.customer_name || ''}</div></td><td>${stLabel}</td><td>${fmtCurrency(ev.origCost)}${rp.hasExactCost ? '' : '<div class="small muted">~85% Est</div>'}</td><td>${fmtCurrency(ev.resaleCash)}</td><td style="color:${glClr};"><strong>${glSign}${fmtCurrency(Math.abs(ev.gainLoss))}</strong></td><td style="color:var(--muted);">−${fmtCurrency(ev.srpLoss)}</td></tr>`;
+          }).join('')
+        : '<tr><td colspan="9" class="muted">No unsold or damaged repo units found in this scope.</td></tr>';
+      const netClr = totGainLoss >= 0 ? 'var(--green)' : 'var(--danger)';
+      const netSign = totGainLoss >= 0 ? '+' : '−';
+      const totHtml = `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="5">TOTAL (${items.length} units${dmgCount > 0 ? ` • ${dmgCount} Damaged = ${fmtCurrency(totDmgCost)}` : ''})</td><td>${fmtCurrency(totOrig)}</td><td>${fmtCurrency(totResale)}</td><td style="color:${netClr};">${netSign}${fmtCurrency(Math.abs(totGainLoss))}</td><td>−${fmtCurrency(totSrpGap)}</td></tr>`;
+      tbody.innerHTML = rowsHtml + totHtml;
+
+      const lossPct = totOrig > 0 ? ((totCostLoss / totOrig) * 100).toFixed(1) : '0.0';
+      formulaEl.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <strong>Formula:</strong> <code>Resale Cash (₱0 if Damaged) − Orig. Cost</code> • Cost Loss = <strong style="color:var(--danger);">−${fmtCurrency(totCostLoss)}</strong> (${lossPct}% of cost)${dmgCount > 0 ? ` incl. <strong>${dmgCount} Damaged (${fmtCurrency(totDmgCost)})</strong>` : ''} • <em>Covered inside 5% Bad Debt Reserve</em>.
+          </div>
+          ${soldCountInScope > 0 ? `<label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;cursor:pointer;white-space:nowrap;"><input type="checkbox" id="drillIncludeSoldChk" ${includeSold ? 'checked' : ''} style="width:auto;margin:0;" /> Show ${soldCountInScope} Sold</label>` : ''}
+        </div>
+      `;
+      document.getElementById('drillIncludeSoldChk')?.addEventListener('change', (ev) => {
+        includeSold = ev.target.checked;
+        renderRepoLossModal();
+      });
+    };
+    renderRepoLossModal();
   }
 
   modal.classList.remove('hidden');
