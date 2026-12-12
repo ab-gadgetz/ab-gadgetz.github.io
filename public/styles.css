@@ -1066,6 +1066,27 @@ button.danger { background: #a33a35; color: #fff; }
   font-weight: 700;
   margin-top: 2px;
 }
+.repo-tier-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.repo-tier-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(249, 115, 22, 0.45);
+  background: rgba(124, 45, 18, 0.35);
+  color: #fed7aa;
+  cursor: pointer;
+}
+.repo-tier-pill.active {
+  background: #c2410c;
+  border-color: #fb923c;
+  color: #fff;
+}
 
 .portal-logo-img {
   height: 48px;

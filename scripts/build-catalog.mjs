@@ -170,6 +170,26 @@ function resolveBuildRepoStatus(r, lifecycleEntries) {
   return { repoKey, status: rDate && rDate >= AUTO_REPO_INV_START_DATE ? 'in_inventory' : 'untagged' };
 }
 
+function cleanRepoDisplayModel(modelNoBrand) {
+  return String(modelNoBrand || '')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeRepoCatalogGroupKey(brand, modelNoBrand) {
+  const b = String(brand || '').trim().toUpperCase();
+  const m = String(modelNoBrand || '')
+    .toUpperCase()
+    .replace(/\(REPO\)|\bREPO\b/g, ' ')
+    .replace(/\(?\s*(\d{1,2})\s*\/\s*(\d{2,4})\s*(?:GB)?\s*\)?/g, ' $1/$2 ')
+    .replace(/[^A-Z0-9/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${b}::${m}`;
+}
+
 function buildRepoCatalogEntriesForBranch(branchObj, allRepos, lifecycleEntries, products, branchPrice, photoOverrides, todayIso) {
   const entries = [];
   if (!Array.isArray(allRepos) || !lifecycleEntries) return entries;
@@ -187,10 +207,10 @@ function buildRepoCatalogEntriesForBranch(branchObj, allRepos, lifecycleEntries,
   };
   const dNow = new Date(`${todayIso}T00:00:00Z`);
   const discountRate = (Number(branchObj.cash_discount_pct) || 5) / 100;
+  const grouped = new Map();
   let seq = 0;
 
   for (const r of allRepos) {
-    const acctUpper = String(r.account_no || r.item || '').trim().toUpperCase();
     const rDate = String(r.repo_date || '').slice(0, 10);
     const { repoKey, status: effRepoStatus } = resolveBuildRepoStatus(r, lifecycleEntries);
     if (effRepoStatus !== 'in_inventory') continue;
@@ -290,30 +310,87 @@ function buildRepoCatalogEntriesForBranch(branchObj, allRepos, lifecycleEntries,
     const suggestedSrp = Math.max(floorSrp, baseRepoSrp - monthlyStep * cappedMonths);
     const cashPrice = round50(suggestedSrp * (1 - discountRate));
 
-    const slugAcct = acctUpper.replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || `IDX${seq}`;
     seq++;
     const escapedBrand = String(brand || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const modelNoBrand = (escapedBrand ? cleanModel.replace(new RegExp(`^${escapedBrand}\\s+`, 'i'), '').trim() : cleanModel) || cleanModel;
-    const isLocal = r.branch_id === branchObj.id;
-    entries.push({
-      productId: `repo-${r.branch_id}-${slugAcct}-${rDate || seq}`,
+    const displayModel = cleanRepoDisplayModel(modelNoBrand);
+    const groupKey = normalizeRepoCatalogGroupKey(brand, displayModel);
+    const isCatFallback = (urls) => !urls.length || String(urls[0] || '').startsWith('/img/cat-');
+
+    let grp = grouped.get(groupKey);
+    if (!grp) {
+      grp = {
+        groupKey,
+        brand,
+        displayModel,
+        units: [],
+        imageUrls: imageUrls.slice(),
+        newSrp: matchedSrp > 0 ? matchedSrp : 0,
+        origSrp: refSrp,
+      };
+      grouped.set(groupKey, grp);
+    } else {
+      if (!/\(\d+\/\d+\)/.test(grp.displayModel) && /\(\d+\/\d+\)/.test(displayModel)) {
+        grp.displayModel = displayModel;
+      }
+      if (isCatFallback(grp.imageUrls) && !isCatFallback(imageUrls)) {
+        grp.imageUrls = imageUrls.slice();
+      }
+      if (matchedSrp > grp.newSrp) grp.newSrp = matchedSrp;
+      if (refSrp > grp.origSrp) grp.origSrp = refSrp;
+    }
+
+    grp.units.push({
       repoKey,
       repoBranchId: r.branch_id,
       repoBranchName: branchNames[r.branch_id] || r.branch_id,
       repoDate: rDate,
-      accountNo: r.account_no || '',
-      brand,
-      model: `${modelNoBrand} (Repo)`,
-      name: `${brand} ${modelNoBrand} (Repo)`,
-      productType: 'Cellphones',
       basePrice: suggestedSrp,
       cashPrice,
       newSrp: matchedSrp > 0 ? matchedSrp : 0,
       origSrp: refSrp,
-      imageUrl: imageUrls[0] || '',
-      imageUrls,
-      branchAvailable: isLocal ? 1 : 0,
-      otherBranches: isLocal ? [] : [branchNames[r.branch_id] || r.branch_id],
+    });
+  }
+
+  for (const g of grouped.values()) {
+    const localUnits = g.units.filter((u) => u.repoBranchId === branchObj.id);
+    const otherUnits = g.units.filter((u) => u.repoBranchId !== branchObj.id);
+    const pricePool = (localUnits.length ? localUnits : g.units)
+      .slice()
+      .sort((a, b) => (a.basePrice - b.basePrice) || String(a.repoDate || '').localeCompare(String(b.repoDate || '')));
+    const primary = pricePool[0];
+    const minBasePrice = Math.min(...pricePool.map((u) => u.basePrice));
+    const maxBasePrice = Math.max(...pricePool.map((u) => u.basePrice));
+    const minCashPrice = Math.min(...pricePool.map((u) => u.cashPrice));
+    const maxCashPrice = Math.max(...pricePool.map((u) => u.cashPrice));
+    const otherBranches = [...new Set(otherUnits.map((u) => u.repoBranchName).filter(Boolean))];
+    const groupSlug = g.groupKey.replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase() || `grp-${entries.length + 1}`;
+
+    entries.push({
+      productId: `repo-grp-${branchObj.id}-${groupSlug}`,
+      repoGroupKey: g.groupKey,
+      repoKey: primary.repoKey,
+      repoKeys: g.units.map((u) => u.repoKey),
+      repoUnits: g.units,
+      repoUnitCount: g.units.length,
+      repoBranchId: primary.repoBranchId,
+      repoBranchName: primary.repoBranchName,
+      repoDate: primary.repoDate,
+      brand: g.brand,
+      model: `${g.displayModel} (Repo)`,
+      name: `${g.brand} ${g.displayModel} (Repo)`,
+      productType: 'Cellphones',
+      basePrice: minBasePrice,
+      maxBasePrice,
+      cashPrice: minCashPrice,
+      maxCashPrice,
+      newSrp: g.newSrp,
+      origSrp: g.origSrp,
+      imageUrl: g.imageUrls[0] || '',
+      imageUrls: g.imageUrls,
+      branchAvailable: localUnits.length,
+      otherBranchAvailable: otherUnits.length,
+      otherBranches,
       isRepo: true,
     });
   }

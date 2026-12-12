@@ -235,12 +235,17 @@ function renderPublicCatalog() {
 
   const localAvailCount = filtered.filter((x) => (x.branchAvailable || 0) > 0 && !x.isRepo).length;
   const repoCount = filtered.filter((x) => x.isRepo).length;
+  const repoUnitsTotal = filtered
+    .filter((x) => x.isRepo)
+    .reduce((s, x) => s + Math.max(1, Number(x.repoUnitCount) || Number(x.branchAvailable) || 1), 0);
   const preOrderCount = filtered.filter((x) => x.isPreOrder).length;
   const otherAvailCount = filtered.filter((x) => (x.branchAvailable || 0) <= 0 && !x.isPreOrder && !x.isRepo).length;
   const metaParts = [`${branch.name} Branch`];
   if (otherAvailCount > 0 || preOrderCount > 0 || repoCount > 0) {
     metaParts.push(`${fmtNum(localAvailCount)} in stock`);
-    if (repoCount > 0) metaParts.push(`${fmtNum(repoCount)} repo`);
+    if (repoCount > 0) {
+      metaParts.push(repoUnitsTotal > repoCount ? `${fmtNum(repoCount)} repo (${fmtNum(repoUnitsTotal)} units)` : `${fmtNum(repoCount)} repo`);
+    }
     if (otherAvailCount > 0) metaParts.push(`${fmtNum(otherAvailCount)} at other branches`);
     if (preOrderCount > 0) metaParts.push(`${fmtNum(preOrderCount)} pre-order`);
   } else {
@@ -318,10 +323,15 @@ function renderPublicCatalog() {
     const isPreOrder = Boolean(item.isPreOrder);
     const isRepo = Boolean(item.isRepo);
     const otherList = Array.isArray(item.otherBranches) ? item.otherBranches : [];
+    const localQty = Number(item.branchAvailable) || 0;
+    const otherQty = Number(item.otherBranchAvailable) || Number(item.repoUnitCount) || 1;
+    const repoBadgeText = isLocal
+      ? (localQty > 1 ? `Repo • ${localQty} Avail` : 'Repo • 1 Left')
+      : (otherQty > 1 ? `Repo • ${otherQty} @ ${otherList.join('/')}` : `Repo @ ${otherList.join(' / ')}`);
     const availBadgeHtml = isPreOrder
       ? `<span class="shopee-badge-avail" style="background:#3b0764;color:#e9d5ff;border-color:#a855f7;box-shadow:0 2px 6px rgba(0,0,0,0.45);">Pre-Order</span>`
       : isRepo
-        ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;box-shadow:0 2px 6px rgba(0,0,0,0.45);">${isLocal ? 'Repo • 1 Left' : `Repo @ ${otherList.join(' / ')}`}</span>`
+        ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;box-shadow:0 2px 6px rgba(0,0,0,0.45);">${repoBadgeText}</span>`
         : isLocal
           ? `<span class="shopee-badge-avail" style="background:rgba(21,25,31,0.92);">Available</span>`
           : `<span class="shopee-badge-avail" style="background:#15191f;color:#fbbf24;border-color:#fbbf24;box-shadow:0 2px 6px rgba(0,0,0,0.45);">At ${otherList.join(' / ')}</span>`;
@@ -343,16 +353,18 @@ function renderPublicCatalog() {
       const anchorLabel = anchorNewSrp > 0 ? 'Brand New SRP' : 'Orig. SRP';
       const cashSavings = hasAnchor ? Math.max(0, Math.round(anchorRefSrp - (Number(item.cashPrice) || 0))) : 0;
       const minDp = suggestedDownPayment(item.basePrice);
+      const hasRange = Number(item.maxCashPrice) > Number(item.cashPrice) || Number(item.maxBasePrice) > Number(item.basePrice);
+      const hasSrpRange = Number(item.maxBasePrice) > Number(item.basePrice);
       priceBlockHtml = `
         ${hasAnchor ? `<div class="repo-new-srp-row"><span>${anchorLabel}</span><s>${fmtCurrency(anchorRefSrp)}</s></div>` : ''}
         <div class="shopee-price-row">
-          <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
+          <span class="shopee-price-main">${hasRange ? '<span style="font-size:10px;font-weight:700;color:var(--muted);margin-right:3px;">From</span>' : ''}${fmtCurrency(item.cashPrice)}</span>
           ${cashSavings > 0
             ? `<span class="shopee-save-pill">SAVE ${fmtCurrency(cashSavings)}</span>`
             : `<span class="shopee-discount-pill">-${cashPct}% Cash</span>`}
         </div>
         <div class="shopee-srp-sub">
-          <span>Repo SRP ${fmtCurrency(item.basePrice)}${minDp > 0 ? ` • DP ${fmtCurrency(minDp)}` : ''}</span>
+          <span>Repo SRP ${fmtCurrency(item.basePrice)}${hasSrpRange ? `–${fmtCurrency(item.maxBasePrice)}` : ''}${minDp > 0 ? ` • DP ${fmtCurrency(minDp)}` : ''}</span>
           <span style="color:var(--gold);">Installment ›</span>
         </div>
         <div class="repo-trust-line">✓ Checked &amp; Tested</div>`;
@@ -396,7 +408,7 @@ function renderPublicCatalog() {
         <div class="shopee-grid">${brandNewItems.map(renderPubCardHtml).join('')}</div>
       </div>
       <div>
-        <div class="catalog-section-head repo"><span>🟠 REPO UNITS</span><span>${fmtNum(repoItems.length)} unit(s)</span></div>
+        <div class="catalog-section-head repo"><span>🟠 REPO UNITS</span><span>${(() => { const repoSectionUnits = repoItems.reduce((s, x) => s + Math.max(1, Number(x.repoUnitCount) || Number(x.branchAvailable) || 1), 0); return `${fmtNum(repoItems.length)} model(s)${repoSectionUnits > repoItems.length ? ` • ${fmtNum(repoSectionUnits)} unit(s)` : ''}`; })()}</span></div>
         <div class="shopee-grid">${repoItems.map(renderPubCardHtml).join('')}</div>
       </div>
     `;
@@ -556,14 +568,20 @@ function openCompareModal() {
               </div>
               <div class="compare-metric">
                 <div class="compare-metric-label">Cash Price</div>
-                <div class="compare-metric-val" style="color:var(--green);">${fmtCurrency(e.cashPrice)}</div>
-                <div class="small muted">${it.isRepo ? 'Repo SRP' : 'SRP'} ${fmtCurrency(it.basePrice)}</div>
+                <div class="compare-metric-val" style="color:var(--green);">${it.isRepo && (Number(it.maxCashPrice) > Number(it.cashPrice) || Number(it.maxBasePrice) > Number(it.basePrice)) ? `From ${fmtCurrency(e.cashPrice)}` : fmtCurrency(e.cashPrice)}</div>
+                <div class="small muted">${it.isRepo ? 'Repo SRP' : 'SRP'} ${fmtCurrency(it.basePrice)}${it.isRepo && Number(it.maxBasePrice) > Number(it.basePrice) ? `–${fmtCurrency(it.maxBasePrice)}` : ''}</div>
                 ${(() => {
                   if (!it.isRepo) return '';
+                  const totalAvail = Math.max(1, Number(it.repoUnitCount) || Number(it.branchAvailable) || 1);
+                  const qtyLine = totalAvail > 1
+                    ? `<div class="small" style="color:#fed7aa;font-weight:700;">${Number(it.branchAvailable) > 0 ? `${it.branchAvailable} avail at ${branch.name}` : `${totalAvail} avail`}</div>`
+                    : '';
                   const aNew = Number(it.newSrp) || 0;
                   const aRef = aNew > 0 ? aNew : (Number(it.origSrp) || 0);
-                  if (aRef <= e.cashPrice) return '';
-                  return `<div class="small" style="color:#fdba74;font-weight:700;">${aNew > 0 ? 'New SRP' : 'Orig.'} <s>${fmtCurrency(aRef)}</s> • SAVE ${fmtCurrency(Math.round(aRef - e.cashPrice))}</div>`;
+                  const saveLine = aRef > e.cashPrice
+                    ? `<div class="small" style="color:#fdba74;font-weight:700;">${aNew > 0 ? 'New SRP' : 'Orig.'} <s>${fmtCurrency(aRef)}</s> • SAVE ${fmtCurrency(Math.round(aRef - e.cashPrice))}</div>`
+                    : '';
+                  return `${qtyLine}${saveLine}`;
                 })()}
                 ${winCash ? `<span class="compare-win-badge">🏆 Best Cash Price</span>` : ''}
               </div>
@@ -733,7 +751,7 @@ function openCustomerCalcModal(item, branch, installmentRates) {
   const srp = Number(item.basePrice) || 0;
   const minDp = suggestedDownPayment(srp);
   const cashDiscountPct = branch.cash_discount_pct ?? (/bonifacio/i.test(branch.name) ? 3 : 5);
-  calcModalState.item = item;
+  calcModalState.item = { ...item };
   calcModalState.branch = branch;
   calcModalState.rates = installmentRates || [];
   calcModalState.photos = Array.isArray(item.imageUrls) && item.imageUrls.length
@@ -749,9 +767,14 @@ function openCustomerCalcModal(item, branch, installmentRates) {
     subEl.textContent = `Pre-Order • Inquire at ${branch.name} Branch`;
     subEl.style.color = '#e9d5ff';
   } else if (item.isRepo) {
-    subEl.textContent = (item.branchAvailable || 0) > 0
-      ? `Repo Unit • Available at ${branch.name} Branch`
-      : `Repo Unit • Located at AB-Gadgetz ${otherList.join(' & ')}`;
+    const localQty = Number(item.branchAvailable) || 0;
+    const otherQty = Number(item.otherBranchAvailable) || 0;
+    const totalQty = Number(item.repoUnitCount) || Math.max(1, localQty + otherQty);
+    if (localQty > 0) {
+      subEl.textContent = `${localQty > 1 ? `${localQty} Repo Units` : 'Repo Unit'} • Available at ${branch.name} Branch${otherQty > 0 && otherList.length ? ` (+${otherQty} at ${otherList.join(' & ')})` : ''}`;
+    } else {
+      subEl.textContent = `${totalQty > 1 ? `${totalQty} Repo Units` : 'Repo Unit'} • Located at AB-Gadgetz ${otherList.join(' & ')}`;
+    }
     subEl.style.color = '#fdba74';
   } else if ((item.branchAvailable || 0) <= 0 && otherList.length) {
     subEl.textContent = `Out of stock in ${branch.name} • Available at AB-Gadgetz ${otherList.join(' & ')}`;
@@ -762,23 +785,83 @@ function openCustomerCalcModal(item, branch, installmentRates) {
   }
   const calcSrpEl = document.getElementById('calcSrpText');
   const calcCashEl = document.getElementById('calcCashText');
-  if (item.isRepo && srp > 0) {
-    const anchorNewSrp = Number(item.newSrp) || 0;
-    const anchorRefSrp = anchorNewSrp > 0 ? anchorNewSrp : (Number(item.origSrp) || 0);
-    const anchorLabel = anchorNewSrp > 0 ? 'Brand New SRP' : 'Orig. SRP';
-    const cashSavings = anchorRefSrp > (Number(item.cashPrice) || 0) ? Math.round(anchorRefSrp - (Number(item.cashPrice) || 0)) : 0;
-    calcSrpEl.innerHTML = `Repo SRP ${fmtCurrency(srp)}${anchorRefSrp > srp ? ` <span style="font-size:12px;font-weight:600;color:var(--muted);">(${anchorLabel} <s>${fmtCurrency(anchorRefSrp)}</s>)</span>` : ''}`;
-    calcCashEl.textContent = cashSavings > 0
-      ? `${fmtCurrency(item.cashPrice)} • SAVE ${fmtCurrency(cashSavings)} vs ${anchorNewSrp > 0 ? 'Brand New' : 'Orig.'}`
-      : `${fmtCurrency(item.cashPrice)} (${cashDiscountPct}% off)`;
-  } else {
-    calcSrpEl.textContent = srp > 0 ? fmtCurrency(srp) : 'Price TBA';
-    calcCashEl.textContent = srp > 0 ? `${fmtCurrency(item.cashPrice)} (${cashDiscountPct}% off)` : 'Pre-Order';
-  }
-  document.getElementById('calcMinDpText').textContent = srp > 0 ? `Min DP: ${fmtCurrency(minDp)}` : 'Pre-Order Unit';
-
+  const calcMinDpEl = document.getElementById('calcMinDpText');
   const dpInput = document.getElementById('calcDpInput');
-  dpInput.value = fmtNum(minDp);
+
+  const applyCalcItemPricing = (activeSrp, activeCashPrice) => {
+    const activeMinDp = suggestedDownPayment(activeSrp);
+    calcModalState.item = { ...item, basePrice: activeSrp, cashPrice: activeCashPrice };
+    if (item.isRepo && activeSrp > 0) {
+      const anchorNewSrp = Number(item.newSrp) || 0;
+      const anchorRefSrp = anchorNewSrp > 0 ? anchorNewSrp : (Number(item.origSrp) || 0);
+      const anchorLabel = anchorNewSrp > 0 ? 'Brand New SRP' : 'Orig. SRP';
+      const cashSavings = anchorRefSrp > (Number(activeCashPrice) || 0) ? Math.round(anchorRefSrp - (Number(activeCashPrice) || 0)) : 0;
+      calcSrpEl.innerHTML = `Repo SRP ${fmtCurrency(activeSrp)}${anchorRefSrp > activeSrp ? ` <span style="font-size:12px;font-weight:600;color:var(--muted);">(${anchorLabel} <s>${fmtCurrency(anchorRefSrp)}</s>)</span>` : ''}`;
+      calcCashEl.textContent = cashSavings > 0
+        ? `${fmtCurrency(activeCashPrice)} • SAVE ${fmtCurrency(cashSavings)} vs ${anchorNewSrp > 0 ? 'Brand New' : 'Orig.'}`
+        : `${fmtCurrency(activeCashPrice)} (${cashDiscountPct}% off)`;
+    } else {
+      calcSrpEl.textContent = activeSrp > 0 ? fmtCurrency(activeSrp) : 'Price TBA';
+      calcCashEl.textContent = activeSrp > 0 ? `${fmtCurrency(activeCashPrice)} (${cashDiscountPct}% off)` : 'Pre-Order';
+    }
+    calcMinDpEl.textContent = activeSrp > 0 ? `Min DP: ${fmtCurrency(activeMinDp)}` : 'Pre-Order Unit';
+    dpInput.value = fmtNum(activeMinDp);
+  };
+
+  applyCalcItemPricing(srp, item.cashPrice);
+
+  let tierPicker = document.getElementById('calcRepoTierPicker');
+  if (!tierPicker && calcMinDpEl?.parentNode) {
+    tierPicker = document.createElement('div');
+    tierPicker.id = 'calcRepoTierPicker';
+    tierPicker.className = 'repo-tier-picker hidden';
+    calcMinDpEl.parentNode.insertBefore(tierPicker, calcMinDpEl.nextSibling);
+  }
+  if (tierPicker) {
+    const rawUnits = item.isRepo && Array.isArray(item.repoUnits) ? item.repoUnits : [];
+    const orderedUnits = rawUnits.slice().sort((a, b) => {
+      const aLocal = a.repoBranchId === branch.id ? 0 : 1;
+      const bLocal = b.repoBranchId === branch.id ? 0 : 1;
+      if (aLocal !== bLocal) return aLocal - bLocal;
+      return (Number(a.basePrice) || 0) - (Number(b.basePrice) || 0);
+    });
+    const tierMap = new Map();
+    for (const u of orderedUnits) {
+      const tk = `${u.repoBranchName || ''}::${u.basePrice}::${u.cashPrice}`;
+      if (!tierMap.has(tk)) {
+        tierMap.set(tk, {
+          isLocal: u.repoBranchId === branch.id,
+          branchName: u.repoBranchName || '',
+          basePrice: Number(u.basePrice) || 0,
+          cashPrice: Number(u.cashPrice) || 0,
+          count: 0,
+        });
+      }
+      tierMap.get(tk).count++;
+    }
+    const tiers = Array.from(tierMap.values());
+    const distinctBranches = new Set(tiers.map((t) => t.branchName).filter(Boolean)).size;
+    if (tiers.length > 1) {
+      tierPicker.innerHTML = tiers.map((t, idx) => {
+        const unitLbl = `${t.count} ${t.count === 1 ? 'unit' : 'units'}`;
+        const brTag = distinctBranches > 1 && t.branchName ? `${t.branchName} • ` : '';
+        return `<button type="button" class="repo-tier-pill ${idx === 0 ? 'active' : ''}" data-tier-idx="${idx}">${brTag}${unitLbl} • ${fmtCurrency(t.basePrice)} SRP</button>`;
+      }).join('');
+      tierPicker.classList.remove('hidden');
+      tierPicker.querySelectorAll('.repo-tier-pill').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const picked = tiers[Number(btn.dataset.tierIdx)];
+          if (!picked) return;
+          tierPicker.querySelectorAll('.repo-tier-pill').forEach((b) => b.classList.toggle('active', b === btn));
+          applyCalcItemPricing(picked.basePrice, picked.cashPrice);
+          renderCalcTerms();
+        });
+      });
+    } else {
+      tierPicker.innerHTML = '';
+      tierPicker.classList.add('hidden');
+    }
+  }
 
   renderCalcModalPhoto();
   renderCalcTerms();
@@ -1057,6 +1140,44 @@ document.getElementById('pubPriceSortBtn').addEventListener('click', () => {
   renderPublicCatalog();
 });
 
+function reconcileLiveRepoItem(it, entries, currentBranchId) {
+  if (!it?.isRepo || !entries || typeof entries !== 'object') return it;
+  const isUnitActive = (uKey, uDate) => {
+    const st = String(entries[uKey]?.status || '').trim().toLowerCase();
+    if (st === 'in_inventory' || st === 'damaged' || st === 'sold' || st === 'untagged') return st === 'in_inventory';
+    return String(uDate || '').slice(0, 10) >= '2026-12-01';
+  };
+  if (Array.isArray(it.repoUnits) && it.repoUnits.length) {
+    const activeUnits = it.repoUnits.filter((u) => isUnitActive(u.repoKey, u.repoDate));
+    if (!activeUnits.length) return null;
+    const localUnits = activeUnits.filter((u) => u.repoBranchId === currentBranchId);
+    const otherUnits = activeUnits.filter((u) => u.repoBranchId !== currentBranchId);
+    const pricePool = (localUnits.length ? localUnits : activeUnits)
+      .slice()
+      .sort((a, b) => (Number(a.basePrice) - Number(b.basePrice)) || String(a.repoDate || '').localeCompare(String(b.repoDate || '')));
+    const primary = pricePool[0];
+    return {
+      ...it,
+      repoUnits: activeUnits,
+      repoKeys: activeUnits.map((u) => u.repoKey),
+      repoUnitCount: activeUnits.length,
+      branchAvailable: localUnits.length,
+      otherBranchAvailable: otherUnits.length,
+      otherBranches: [...new Set(otherUnits.map((u) => u.repoBranchName).filter(Boolean))],
+      basePrice: Math.min(...pricePool.map((u) => Number(u.basePrice) || 0)),
+      maxBasePrice: Math.max(...pricePool.map((u) => Number(u.basePrice) || 0)),
+      cashPrice: Math.min(...pricePool.map((u) => Number(u.cashPrice) || 0)),
+      maxCashPrice: Math.max(...pricePool.map((u) => Number(u.cashPrice) || 0)),
+      repoKey: primary.repoKey,
+      repoBranchId: primary.repoBranchId,
+      repoBranchName: primary.repoBranchName,
+      repoDate: primary.repoDate,
+    };
+  }
+  if (!it.repoKey) return it;
+  return isUnitActive(it.repoKey, it.repoDate) ? it : null;
+}
+
 async function initPublicCatalog() {
   pubState.branchSlug = resolveBranchSlug();
   const res = await fetch(`../data/${encodeURIComponent(pubState.branchSlug)}.json?v=${Date.now()}`);
@@ -1067,7 +1188,7 @@ async function initPublicCatalog() {
   }
   const data = await res.json();
   // Live-filter repo units against Cloudflare D1 repo_lifecycle so Sold/Damaged units vanish immediately
-  if (Array.isArray(data.catalog) && data.catalog.some((x) => x.isRepo && x.repoKey)) {
+  if (Array.isArray(data.catalog) && data.catalog.some((x) => x.isRepo && (x.repoKey || (Array.isArray(x.repoUnits) && x.repoUnits.length)))) {
     try {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const tmr = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
@@ -1077,12 +1198,10 @@ async function initPublicCatalog() {
         const lc = await lcRes.json().catch(() => null);
         const entries = lc?.entries;
         if (entries && typeof entries === 'object') {
-          data.catalog = data.catalog.filter((it) => {
-            if (!it.isRepo || !it.repoKey) return true;
-            const st = String(entries[it.repoKey]?.status || '').trim().toLowerCase();
-            if (st === 'in_inventory' || st === 'damaged' || st === 'sold' || st === 'untagged') return st === 'in_inventory';
-            return String(it.repoDate || '').slice(0, 10) >= '2026-12-01';
-          });
+          const curBranchId = data.branch?.id || '';
+          data.catalog = data.catalog
+            .map((it) => reconcileLiveRepoItem(it, entries, curBranchId))
+            .filter(Boolean);
         }
       }
     } catch {}

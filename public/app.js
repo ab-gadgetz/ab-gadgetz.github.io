@@ -1628,19 +1628,38 @@ function resolveRepoCatalogAssets(itemText, items = [], photoMap = null) {
   };
 }
 
+function cleanRepoDisplayModel(modelNoBrand) {
+  return String(modelNoBrand || '')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeRepoCatalogGroupKey(brand, modelNoBrand) {
+  const b = String(brand || '').trim().toUpperCase();
+  const m = String(modelNoBrand || '')
+    .toUpperCase()
+    .replace(/\(REPO\)|\bREPO\b/g, ' ')
+    .replace(/\(?\s*(\d{1,2})\s*\/\s*(\d{2,4})\s*(?:GB)?\s*\)?/g, ' $1/$2 ')
+    .replace(/[^A-Z0-9/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${b}::${m}`;
+}
+
 function buildRepoCatalogItems(targetBranchId, repos = [], lifecycleEntries = {}, items = [], photoMap = null, curDateStr = '') {
   const isAll = !targetBranchId || targetBranchId === 'ALL';
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
   const refDate = curDateStr || new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
   const dNow = new Date(`${refDate}T00:00:00Z`);
   const round50 = (v) => Math.max(0, Math.round((Number(v) || 0) / 50) * 50);
+  const grouped = new Map();
   const out = [];
-  let seq = 0;
 
   for (const r of repos || []) {
     const bid = String(r.branch_id || '').trim();
     if (!isAll && bid !== targetBranchId) continue;
-    const acctUpper = String(r.account_no || r.item || '').trim().toUpperCase();
     const rDate = String(r.repo_date || '').slice(0, 10);
     const repoKey = getRepoLifecycleKey(r);
     if (getRepoLifecycleStatus(r, lifecycleEntries) !== 'in_inventory') continue;
@@ -1661,30 +1680,93 @@ function buildRepoCatalogItems(targetBranchId, repos = [], lifecycleEntries = {}
     const discountRate = bid === 'br-bonifacio' ? 0.03 : 0.05;
     const cashPrice = round50(suggestedSrp * (1 - discountRate));
 
-    const slugAcct = acctUpper.replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || `IDX${seq}`;
-    seq++;
-    out.push({
-      productId: `repo-${bid}-${slugAcct}-${rDate || seq}`,
+    const cleanBaseModel = cleanRepoDisplayModel(String(assets.displayModel || '').replace(/\s*\(Repo\)\s*$/i, ''));
+    const groupKey = normalizeRepoCatalogGroupKey(assets.brand, cleanBaseModel);
+    const isCatFallback = (urls) => !urls?.length || String(urls[0] || '').startsWith('/img/cat-');
+
+    let grp = grouped.get(groupKey);
+    if (!grp) {
+      grp = {
+        groupKey,
+        brand: assets.brand,
+        displayModel: cleanBaseModel,
+        photoTargetId: assets.photoTargetId || '',
+        imageUrls: (assets.imageUrls || []).slice(),
+        newSrp: matchedSrp > 0 ? matchedSrp : 0,
+        origSrp: refSrp,
+        units: [],
+      };
+      grouped.set(groupKey, grp);
+    } else {
+      if (!/\(\d+\/\d+\)/.test(grp.displayModel) && /\(\d+\/\d+\)/.test(cleanBaseModel)) {
+        grp.displayModel = cleanBaseModel;
+      }
+      if (isCatFallback(grp.imageUrls) && !isCatFallback(assets.imageUrls)) {
+        grp.imageUrls = (assets.imageUrls || []).slice();
+      }
+      if (!grp.photoTargetId && assets.photoTargetId) grp.photoTargetId = assets.photoTargetId;
+      if (matchedSrp > grp.newSrp) grp.newSrp = matchedSrp;
+      if (refSrp > grp.origSrp) grp.origSrp = refSrp;
+    }
+
+    grp.units.push({
       repoKey,
       repoBranchId: bid,
       repoBranchName: branchNames[bid] || bid,
       repoDate: rDate,
       accountNo: r.account_no || '',
-      sku: r.account_no || 'REPO',
-      brand: assets.brand,
-      model: assets.displayModel,
-      name: `${assets.brand} ${assets.displayModel}`,
-      productType: 'Cellphones',
-      lifecycleStatus: 'Active',
       basePrice: suggestedSrp,
       cashPrice,
       newSrp: matchedSrp > 0 ? matchedSrp : 0,
       origSrp: refSrp,
-      imageUrl: assets.imageUrl,
-      imageUrls: assets.imageUrls,
-      photoTargetId: assets.photoTargetId,
+    });
+  }
+
+  for (const g of grouped.values()) {
+    const sortedUnits = g.units.slice().sort((a, b) => (a.basePrice - b.basePrice) || String(a.repoDate || '').localeCompare(String(b.repoDate || '')));
+    const primary = sortedUnits[0];
+    const minBasePrice = Math.min(...sortedUnits.map((u) => u.basePrice));
+    const maxBasePrice = Math.max(...sortedUnits.map((u) => u.basePrice));
+    const minCashPrice = Math.min(...sortedUnits.map((u) => u.cashPrice));
+    const maxCashPrice = Math.max(...sortedUnits.map((u) => u.cashPrice));
+    const repoBranchCounts = {};
+    for (const u of sortedUnits) {
+      repoBranchCounts[u.repoBranchName] = (repoBranchCounts[u.repoBranchName] || 0) + 1;
+    }
+    const repoBranchNames = Object.keys(repoBranchCounts);
+    const groupSlug = g.groupKey.replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase() || `grp-${out.length + 1}`;
+    const fullModel = `${g.displayModel} (Repo)`;
+
+    out.push({
+      productId: `repo-grp-${targetBranchId || 'ALL'}-${groupSlug}`,
+      repoGroupKey: g.groupKey,
+      repoKey: primary.repoKey,
+      repoKeys: sortedUnits.map((u) => u.repoKey),
+      repoUnits: sortedUnits,
+      repoUnitCount: sortedUnits.length,
+      repoBranchId: primary.repoBranchId,
+      repoBranchName: repoBranchNames[0] || primary.repoBranchName,
+      repoBranchNames,
+      repoBranchCounts,
+      repoDate: primary.repoDate,
+      accountNo: sortedUnits.length === 1 ? primary.accountNo : `${sortedUnits.length} units`,
+      sku: sortedUnits.length === 1 ? (primary.accountNo || 'REPO') : 'REPO',
+      brand: g.brand,
+      model: fullModel,
+      name: `${g.brand} ${fullModel}`,
+      productType: 'Cellphones',
+      lifecycleStatus: 'Active',
+      basePrice: minBasePrice,
+      maxBasePrice,
+      cashPrice: minCashPrice,
+      maxCashPrice,
+      newSrp: g.newSrp,
+      origSrp: g.origSrp,
+      imageUrl: g.imageUrls[0] || '',
+      imageUrls: g.imageUrls,
+      photoTargetId: g.photoTargetId,
       isVisible: true,
-      branchAvailable: 1,
+      branchAvailable: sortedUnits.length,
       otherBranches: [],
       isRepo: true,
     });
@@ -9150,6 +9232,9 @@ function renderBranchCatalog() {
 
   const visibleCount = filtered.filter((i) => i.isVisible).length;
   const repoCount = filtered.filter((i) => i.isRepo).length;
+  const repoUnitsTotal = filtered
+    .filter((i) => i.isRepo)
+    .reduce((s, i) => s + Math.max(1, Number(i.repoUnitCount) || Number(i.branchAvailable) || 1), 0);
   const selectAllEl = document.getElementById('catSelectAllVisible');
   if (selectAllEl) {
     selectAllEl.checked = filtered.length > 0 && visibleCount === filtered.length;
@@ -9158,7 +9243,7 @@ function renderBranchCatalog() {
   state.lastFilteredCatalogIds = filtered.map((i) => i.productId);
   document.getElementById('catalogBranchMeta').textContent = isEditMode
     ? `${branch.name} Catalog (Edit Mode) • ${fmtNum(filtered.length)} model(s) shown • ${fmtNum(visibleCount)} visible to customers`
-    : `${branch.name} Customer Catalog • ${fmtNum(filtered.length)} available model(s)${repoCount > 0 ? ` • ${fmtNum(repoCount)} repo` : ''}`;
+    : `${branch.name} Customer Catalog • ${fmtNum(filtered.length)} available model(s)${repoCount > 0 ? ` • ${fmtNum(repoCount)} repo${repoUnitsTotal > repoCount ? ` (${fmtNum(repoUnitsTotal)} units)` : ''}` : ''}`;
 
   const BRAND_ORDER = [
     'infinix', 'tecno', 'realme', 'itel', 'redmi', 'vivo',
@@ -9259,8 +9344,17 @@ function renderBranchCatalog() {
       const installBanner = mo4 > 0
         ? `<div class="shopee-badge-installment"><span>4-Mo Est</span><span>${fmtCurrency(mo4)}/mo</span></div>`
         : '';
+      const repoQty = Math.max(1, Number(item.branchAvailable) || Number(item.repoUnitCount) || 1);
+      const repoBranchNames = Array.isArray(item.repoBranchNames) && item.repoBranchNames.length
+        ? item.repoBranchNames
+        : (item.repoBranchName ? [item.repoBranchName] : []);
+      const repoBadgeText = branch?.id === 'ALL'
+        ? (repoBranchNames.length === 1
+            ? (repoQty > 1 ? `Repo • ${repoQty} (${repoBranchNames[0]})` : `Repo • ${repoBranchNames[0]}`)
+            : `Repo • ${repoQty} Avail`)
+        : (repoQty > 1 ? `Repo • ${repoQty} Avail` : 'Repo • 1 Left');
       const availBadge = item.isRepo
-        ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;">${branch?.id === 'ALL' && item.repoBranchName ? `Repo • ${item.repoBranchName}` : 'Repo • 1 Left'}</span>`
+        ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;">${repoBadgeText}</span>`
         : `<span class="shopee-badge-avail">Available</span>`;
       let cardPriceHtml;
       if (item.isRepo) {
@@ -9270,16 +9364,18 @@ function renderBranchCatalog() {
         const anchorLabel = anchorNewSrp > 0 ? 'Brand New SRP' : 'Orig. SRP';
         const cashSavings = hasAnchor ? Math.max(0, Math.round(anchorRefSrp - (Number(item.cashPrice) || 0))) : 0;
         const minDp = suggestedDownPayment(item.basePrice);
+        const hasRange = Number(item.maxCashPrice) > Number(item.cashPrice) || Number(item.maxBasePrice) > Number(item.basePrice);
+        const hasSrpRange = Number(item.maxBasePrice) > Number(item.basePrice);
         cardPriceHtml = `
           ${hasAnchor ? `<div class="repo-new-srp-row"><span>${anchorLabel}</span><s>₱${fmtNum(Math.round(anchorRefSrp))}</s></div>` : ''}
           <div class="shopee-price-row">
-            <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
+            <span class="shopee-price-main">${hasRange ? '<span style="font-size:10px;font-weight:700;color:var(--muted);margin-right:3px;">From</span>' : ''}${fmtCurrency(item.cashPrice)}</span>
             ${cashSavings > 0
               ? `<span class="shopee-save-pill">SAVE ₱${fmtNum(cashSavings)}</span>`
               : `<span class="shopee-discount-pill">-${itemCashPct}% Cash</span>`}
           </div>
           <div class="shopee-srp-sub">
-            <span>Repo SRP ₱${fmtNum(Math.round(item.basePrice))}${minDp > 0 ? ` • DP ₱${fmtNum(minDp)}` : ''}</span>
+            <span>Repo SRP ₱${fmtNum(Math.round(item.basePrice))}${hasSrpRange ? `–₱${fmtNum(Math.round(item.maxBasePrice))}` : ''}${minDp > 0 ? ` • DP ₱${fmtNum(minDp)}` : ''}</span>
             <span style="color:var(--gold);">Installment ›</span>
           </div>
           <div class="repo-trust-line">✓ Checked &amp; Tested</div>`;
@@ -9320,7 +9416,7 @@ function renderBranchCatalog() {
           <div class="shopee-grid">${brandNewItems.map(renderPortalShopeeCard).join('')}</div>
         </div>
         <div>
-          <div class="catalog-section-head repo"><span>🟠 REPO UNITS</span><span>${fmtNum(repoItems.length)} unit(s)</span></div>
+          <div class="catalog-section-head repo"><span>🟠 REPO UNITS</span><span>${(() => { const repoSectionUnits = repoItems.reduce((s, i) => s + Math.max(1, Number(i.repoUnitCount) || Number(i.branchAvailable) || 1), 0); return `${fmtNum(repoItems.length)} model(s)${repoSectionUnits > repoItems.length ? ` • ${fmtNum(repoSectionUnits)} unit(s)` : ''}`; })()}</span></div>
           <div class="shopee-grid">${repoItems.map(renderPortalShopeeCard).join('')}</div>
         </div>
       `;
@@ -9703,7 +9799,7 @@ function openCustomerCalcModal(item, branch, installmentRates) {
   const minDp = suggestedDownPayment(srp);
   const cashDiscountPct = branch && /bonifacio/i.test(branch.name) ? 3 : 5;
 
-  calcModalState.item = item;
+  calcModalState.item = { ...item };
   calcModalState.branch = branch;
   calcModalState.rates = (Array.isArray(installmentRates) && installmentRates.length)
     ? installmentRates
@@ -9718,31 +9814,91 @@ function openCustomerCalcModal(item, branch, installmentRates) {
   document.getElementById('calcModalTitle').textContent = `${item.brand ? item.brand + ' ' : ''}${item.model}`;
   const subEl = document.getElementById('calcModalSub');
   if (item.isRepo) {
-    subEl.textContent = `${branch ? branch.name : (item.repoBranchName || '')} • Repo Unit • Available`;
+    const repoQty = Math.max(1, Number(item.repoUnitCount) || Number(item.branchAvailable) || 1);
+    const branchBreakdown = item.repoBranchCounts && Object.keys(item.repoBranchCounts).length
+      ? Object.entries(item.repoBranchCounts).map(([bName, cnt]) => `${cnt} ${bName}`).join(' + ')
+      : '';
+    subEl.textContent = repoQty > 1
+      ? `${repoQty} Repo Units • ${branchBreakdown || (branch ? branch.name : (item.repoBranchName || ''))} • Available`
+      : `${branch ? branch.name : (item.repoBranchName || '')} • Repo Unit • Available`;
     subEl.style.color = '#fdba74';
   } else {
     subEl.textContent = `${branch ? branch.name : ''} • ${item.branchAvailable > 0 ? 'Available' : 'Out of stock'}`;
     subEl.style.color = '';
   }
+
   const calcSrpEl = document.getElementById('calcSrpText');
   const calcCashEl = document.getElementById('calcCashText');
-  if (item.isRepo && srp > 0) {
-    const anchorNewSrp = Number(item.newSrp) || 0;
-    const anchorRefSrp = anchorNewSrp > 0 ? anchorNewSrp : (Number(item.origSrp) || 0);
-    const anchorLabel = anchorNewSrp > 0 ? 'Brand New SRP' : 'Orig. SRP';
-    const cashSavings = anchorRefSrp > (Number(item.cashPrice) || 0) ? Math.round(anchorRefSrp - (Number(item.cashPrice) || 0)) : 0;
-    calcSrpEl.innerHTML = `Repo SRP ${fmtCurrency(srp)}${anchorRefSrp > srp ? ` <span style="font-size:12px;font-weight:600;color:var(--muted);">(${anchorLabel} <s>₱${fmtNum(Math.round(anchorRefSrp))}</s>)</span>` : ''}`;
-    calcCashEl.textContent = cashSavings > 0
-      ? `${fmtCurrency(item.cashPrice)} • SAVE ₱${fmtNum(cashSavings)} vs ${anchorNewSrp > 0 ? 'Brand New' : 'Orig.'}`
-      : `${fmtCurrency(item.cashPrice)} (${cashDiscountPct}% off)`;
-  } else {
-    calcSrpEl.textContent = fmtCurrency(srp);
-    calcCashEl.textContent = `${fmtCurrency(item.cashPrice)} (${cashDiscountPct}% off)`;
-  }
-  document.getElementById('calcMinDpText').textContent = `Min DP: ${fmtCurrency(minDp)}`;
-
+  const calcMinDpEl = document.getElementById('calcMinDpText');
   const dpInput = document.getElementById('calcDpInput');
-  dpInput.value = fmtNum(minDp);
+
+  const applyCalcItemPricing = (activeSrp, activeCashPrice) => {
+    const activeMinDp = suggestedDownPayment(activeSrp);
+    calcModalState.item = { ...item, basePrice: activeSrp, cashPrice: activeCashPrice };
+    if (item.isRepo && activeSrp > 0) {
+      const anchorNewSrp = Number(item.newSrp) || 0;
+      const anchorRefSrp = anchorNewSrp > 0 ? anchorNewSrp : (Number(item.origSrp) || 0);
+      const anchorLabel = anchorNewSrp > 0 ? 'Brand New SRP' : 'Orig. SRP';
+      const cashSavings = anchorRefSrp > (Number(activeCashPrice) || 0) ? Math.round(anchorRefSrp - (Number(activeCashPrice) || 0)) : 0;
+      calcSrpEl.innerHTML = `Repo SRP ${fmtCurrency(activeSrp)}${anchorRefSrp > activeSrp ? ` <span style="font-size:12px;font-weight:600;color:var(--muted);">(${anchorLabel} <s>₱${fmtNum(Math.round(anchorRefSrp))}</s>)</span>` : ''}`;
+      calcCashEl.textContent = cashSavings > 0
+        ? `${fmtCurrency(activeCashPrice)} • SAVE ₱${fmtNum(cashSavings)} vs ${anchorNewSrp > 0 ? 'Brand New' : 'Orig.'}`
+        : `${fmtCurrency(activeCashPrice)} (${cashDiscountPct}% off)`;
+    } else {
+      calcSrpEl.textContent = fmtCurrency(activeSrp);
+      calcCashEl.textContent = `${fmtCurrency(activeCashPrice)} (${cashDiscountPct}% off)`;
+    }
+    calcMinDpEl.textContent = `Min DP: ${fmtCurrency(activeMinDp)}`;
+    dpInput.value = fmtNum(activeMinDp);
+  };
+
+  applyCalcItemPricing(srp, item.cashPrice);
+
+  let tierPicker = document.getElementById('calcRepoTierPicker');
+  if (!tierPicker && calcMinDpEl?.parentNode) {
+    tierPicker = document.createElement('div');
+    tierPicker.id = 'calcRepoTierPicker';
+    tierPicker.className = 'repo-tier-picker hidden';
+    calcMinDpEl.parentNode.insertBefore(tierPicker, calcMinDpEl.nextSibling);
+  }
+  if (tierPicker) {
+    const rawUnits = item.isRepo && Array.isArray(item.repoUnits) ? item.repoUnits : [];
+    const tierMap = new Map();
+    for (const u of rawUnits) {
+      const tk = `${u.repoBranchName || ''}::${u.basePrice}::${u.cashPrice}`;
+      if (!tierMap.has(tk)) {
+        tierMap.set(tk, {
+          branchName: u.repoBranchName || '',
+          basePrice: Number(u.basePrice) || 0,
+          cashPrice: Number(u.cashPrice) || 0,
+          count: 0,
+        });
+      }
+      tierMap.get(tk).count++;
+    }
+    const tiers = Array.from(tierMap.values()).sort((a, b) => (a.basePrice - b.basePrice) || a.branchName.localeCompare(b.branchName));
+    const distinctBranches = new Set(tiers.map((t) => t.branchName).filter(Boolean)).size;
+    if (tiers.length > 1) {
+      tierPicker.innerHTML = tiers.map((t, idx) => {
+        const unitLbl = `${t.count} ${t.count === 1 ? 'unit' : 'units'}`;
+        const brTag = distinctBranches > 1 && t.branchName ? `${t.branchName} • ` : '';
+        return `<button type="button" class="repo-tier-pill ${idx === 0 ? 'active' : ''}" data-tier-idx="${idx}">${brTag}${unitLbl} • ${fmtCurrency(t.basePrice)} SRP</button>`;
+      }).join('');
+      tierPicker.classList.remove('hidden');
+      tierPicker.querySelectorAll('.repo-tier-pill').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const picked = tiers[Number(btn.dataset.tierIdx)];
+          if (!picked) return;
+          tierPicker.querySelectorAll('.repo-tier-pill').forEach((b) => b.classList.toggle('active', b === btn));
+          applyCalcItemPricing(picked.basePrice, picked.cashPrice);
+          renderCalcTerms();
+        });
+      });
+    } else {
+      tierPicker.innerHTML = '';
+      tierPicker.classList.add('hidden');
+    }
+  }
 
   renderCalcModalPhoto();
   renderCalcTerms();
