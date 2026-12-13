@@ -218,6 +218,7 @@ document.querySelectorAll('.inv-tool-btn').forEach((btn) => {
     setInvToolsMenuOpen(false);
     if (state.activeInvTool === 'restock' && !state.planning) loadPlanning();
     if (state.activeInvTool === 'stockswap') renderStockSwapTool();
+    if (state.activeInvTool === 'health') renderHealth();
     if (state.activeInvTool === 'repo') {
       mountRepoPricingPanel('tool');
       renderRepoPricingTool();
@@ -260,11 +261,47 @@ let workerQuotasFetchedAt = 0;
 let workerPhotosCache = null;
 let workerPhotosFetchedAt = 0;
 const workerKvCache = new Map();
+const workerKvPromises = new Map();
 const CLOUD_KV_TIMERS = new Map();
 const CLOUD_KV_MEM = new Map();
 
 const ghChunkCache = new Map();
 const ghChunkPromises = new Map();
+const ghJsonRevalidateTs = new Map();
+
+function readCachedWorkerLive() {
+  if (workerLiveCache && workerLiveCache.syncedAt) return workerLiveCache;
+  try {
+    const cached = JSON.parse(localStorage.getItem('ab_worker_live_v1') || 'null');
+    if (cached && cached.syncedAt) {
+      workerLiveCache = cached;
+      return cached;
+    }
+  } catch {}
+  return null;
+}
+
+function readCachedWorkerRec() {
+  if (workerRecCache && workerRecCache.syncedAt) return workerRecCache;
+  try {
+    const cached = JSON.parse(localStorage.getItem('ab_worker_rec_v1') || 'null');
+    if (cached && cached.syncedAt) {
+      workerRecCache = cached;
+      return cached;
+    }
+  } catch {}
+  return null;
+}
+
+function scheduleActiveTabSoftRefresh(allowedTabs = []) {
+  if (allowedTabs.length && !allowedTabs.includes(state.activeTab)) return;
+  if (state._softRefreshTimer) return;
+  state._softRefreshTimer = setTimeout(() => {
+    state._softRefreshTimer = null;
+    if (allowedTabs.length && !allowedTabs.includes(state.activeTab)) return;
+    if (typeof refreshActiveTab === 'function') refreshActiveTab();
+  }, 120);
+}
 
 async function fetchWorkerJson(path, opts = {}, timeoutMs = 12000) {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -408,32 +445,41 @@ async function fetchWorkerState(key, force = false) {
   const isFollowups = key === 'branch_followups';
   const isQuotas = key === 'branch_quotas';
   const isPhotos = key === 'product_photos';
-  if (!force && isFollowups && workerFollowupsCache && Date.now() - workerFollowupsFetchedAt < 25000) {
+  const ttlMs = 60000;
+  if (!force && isFollowups && workerFollowupsCache && Date.now() - workerFollowupsFetchedAt < ttlMs) {
     return workerFollowupsCache;
   }
-  if (!force && isQuotas && workerQuotasCache && Date.now() - workerQuotasFetchedAt < 25000) {
+  if (!force && isQuotas && workerQuotasCache && Date.now() - workerQuotasFetchedAt < ttlMs) {
     return workerQuotasCache;
   }
-  if (!force && isPhotos && workerPhotosCache && Date.now() - workerPhotosFetchedAt < 25000) {
+  if (!force && isPhotos && workerPhotosCache && Date.now() - workerPhotosFetchedAt < ttlMs) {
     return workerPhotosCache;
   }
   const cachedKv = !force ? workerKvCache.get(key) : null;
-  if (cachedKv && Date.now() - cachedKv.ts < 25000) return cachedKv.data;
+  if (cachedKv && Date.now() - cachedKv.ts < ttlMs) return cachedKv.data;
+  if (!force && workerKvPromises.has(key)) return workerKvPromises.get(key);
 
-  const data = await fetchWorkerJson(`/api/state/${encodeURIComponent(key)}?_=${Date.now()}`, {}, 8000);
-  if (isFollowups && data && typeof data === 'object') {
-    workerFollowupsCache = data;
-    workerFollowupsFetchedAt = Date.now();
-  } else if (isQuotas && data && typeof data === 'object') {
-    workerQuotasCache = data;
-    workerQuotasFetchedAt = Date.now();
-  } else if (isPhotos && data && typeof data === 'object') {
-    workerPhotosCache = data;
-    workerPhotosFetchedAt = Date.now();
-  } else if (data && typeof data === 'object') {
-    workerKvCache.set(key, { data, ts: Date.now() });
-  }
-  return data;
+  const p = fetchWorkerJson(`/api/state/${encodeURIComponent(key)}?_=${Date.now()}`, {}, 8000)
+    .then((data) => {
+      if (isFollowups && data && typeof data === 'object') {
+        workerFollowupsCache = data;
+        workerFollowupsFetchedAt = Date.now();
+      } else if (isQuotas && data && typeof data === 'object') {
+        workerQuotasCache = data;
+        workerQuotasFetchedAt = Date.now();
+      } else if (isPhotos && data && typeof data === 'object') {
+        workerPhotosCache = data;
+        workerPhotosFetchedAt = Date.now();
+      } else if (data && typeof data === 'object') {
+        workerKvCache.set(key, { data, ts: Date.now() });
+      }
+      return data;
+    })
+    .finally(() => {
+      if (workerKvPromises.get(key) === p) workerKvPromises.delete(key);
+    });
+  if (!force) workerKvPromises.set(key, p);
+  return p;
 }
 
 async function putWorkerState(key, value) {
@@ -988,10 +1034,23 @@ async function fetchJsonWithCache(pathUrl, force = false) {
       if (cachedRes) {
         const cachedData = await cachedRes.json();
         const cachedAt = Number(cachedRes.headers.get('x-ab-cached-at')) || 0;
-        if (Date.now() - cachedAt < 120000) {
+        if (Date.now() - cachedAt < 180000) {
           return cachedData;
         }
         staleCachedData = cachedData;
+        // Stale-while-revalidate: return cached JSON immediately and refresh Cache Storage in background
+        const lastReval = ghJsonRevalidateTs.get(pathUrl) || 0;
+        if (Date.now() - lastReval > 300000) {
+          ghJsonRevalidateTs.set(pathUrl, Date.now());
+          fetch(netUrl, { cache: 'no-store' })
+            .then((r) => (r.ok ? r.text() : null))
+            .then((txt) => {
+              if (!txt) return;
+              cache.put(cacheKey, new Response(txt, { headers: { 'Content-Type': 'application/json', 'x-ab-cached-at': String(Date.now()) } })).catch(() => {});
+            })
+            .catch(() => {});
+        }
+        return staleCachedData;
       }
     } catch {}
   }
@@ -1011,27 +1070,71 @@ async function fetchJsonWithCache(pathUrl, force = false) {
 }
 
 async function getGhBundle(force = false) {
-  if (!force && ghBundleCache && Date.now() - ghBundleFetchedAt < 60000) return ghBundleCache;
+  if (!force && ghBundleCache && Date.now() - ghBundleFetchedAt < 300000) return ghBundleCache;
   if (!force && ghBundlePromise) return ghBundlePromise;
   const isStaffPortal = window.AB_PORTAL_MODE === 'staff' || (state.userRole && state.userRole !== 'ADMIN');
   const primaryUrl = isStaffPortal ? '../data/staff-bundle.json' : '../data/core-bundle.json';
-  ghBundlePromise = Promise.all([
-    fetchJsonWithCache(primaryUrl, force).catch(() => fetchJsonWithCache('../data/admin-bundle.json', force)),
-    fetchWorkerLiveCashflow(force).catch(() => null),
-    fetchWorkerState('preorder_units', force).catch(() => null),
-  ])
-    .then(([data, workerLive, workerPo]) => {
+
+  const applyWorkerPreOrder = (targetBundle, workerPo) => {
+    if (!targetBundle || !workerPo?.updatedAt || !Array.isArray(workerPo.units)) return false;
+    const localTs = (() => { try { return localStorage.getItem('ab_preorder_units_ts_v1') || ''; } catch { return ''; } })();
+    if (!localTs || String(workerPo.updatedAt) >= String(localTs)) {
+      targetBundle.preOrderUnits = workerPo.units;
+      saveLocalPreOrderUnits(workerPo.units, workerPo.updatedAt);
+      return true;
+    }
+    return false;
+  };
+
+  if (force) {
+    ghBundlePromise = Promise.all([
+      fetchJsonWithCache(primaryUrl, true).catch(() => fetchJsonWithCache('../data/admin-bundle.json', true)),
+      fetchWorkerLiveCashflow(true).catch(() => null),
+      fetchWorkerState('preorder_units', true).catch(() => null),
+    ])
+      .then(([data, workerLive, workerPo]) => {
+        ghBundleCache = data;
+        ghBundleFetchedAt = Date.now();
+        ghChunkCache.clear();
+        if (workerLive) applyWorkerLiveToBundle(ghBundleCache, workerLive);
+        applyWorkerPreOrder(ghBundleCache, workerPo);
+        return ghBundleCache;
+      })
+      .finally(() => {
+        ghBundlePromise = null;
+      });
+    return ghBundlePromise;
+  }
+
+  // Non-blocking fast path: load static bundle immediately, apply cached Worker live data synchronously,
+  // and refresh Cloudflare Worker live cashflow & pre-orders in the background.
+  ghBundlePromise = fetchJsonWithCache(primaryUrl, false)
+    .catch(() => fetchJsonWithCache('../data/admin-bundle.json', false))
+    .then((data) => {
       ghBundleCache = data;
       ghBundleFetchedAt = Date.now();
-      if (force) ghChunkCache.clear();
-      if (workerLive) applyWorkerLiveToBundle(ghBundleCache, workerLive);
-      if (workerPo?.updatedAt && Array.isArray(workerPo.units)) {
-        const localTs = (() => { try { return localStorage.getItem('ab_preorder_units_ts_v1') || ''; } catch { return ''; } })();
-        if (!localTs || String(workerPo.updatedAt) >= String(localTs)) {
-          ghBundleCache.preOrderUnits = workerPo.units;
-          saveLocalPreOrderUnits(workerPo.units, workerPo.updatedAt);
-        }
-      }
+      const cachedLive = readCachedWorkerLive();
+      if (cachedLive) applyWorkerLiveToBundle(ghBundleCache, cachedLive);
+      const cachedRec = readCachedWorkerRec();
+      if (cachedRec) applyWorkerReceivablesToBundle(ghBundleCache, cachedRec);
+
+      const prevLiveTs = cachedLive?.syncedAt || '';
+      fetchWorkerLiveCashflow(false)
+        .then((workerLive) => {
+          if (workerLive?.syncedAt && workerLive.syncedAt !== prevLiveTs && ghBundleCache) {
+            applyWorkerLiveToBundle(ghBundleCache, workerLive);
+            state.salesFullCache = null;
+            state._quotasLoadedAt = 0;
+            scheduleActiveTabSoftRefresh(['sales', 'cashflow', 'finance', 'quotas', 'activity']);
+          }
+        })
+        .catch(() => {});
+      fetchWorkerState('preorder_units', false)
+        .then((workerPo) => {
+          if (ghBundleCache) applyWorkerPreOrder(ghBundleCache, workerPo);
+        })
+        .catch(() => {});
+
       return ghBundleCache;
     })
     .finally(() => {
@@ -1058,21 +1161,37 @@ async function getGhChunk(name, force = false) {
 async function ensureGhChunk(bundle, kind) {
   if (!bundle) return;
   if (kind === 'inventory' && !(bundle.inventory?.items?.length)) {
-    const [d, workerPhotos] = await Promise.all([
-      getGhChunk('inventory-bundle').catch(() => null),
-      fetchWorkerState('product_photos', false).catch(() => null),
-    ]);
+    const d = await getGhChunk('inventory-bundle').catch(() => null);
     if (d?.inventory) bundle.inventory = d.inventory;
     if (d?.catalogRules) bundle.catalogRules = d.catalogRules;
     if (d?.abSupplierCatalog) bundle.abSupplierCatalog = d.abSupplierCatalog;
-    if (workerPhotos?.photos) bundle._workerPhotos = workerPhotos.photos;
-    if (workerPhotos?.photos && bundle.inventory?.items?.length) {
-      for (const it of bundle.inventory.items) {
-        if (Array.isArray(workerPhotos.photos[it.id])) {
-          it.imageUrls = workerPhotos.photos[it.id];
-          it.imageUrl = workerPhotos.photos[it.id][0] || '';
+    const applyWorkerPhotos = (workerPhotos) => {
+      if (!workerPhotos?.photos) return false;
+      bundle._workerPhotos = workerPhotos.photos;
+      let changed = false;
+      if (bundle.inventory?.items?.length) {
+        for (const it of bundle.inventory.items) {
+          if (Array.isArray(workerPhotos.photos[it.id])) {
+            const nextUrl = workerPhotos.photos[it.id][0] || '';
+            if (it.imageUrl !== nextUrl) changed = true;
+            it.imageUrls = workerPhotos.photos[it.id];
+            it.imageUrl = nextUrl;
+          }
         }
       }
+      return changed;
+    };
+    if (workerPhotosCache?.photos) {
+      applyWorkerPhotos(workerPhotosCache);
+    } else {
+      fetchWorkerState('product_photos', false)
+        .then((wp) => {
+          if (applyWorkerPhotos(wp)) {
+            state._catalogCache = null;
+            scheduleActiveTabSoftRefresh(['inventory', 'catalogs']);
+          }
+        })
+        .catch(() => {});
     }
   } else if (kind === 'movements' && !(bundle.allMovements?.length)) {
     const d = await getGhChunk('movements-bundle').catch(() => null);
@@ -2246,11 +2365,38 @@ async function staticGhApi(url, opts = {}) {
   const bundle = await getGhBundle(refreshWorker);
   if (pathname === '/api/quotas') {
     const base = bundle.branchQuotas || { updatedAt: null, months: {} };
-    const [workerQ, workerRec] = await Promise.all([
-      fetchWorkerState('branch_quotas', refreshWorker).catch(() => null),
-      fetchWorkerLiveReceivables(refreshWorker).catch(() => null),
-    ]);
-    if (workerRec) applyWorkerReceivablesToBundle(bundle, workerRec);
+    let workerQ = workerQuotasCache || null;
+    if (refreshWorker) {
+      const [wq, wRec] = await Promise.all([
+        fetchWorkerState('branch_quotas', true).catch(() => null),
+        fetchWorkerLiveReceivables(true).catch(() => null),
+      ]);
+      if (wq) workerQ = wq;
+      if (wRec) applyWorkerReceivablesToBundle(bundle, wRec);
+    } else {
+      const cachedRec = readCachedWorkerRec();
+      if (cachedRec && !bundle._workerRecApplied) applyWorkerReceivablesToBundle(bundle, cachedRec);
+      const prevRecTs = bundle._recSyncedAt || '';
+      const prevQTs = workerQ?.updatedAt || '';
+      fetchWorkerState('branch_quotas', false)
+        .then((wq) => {
+          if (wq?.updatedAt && wq.updatedAt !== prevQTs) {
+            state._quotasLoadedAt = 0;
+            scheduleActiveTabSoftRefresh(['quotas']);
+          }
+        })
+        .catch(() => {});
+      fetchWorkerLiveReceivables(false)
+        .then((wRec) => {
+          if (wRec?.syncedAt && wRec.syncedAt !== prevRecTs) {
+            applyWorkerReceivablesToBundle(bundle, wRec);
+            state._quotasLoadedAt = 0;
+            state._recLoadedAt = 0;
+            scheduleActiveTabSoftRefresh(['quotas', 'receivables', 'repos']);
+          }
+        })
+        .catch(() => {});
+    }
     const local = getLocalBranchQuotas();
     const hasPending = hasPendingOfflineSync('quotas');
     const mergedMonths = mergeQuotaMonths(base.months, workerQ?.months, local.months, workerQ?.updatedAt, hasPending);
@@ -2352,12 +2498,32 @@ async function staticGhApi(url, opts = {}) {
   }
   const catMatch = pathname.match(/^\/api\/catalog\/branch\/([^/]+)$/);
   if (catMatch) {
-    const [, workerLc, workerRec] = await Promise.all([
-      ensureGhChunk(bundle, 'inventory'),
-      fetchWorkerState('repo_lifecycle', false).catch(() => null),
-      bundle.allRepos?.length ? Promise.resolve(null) : fetchWorkerLiveReceivables(false).catch(() => null),
-    ]);
-    if (workerRec) applyWorkerReceivablesToBundle(bundle, workerRec);
+    await ensureGhChunk(bundle, 'inventory');
+    const cachedLc = workerKvCache.get('repo_lifecycle')?.data || null;
+    const cachedRec = readCachedWorkerRec();
+    if (cachedRec && !bundle._workerRecApplied) applyWorkerReceivablesToBundle(bundle, cachedRec);
+    const prevRecTs = bundle._recSyncedAt || '';
+    const prevLcTs = cachedLc?.updatedAt || '';
+    fetchWorkerState('repo_lifecycle', false)
+      .then((wlc) => {
+        if (wlc?.updatedAt && wlc.updatedAt !== prevLcTs) {
+          state._catalogCache = null;
+          scheduleActiveTabSoftRefresh(['catalogs']);
+        }
+      })
+      .catch(() => {});
+    if (!bundle.allRepos?.length || !bundle._workerRecApplied) {
+      fetchWorkerLiveReceivables(false)
+        .then((wRec) => {
+          if (wRec?.syncedAt && wRec.syncedAt !== prevRecTs) {
+            applyWorkerReceivablesToBundle(bundle, wRec);
+            state._catalogCache = null;
+            scheduleActiveTabSoftRefresh(['catalogs']);
+          }
+        })
+        .catch(() => {});
+    }
+    const workerLc = cachedLc;
     const branchId = catMatch[1];
     const isAll = branchId === 'ALL';
     const branch = isAll ? { id: 'ALL', name: 'All Branches', cash_discount_pct: 5 } : bundle.inventory.branches.find((b) => b.id === branchId);
@@ -2402,11 +2568,11 @@ async function staticGhApi(url, opts = {}) {
     ]);
     const toManilaDate = (iso) => {
       if (!iso) return '';
-      try {
-        return new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
-      } catch {
-        return String(iso).slice(0, 10);
-      }
+      const s = String(iso);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+      const ms = Date.parse(s);
+      if (Number.isFinite(ms)) return new Date(ms + 28800000).toISOString().slice(0, 10);
+      return s.slice(0, 10);
     };
     const allMovements = (bundle.allMovements || []).filter((m) => {
       const d = toManilaDate(m.recorded_at);
@@ -2516,11 +2682,25 @@ async function staticGhApi(url, opts = {}) {
     };
   }
   if (pathname === '/api/receivables/summary') {
-    const [, workerRec] = await Promise.all([
-      ensureGhChunk(bundle, 'history-installments'),
-      fetchWorkerLiveReceivables(false).catch(() => null),
-    ]);
-    if (workerRec) applyWorkerReceivablesToBundle(bundle, workerRec);
+    await ensureGhChunk(bundle, 'history-installments');
+    if (refreshWorker) {
+      const workerRec = await fetchWorkerLiveReceivables(true).catch(() => null);
+      if (workerRec) applyWorkerReceivablesToBundle(bundle, workerRec);
+    } else {
+      const cachedRec = readCachedWorkerRec();
+      if (cachedRec && !bundle._workerRecApplied) applyWorkerReceivablesToBundle(bundle, cachedRec);
+      const prevRecTs = bundle._recSyncedAt || '';
+      fetchWorkerLiveReceivables(false)
+        .then((workerRec) => {
+          if (workerRec?.syncedAt && workerRec.syncedAt !== prevRecTs) {
+            applyWorkerReceivablesToBundle(bundle, workerRec);
+            state._recLoadedAt = 0;
+            state.salesFullCache = null;
+            scheduleActiveTabSoftRefresh(['receivables', 'quotas', 'repos']);
+          }
+        })
+        .catch(() => {});
+    }
     const branchId = u.searchParams.get('branchId') || '';
     const instRows = (bundle.allInstallments || []).filter((i) => !branchId || i.branch_id === branchId);
     const dueRows = (bundle.allPastDues || []).filter((d) => !branchId || d.branch_id === branchId);
@@ -2797,7 +2977,7 @@ async function loadInventory(forceRefresh = false) {
   }
   if (state.activeTab === 'inventory') {
     renderInventory();
-    renderHealth();
+    if (state.activeInvTool === 'health') renderHealth();
   }
 }
 
@@ -8856,8 +9036,17 @@ async function loadCustomerCatalog() {
   return loadBranchCatalog();
 }
 
-async function loadBranchCatalog() {
-  state.catalogData = await api(`/api/catalog/branch/${state.catalogBranchId}`);
+async function loadBranchCatalog(forceRefresh = false) {
+  const bid = state.catalogBranchId;
+  const cached = state._catalogCache;
+  if (!forceRefresh && cached && cached.branchId === bid && Date.now() - cached.ts < 60000) {
+    state.catalogData = cached.data;
+    renderBranchCatalog();
+    return;
+  }
+  const data = await api(`/api/catalog/branch/${bid}`);
+  state._catalogCache = { branchId: bid, ts: Date.now(), data };
+  state.catalogData = data;
   renderBranchCatalog();
 }
 
@@ -11158,12 +11347,21 @@ async function loadFinance(forceRefresh = false) {
   const globalBranch = document.getElementById('globalBranch').value;
   const branchId = finBranchEl ? finBranchEl.value : globalBranch;
 
-  await Promise.all([
-    loadSalesSummary(forceRefresh),
-    syncFinancialCloudStores(forceRefresh).catch(() => {}),
-    (!state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve()),
-    (!state.receivables ? loadReceivables().catch(() => {}) : Promise.resolve()),
-  ]);
+  if (forceRefresh) {
+    await Promise.all([
+      loadSalesSummary(true),
+      syncFinancialCloudStores(true).catch(() => {}),
+      (!state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve()),
+      (!state.receivables ? loadReceivables().catch(() => {}) : Promise.resolve()),
+    ]);
+  } else {
+    syncFinancialCloudStores(false).catch(() => {});
+    await Promise.all([
+      loadSalesSummary(false),
+      (!state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve()),
+      (!state.receivables ? loadReceivables().catch(() => {}) : Promise.resolve()),
+    ]);
+  }
 
   const cache = state.salesFullCache;
   if (!cache) return;
@@ -11380,9 +11578,16 @@ async function loadFinance(forceRefresh = false) {
     : '<tr><td colspan="5" class="muted">No expenses synced yet (click Sync Now).</td></tr>';
 }
 
-async function loadReceivables() {
+async function loadReceivables(forceRefresh = false) {
   const branchId = document.getElementById('globalBranch').value;
-  state.receivables = await api(`/api/receivables/summary?branchId=${branchId}`);
+  if (!forceRefresh && state.receivables && state._recLoadedBranch === branchId && Date.now() - (state._recLoadedAt || 0) < 120000) {
+    return;
+  }
+  state.receivables = await api(`/api/receivables/summary?branchId=${branchId}${forceRefresh ? '&refresh=1' : ''}`);
+  state._recLoadedBranch = branchId;
+  state._recLoadedAt = Date.now();
+  state._recPastDueLimit = 100;
+  state._recInstLimit = 100;
   renderReceivables();
 }
 
@@ -15670,8 +15875,11 @@ function renderReceivables() {
       (d.barangay || '').toLowerCase().includes(q) ||
       d.unit.toLowerCase().includes(q)
   );
-  document.querySelector('#pastDuesTable tbody').innerHTML = filteredDues.length
-    ? filteredDues
+  const dueLimit = Math.max(100, Number(state._recPastDueLimit) || 100);
+  const visibleDues = filteredDues.slice(0, dueLimit);
+  const pastDueTbody = document.querySelector('#pastDuesTable tbody');
+  pastDueTbody.innerHTML = visibleDues.length
+    ? visibleDues
         .map((d) => `
           <tr>
             <td>${d.release_date}</td>
@@ -15680,14 +15888,20 @@ function renderReceivables() {
             <td>${d.contact_no || '—'}<div class="small muted">${d.barangay || ''}</div></td>
             <td>${d.unit}</td>
           </tr>`)
-        .join('')
+        .join('') +
+      (filteredDues.length > visibleDues.length
+        ? `<tr><td colspan="5" style="text-align:center;padding:10px;"><button type="button" class="secondary rec-load-more-btn" data-rec-more="dues" style="padding:5px 14px;font-size:12px;">Show more (${fmtNum(visibleDues.length)} of ${fmtNum(filteredDues.length)} shown)</button></td></tr>`
+        : '')
     : '<tr><td colspan="5" class="muted">No matching past-due accounts synced yet.</td></tr>';
 
   const filteredInst = data.installments.filter(
     (i) => !q || i.unit.toLowerCase().includes(q) || i.branch_name.toLowerCase().includes(q)
   );
-  document.querySelector('#installmentsTable tbody').innerHTML = filteredInst.length
-    ? filteredInst
+  const instLimit = Math.max(100, Number(state._recInstLimit) || 100);
+  const visibleInst = filteredInst.slice(0, instLimit);
+  const instTbody = document.querySelector('#installmentsTable tbody');
+  instTbody.innerHTML = visibleInst.length
+    ? visibleInst
         .map((i) => `
           <tr>
             <td>${i.sale_date}</td>
@@ -15697,11 +15911,31 @@ function renderReceivables() {
             <td>${fmtCurrency(i.monthly)}</td>
             <td><strong>${fmtCurrency(i.amount)}</strong></td>
           </tr>`)
-        .join('')
+        .join('') +
+      (filteredInst.length > visibleInst.length
+        ? `<tr><td colspan="6" style="text-align:center;padding:10px;"><button type="button" class="secondary rec-load-more-btn" data-rec-more="inst" style="padding:5px 14px;font-size:12px;">Show more (${fmtNum(visibleInst.length)} of ${fmtNum(filteredInst.length)} shown)</button></td></tr>`
+        : '')
     : '<tr><td colspan="6" class="muted">No installment sales synced yet (click Sync Now).</td></tr>';
+
+  document.querySelectorAll('#tab-receivables .rec-load-more-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.recMore === 'dues') state._recPastDueLimit = (Number(state._recPastDueLimit) || 100) + 200;
+      else state._recInstLimit = (Number(state._recInstLimit) || 100) + 200;
+      renderReceivables();
+    });
+  });
 }
 
-document.getElementById('recSearchInput').addEventListener('input', renderReceivables);
+let recSearchDebounceTimer = null;
+document.getElementById('recSearchInput').addEventListener('input', () => {
+  state._recPastDueLimit = 100;
+  state._recInstLimit = 100;
+  if (recSearchDebounceTimer) clearTimeout(recSearchDebounceTimer);
+  recSearchDebounceTimer = setTimeout(() => {
+    recSearchDebounceTimer = null;
+    renderReceivables();
+  }, 180);
+});
 
 function initSalesDateInputs() {
   const monthInp = document.getElementById('salesMonthInput');
@@ -15991,6 +16225,12 @@ async function loadSalesSummary(forceRefresh = false) {
   }
   if (state.activeTab === 'sales') {
     const activeTool = state.activeSalesTool || 'consolidated';
+    const branchVal = document.getElementById('globalBranch')?.value || '';
+    const prodFilterVal = document.getElementById('salesProductTypeFilter')?.value || '';
+    const guardVal = document.getElementById('salesOutlierGuardChk')?.checked ? '1' : '0';
+    const renderKey = `${start}|${end}|${branchVal}|${prodFilterVal}|${guardVal}|${activeTool}|${c.ts}`;
+    if (!forceRefresh && state._salesRenderedKey === renderKey) return;
+    state._salesRenderedKey = renderKey;
     if (activeTool === 'consolidated') {
       renderSalesCashPnlTool();
       renderSalesInstallmentAccrualTool();
@@ -16020,11 +16260,19 @@ function initCashFlowDateInputs() {
 async function loadCashFlow(forceRefresh = false) {
   initCashFlowDateInputs();
   const needSavedOrders = Boolean(document.getElementById('cfIncludeStockChk')?.checked) && !state.savedOrders;
-  await Promise.all([
-    loadSalesSummary(forceRefresh),
-    syncFinancialCloudStores(forceRefresh).catch(() => {}),
-    needSavedOrders ? loadSavedOrders().catch(() => {}) : Promise.resolve(),
-  ]);
+  if (forceRefresh) {
+    await Promise.all([
+      loadSalesSummary(true),
+      syncFinancialCloudStores(true).catch(() => {}),
+      needSavedOrders ? loadSavedOrders().catch(() => {}) : Promise.resolve(),
+    ]);
+  } else {
+    syncFinancialCloudStores(false).catch(() => {});
+    await Promise.all([
+      loadSalesSummary(false),
+      needSavedOrders ? loadSavedOrders().catch(() => {}) : Promise.resolve(),
+    ]);
+  }
   renderCashFlow();
 }
 
@@ -18056,22 +18304,28 @@ async function renderRepoPricingTool() {
   if (!tbody) return;
 
   const jobs = [];
-  if (!state.quotasData) {
+  if (!state.quotasData && !ghBundleCache?.allRepos?.length) {
     jobs.push(api('/api/quotas').then((d) => { state.quotasData = d; }).catch(() => {}));
   }
   if (!state.inventory?.items?.length) {
     jobs.push(api('/api/inventory').then((inv) => { if (inv) state.inventory = inv; }).catch(() => {}));
   }
-  const nowMs = Date.now();
-  if (!state._repoCloudSyncedAt || (nowMs - state._repoCloudSyncedAt > 15000)) {
-    state._repoCloudSyncedAt = nowMs;
-    jobs.push(
-      syncTimestampedCloudMap('repo_lifecycle', 'ab_repo_lifecycle_v1').catch(() => {}),
-      syncTimestampedCloudMap('repo_amort_adj', 'ab_repo_amort_adj_v1', { normalizeFn: normalizeRepoAmortEntries }).catch(() => {}),
-      syncTimestampedCloudMap('deposit_dates', 'ab_deposit_dates_v1').catch(() => {}),
-    );
-  }
   if (jobs.length) await Promise.all(jobs);
+
+  const nowMs = Date.now();
+  if (!state._repoCloudSyncedAt || (nowMs - state._repoCloudSyncedAt > 60000)) {
+    state._repoCloudSyncedAt = nowMs;
+    const reRenderIfStillOpen = () => {
+      if (state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) {
+        renderRepoPricingTool();
+      }
+    };
+    Promise.all([
+      syncTimestampedCloudMap('repo_lifecycle', 'ab_repo_lifecycle_v1', { onApplied: reRenderIfStillOpen }).catch(() => {}),
+      syncTimestampedCloudMap('repo_amort_adj', 'ab_repo_amort_adj_v1', { normalizeFn: normalizeRepoAmortEntries, onApplied: reRenderIfStillOpen }).catch(() => {}),
+      syncTimestampedCloudMap('deposit_dates', 'ab_deposit_dates_v1', { onApplied: reRenderIfStillOpen }).catch(() => {}),
+    ]).catch(() => {});
+  }
 
   if (IS_STATIC_GH && ghBundleCache && !state._repoHistRequested && typeof ensureGhChunk === 'function') {
     state._repoHistRequested = true;

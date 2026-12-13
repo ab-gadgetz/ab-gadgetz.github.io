@@ -1180,38 +1180,51 @@ function reconcileLiveRepoItem(it, entries, currentBranchId) {
 
 async function initPublicCatalog() {
   pubState.branchSlug = resolveBranchSlug();
-  const res = await fetch(`../data/${encodeURIComponent(pubState.branchSlug)}.json?v=${Date.now()}`);
+  const bucket = Math.floor(Date.now() / 60000);
+  const res = await fetch(`../data/${encodeURIComponent(pubState.branchSlug)}.json?v=${bucket}`);
   if (!res.ok) {
     document.getElementById('pubBranchTitle').textContent = 'BRANCH NOT FOUND';
     document.getElementById('pubCatalogMeta').textContent = 'Please check the branch link (/molave/, /tambulig/, or /bonifacio/).';
     return;
   }
   const data = await res.json();
-  // Live-filter repo units against Cloudflare D1 repo_lifecycle so Sold/Damaged units vanish immediately
-  if (Array.isArray(data.catalog) && data.catalog.some((x) => x.isRepo && (x.repoKey || (Array.isArray(x.repoUnits) && x.repoUnits.length)))) {
-    try {
-      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const tmr = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
-      const lcRes = await fetch(`https://ab-gadgetz-worker.ab-gadgetz-worker.workers.dev/api/state/repo_lifecycle?_=${Date.now()}`, ctrl ? { signal: ctrl.signal } : {}).catch(() => null);
-      if (tmr) clearTimeout(tmr);
-      if (lcRes && lcRes.ok) {
-        const lc = await lcRes.json().catch(() => null);
-        const entries = lc?.entries;
-        if (entries && typeof entries === 'object') {
-          const curBranchId = data.branch?.id || '';
-          data.catalog = data.catalog
-            .map((it) => reconcileLiveRepoItem(it, entries, curBranchId))
-            .filter(Boolean);
-        }
-      }
-    } catch {}
-  }
   pubState.data = data;
   document.title = `${data.branch.name} Catalog`;
   document.getElementById('pubBranchTitle').textContent = `${data.branch.name.toUpperCase()} CATALOG`;
   document.querySelectorAll('.pub-branch-label').forEach((el) => {
     el.textContent = data.branch.name;
   });
+  renderPublicCatalog();
+
+  // Reconcile repo units against Cloudflare D1 repo_lifecycle in the background without blocking first paint
+  if (Array.isArray(data.catalog) && data.catalog.some((x) => x.isRepo && (x.repoKey || (Array.isArray(x.repoUnits) && x.repoUnits.length)))) {
+    const repoSig = (list) => list
+      .filter((x) => x.isRepo)
+      .map((x) => `${x.productId}:${x.branchAvailable || 0}:${x.repoUnitCount || 0}:${x.basePrice || 0}`)
+      .join('|');
+    const prevSig = repoSig(data.catalog);
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const tmr = ctrl ? setTimeout(() => ctrl.abort(), 3000) : null;
+    fetch(`https://ab-gadgetz-worker.ab-gadgetz-worker.workers.dev/api/state/repo_lifecycle?_=${Date.now()}`, ctrl ? { signal: ctrl.signal } : {})
+      .then((lcRes) => (lcRes && lcRes.ok ? lcRes.json().catch(() => null) : null))
+      .then((lc) => {
+        const entries = lc?.entries;
+        if (!entries || typeof entries !== 'object') return;
+        const curBranchId = data.branch?.id || '';
+        const nextCatalog = data.catalog
+          .map((it) => reconcileLiveRepoItem(it, entries, curBranchId))
+          .filter(Boolean);
+        if (repoSig(nextCatalog) !== prevSig) {
+          data.catalog = nextCatalog;
+          renderPublicCatalog();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (tmr) clearTimeout(tmr);
+      });
+  }
+
   try {
     const slug = encodeURIComponent(pubState.branchSlug);
     const hitImg = new Image();
@@ -1220,7 +1233,6 @@ async function initPublicCatalog() {
     const manilaDay = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
     fetch(`https://abacus.jasoncameron.dev/hit/ab-gadgetz-views/${slug}-${manilaDay}`).catch(() => {});
   } catch {}
-  renderPublicCatalog();
 }
 
 initPublicCatalog();
