@@ -219,6 +219,9 @@
       </nav>
     </div>
 
+    <!-- MANAGER TODAY'S ACTION ALERTS BANNER (ADMIN ONLY, ZERO-LAG IN-MEMORY) -->
+    <div id="adminActionAlertsBar" class="hidden" style="margin-bottom:10px;padding:8px 11px;border-radius:10px;background:linear-gradient(135deg,rgba(214,190,122,0.1),rgba(21,27,35,0.96));border:1px solid rgba(214,190,122,0.35);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"></div>
+
     <!-- TAB 1: INVENTORY -->
     <section id="tab-inventory" class="tab-panel card">
       <div id="invFilterBar" class="inv-filter-bar inv-compact-row">
@@ -238,6 +241,7 @@
             <option value="all">All products, incl. unavailable</option>
             <option value="unavailable">Unavailable</option>
             <option value="reorder">Reorder suggestions</option>
+            <option value="missing_cost" class="admin-only-el">⚠️ Missing Cost (₱0)</option>
           </select>
         </div>
 
@@ -2423,6 +2427,7 @@
     </div>
   </div>
 
+  <script src="/math-core.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

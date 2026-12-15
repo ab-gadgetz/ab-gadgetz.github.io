@@ -1631,7 +1631,7 @@ async function main() {
   fs.rmSync(distDir, { recursive: true, force: true });
   fs.mkdirSync(path.join(distDir, 'data'), { recursive: true });
 
-  for (const file of ['styles.css', 'catalog.js', 'app.js', 'ab-logo.png', 'ab-logo-square.png', 'manifest.webmanifest']) {
+  for (const file of ['styles.css', 'math-core.js', 'catalog.js', 'app.js', 'ab-logo.png', 'ab-logo-square.png', 'manifest.webmanifest']) {
     if (fs.existsSync(path.join(publicDir, file))) {
       fs.copyFileSync(path.join(publicDir, file), path.join(distDir, file));
     }
@@ -1666,6 +1666,57 @@ async function main() {
   const pcCatalogSnapshot = fs.existsSync(pcCatalogPath) ? JSON.parse(fs.readFileSync(pcCatalogPath, 'utf8')) : null;
   for (const b of BRANCHES) {
     const repoCatalogItems = buildRepoCatalogEntriesForBranch(b, allRepos, repoLifecycleEntries, products, branchPrice, photoOverrides, todayBuildIso);
+    const buildAccessoryCatalogEntries = () => {
+      const accDiscountRate = b.cash_discount_pct / 100;
+      const accCatalogId = `cat-${b.id}`;
+      const accList = [];
+      for (const p of products) {
+        if ((p.product_type || 'Cellphones') !== 'Accessories') continue;
+        if (isRepoProductEntry(p)) continue;
+        if ((p.lifecycle_status || 'Active') === 'Discontinued') continue;
+        const ruleKey = `${accCatalogId}::${p.id}`;
+        const isVisible = ruleMap.has(ruleKey) ? ruleMap.get(ruleKey) : true;
+        if (!isVisible) continue;
+        const cell = invMap.get(`${b.id}::${p.id}`);
+        const branchAvailable = cell ? Math.max(0, (cell.qty_on_hand || 0) - (cell.qty_reserved || 0)) : 0;
+        const otherBranches = [];
+        if (branchAvailable <= 0) {
+          for (const ob of BRANCHES) {
+            if (ob.id === b.id) continue;
+            const oCell = invMap.get(`${ob.id}::${p.id}`);
+            const oAvail = oCell ? Math.max(0, (oCell.qty_on_hand || 0) - (oCell.qty_reserved || 0)) : 0;
+            if (oAvail > 0) otherBranches.push(ob.name);
+          }
+          if (otherBranches.length === 0) continue;
+        }
+        let price = branchPrice.get(`${b.id}::${p.id}`) ?? p.base_price;
+        if ((!price || price <= 0) && otherBranches.length > 0) {
+          for (const ob of BRANCHES) {
+            const op = branchPrice.get(`${ob.id}::${p.id}`);
+            if (op && op > 0) { price = op; break; }
+          }
+        }
+        if (!price || price <= 0) continue;
+        const rawImageUrls = Array.isArray(photoOverrides[p.id])
+          ? photoOverrides[p.id]
+          : String(p.image_urls || '').split(/[|\r\n]+/).map((u) => u.trim()).filter(Boolean);
+        const imageUrls = rawImageUrls.length ? rawImageUrls : [findFallbackPhotoForProduct(p, products, photoOverrides)].filter(Boolean);
+        accList.push({
+          productId: p.id,
+          brand: p.brand || p.category || 'Accessories',
+          model: p.model || p.name,
+          name: p.name,
+          productType: 'Accessories',
+          basePrice: price,
+          cashPrice: Math.round(price * (1 - accDiscountRate)),
+          imageUrl: imageUrls[0] || '',
+          imageUrls,
+          branchAvailable,
+          otherBranches,
+        });
+      }
+      return accList;
+    };
     const pcBranch = pcCatalogSnapshot?.[b.slug];
     if (pcBranch && (!liveSynced || process.env.GITHUB_EVENT_NAME === 'push')) {
       if (Array.isArray(pcBranch.catalog)) {
@@ -1682,7 +1733,13 @@ async function main() {
             }
           }
         }
-        pcBranch.catalog = [...pcBranch.catalog.filter((x) => !x?.isRepo && !isRepoProductEntry(x)), ...repoCatalogItems];
+        const existingIds = new Set(pcBranch.catalog.map((x) => x.productId));
+        const extraAccessories = buildAccessoryCatalogEntries().filter((a) => !existingIds.has(a.productId));
+        pcBranch.catalog = [
+          ...pcBranch.catalog.filter((x) => !x?.isRepo && !isRepoProductEntry(x)),
+          ...extraAccessories,
+          ...repoCatalogItems,
+        ];
       }
       const bDir = path.join(distDir, b.slug);
       fs.writeFileSync(path.join(distDir, 'data', b.slug + '.json'), JSON.stringify(pcBranch));
@@ -2266,6 +2323,7 @@ async function main() {
       .replace(/href="\/styles\.css"/g, `href="../styles.css?v=${cacheBust}"`)
       .replace(/src="\/ab-logo-square\.png"/g, 'src="../ab-logo-square.png"')
       .replace(/src="\/ab-logo\.png"/g, 'src="../ab-logo.png"')
+      .replace(/src="\/math-core\.js"/g, `src="../math-core.js?v=${cacheBust}"`)
       .replace(/src="\/app\.js"/g, `src="../app.js?v=${cacheBust}"`);
     const adminHtmlWithMode = adminHtml.replace('<script src="../app.js', '<script>window.AB_PORTAL_MODE="admin";</script><script src="../app.js');
     const staffHtml = adminHtml

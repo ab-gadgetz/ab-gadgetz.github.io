@@ -28,6 +28,9 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Run automated pre-deploy checks
+        run: node scripts/test.mjs
+
       - name: Sync portal & build static branch catalogs
         env:
           PORTAL_USERNAME: ${{ secrets.PORTAL_USERNAME }}

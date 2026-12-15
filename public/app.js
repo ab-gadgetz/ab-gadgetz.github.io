@@ -2979,6 +2979,107 @@ async function loadInventory(forceRefresh = false) {
     renderInventory();
     if (state.activeInvTool === 'health') renderHealth();
   }
+  renderAdminActionAlerts();
+}
+
+function renderAdminActionAlerts() {
+  const bar = document.getElementById('adminActionAlertsBar');
+  if (!bar) return;
+  if (state.userRole !== 'ADMIN' || state._adminAlertsDismissed) {
+    bar.classList.add('hidden');
+    return;
+  }
+  const pills = [];
+  // 1. Deposits turning repo-eligible (Overdue or This Month)
+  const deps = state.quotasData?.deposits || ghBundleCache?.allDeposits || [];
+  if (deps.length && typeof evaluateDepositRepoWindow === 'function' && typeof getDepositDatesMap === 'function') {
+    const depDates = getDepositDatesMap();
+    let dueRepoCnt = 0;
+    for (const d of deps) {
+      const ev = evaluateDepositRepoWindow(d, depDates, todayStr);
+      if (ev.windowKind === 'OVERDUE' || ev.windowKind === 'THIS_MONTH') dueRepoCnt++;
+    }
+    if (dueRepoCnt > 0) {
+      pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="deposits" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(249,115,22,0.55);color:#fed7aa;background:rgba(124,45,18,0.35);">⏳ ${fmtNum(dueRepoCnt)} Deposit${dueRepoCnt === 1 ? '' : 's'} Due for Repo</button>`);
+    }
+  }
+  // 2. CI Promises-to-Pay due today
+  const pastDues = state.quotasData?.pastDues || ghBundleCache?.allPastDues || [];
+  if (pastDues.length && typeof getFollowUpLog === 'function' && typeof getFollowUpEntry === 'function') {
+    const fuLog = getFollowUpLog();
+    let ptpToday = 0;
+    for (const pd of pastDues) {
+      if (Number(pd.balance) <= 0) continue;
+      const ent = getFollowUpEntry(fuLog, `${pd.branch_id}::${pd.account_no || pd.customer_name}`);
+      if (ent?.promiseDate && ent.promiseDate <= todayStr) ptpToday++;
+    }
+    if (ptpToday > 0) {
+      pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="promises" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(245,158,11,0.55);color:#fde68a;background:rgba(180,83,9,0.28);">🔔 ${fmtNum(ptpToday)} CI Promise${ptpToday === 1 ? '' : 's'} Due Today</button>`);
+    }
+  }
+  // 3. Zero-cost stocked SKUs & Low/Out Active Models (from in-memory inventory)
+  const invItems = state.inventory?.items || ghBundleCache?.inventory?.items || [];
+  const invBranches = state.inventory?.branches || ghBundleCache?.inventory?.branches || [];
+  if (invItems.length) {
+    let zeroCostCnt = 0;
+    let lowActiveCnt = 0;
+    for (const it of invItems) {
+      if (isRepoInventoryItem(it)) continue;
+      let avail = 0;
+      let hasLow = false;
+      for (const b of invBranches) {
+        const c = it.byBranch?.[b.id];
+        if (!c) continue;
+        avail += Number(c.qtyAvailable) || 0;
+        if (c.status === 'LOW' || c.status === 'OUT') hasLow = true;
+      }
+      if (avail > 0 && (Number(it.cost_price) || 0) <= 0) zeroCostCnt++;
+      if ((it.product_type || 'Cellphones') === 'Cellphones' && (it.lifecycle_status || 'Active') === 'Active' && hasLow) lowActiveCnt++;
+    }
+    if (zeroCostCnt > 0) {
+      pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="missing_cost" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(234,179,8,0.5);color:#fef08a;">⚠️ ${fmtNum(zeroCostCnt)} Zero-Cost Stocked SKUs</button>`);
+    }
+    if (lowActiveCnt > 0) {
+      pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="restock" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(96,165,250,0.45);color:#bfdbfe;">📦 ${fmtNum(lowActiveCnt)} Low/Out Models</button>`);
+    }
+  }
+
+  if (!pills.length) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  bar.innerHTML = `
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+      <span style="font-size:10.5px;font-weight:800;letter-spacing:0.6px;color:#dfd09b;text-transform:uppercase;">Today's Alerts:</span>
+      ${pills.join('')}
+    </div>
+    <button type="button" id="dismissAdminAlertsBtn" class="secondary" style="padding:2px 7px;font-size:11px;min-height:0;" title="Hide alerts for this session">✕</button>
+  `;
+  bar.querySelector('#dismissAdminAlertsBtn')?.addEventListener('click', () => {
+    state._adminAlertsDismissed = true;
+    bar.classList.add('hidden');
+  });
+  bar.querySelectorAll('.adm-alert-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const act = btn.dataset.alertAct;
+      if (act === 'deposits') {
+        const sv = document.getElementById('stockViewSelect');
+        if (sv) sv.value = 'deposited_repo';
+        switchTab('inventory');
+      } else if (act === 'promises') {
+        switchTab('quotas');
+      } else if (act === 'missing_cost') {
+        const sv = document.getElementById('stockViewSelect');
+        if (sv) sv.value = 'missing_cost';
+        switchTab('inventory');
+      } else if (act === 'restock') {
+        switchTab('inventory');
+        const restockBtn = document.querySelector('.inv-tool-btn[data-tool="restock"]');
+        if (restockBtn && state.activeInvTool !== 'restock') restockBtn.click();
+      }
+    });
+  });
 }
 
 function populateSelects() {
@@ -3556,6 +3657,7 @@ function renderInventory() {
 
     let matchView = true;
     if (stockView === 'available') matchView = itemAvail > 0;
+    else if (stockView === 'missing_cost') matchView = itemAvail > 0 && (Number(item.cost_price) || 0) <= 0;
     else if (stockView === 'subject_phaseout') matchView = item.lifecycle_status === 'Subject to Phaseout';
     else if (stockView === 'phaseout') matchView = item.lifecycle_status !== 'Active';
     else if (stockView === 'unavailable') matchView = itemAvail === 0;
@@ -3574,6 +3676,57 @@ function renderInventory() {
   const isAdmin = state.userRole === 'ADMIN';
   const isCashier = state.userRole === 'CASHIER';
   const isCellphonesView = selectedTypes.includes('Cellphones') && !selectedTypes.includes('Accessories');
+
+  // Missing-Cost SKU Quick-Fill Bar (Admin only when viewing missing_cost)
+  let missingCostBar = document.getElementById('invMissingCostBar');
+  if (!missingCostBar) {
+    const filterBar = document.getElementById('invFilterBar');
+    if (filterBar?.parentNode) {
+      missingCostBar = document.createElement('div');
+      missingCostBar.id = 'invMissingCostBar';
+      missingCostBar.className = 'hidden';
+      missingCostBar.style.cssText = 'margin:0 0 10px;padding:8px 11px;border-radius:9px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;';
+      filterBar.parentNode.insertBefore(missingCostBar, filterBar.nextSibling);
+    }
+  }
+  if (missingCostBar) {
+    if (isAdmin && stockView === 'missing_cost') {
+      const supEntries = state.supplierCatalog?.entries || [];
+      const supByProdId = new Map();
+      for (const e of supEntries) {
+        if (e.matchedProductId && Number(e.dpCost) > 0 && !supByProdId.has(e.matchedProductId)) {
+          supByProdId.set(e.matchedProductId, Number(e.dpCost));
+        }
+      }
+      const matchable = scopedItems.filter((it) => supByProdId.has(it.id));
+      missingCostBar.classList.remove('hidden');
+      missingCostBar.innerHTML = `
+        <span style="color:#fde68a;font-weight:700;">⚠️ ${fmtNum(scopedItems.length)} stocked SKU${scopedItems.length === 1 ? '' : 's'} with ₱0 cost${matchable.length ? ` • <strong>${fmtNum(matchable.length)}</strong> matched in Supplier DP Catalog` : ''}</span>
+        ${matchable.length ? `<button type="button" id="invAutoFillCostsBtn" class="secondary" style="padding:4px 10px;font-size:11.5px;min-height:0;border-color:rgba(52,211,153,0.55);color:#86efac;">✨ Auto-Fill ${fmtNum(matchable.length)} Matched Costs</button>` : ''}
+      `;
+      missingCostBar.querySelector('#invAutoFillCostsBtn')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        btn.textContent = 'Applying...';
+        let filled = 0;
+        for (const it of matchable) {
+          const dp = supByProdId.get(it.id);
+          if (dp > 0) {
+            await saveProductSupplierCosts(it.id, { costAb: dp }).catch(() => {});
+            it.cost_ab = dp;
+            it.cost_price = dp;
+            filled++;
+          }
+        }
+        renderInventory();
+        renderAdminActionAlerts();
+        if (filled > 0) alert(`Filled supplier cost for ${filled} stocked SKU(s).`);
+      });
+    } else {
+      missingCostBar.classList.add('hidden');
+      missingCostBar.innerHTML = '';
+    }
+  }
 
   // Cashier integrated catalog filters (Price Range & RAM/ROM only when Cellphones is selected)
   let filteredScoped = scopedItems;
@@ -12687,6 +12840,12 @@ function renderQuotas() {
             `).join('');
 
           return `
+            ${promisesDueToday > 0 ? `
+              <button type="button" class="secondary q-ptp-today-btn" data-branch="${b.id}" style="width:100%;margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-radius:10px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.5);color:#fde68a;font-size:11.5px;font-weight:800;min-height:0;cursor:pointer;text-align:left;">
+                <span>🔔 ${promisesDueToday} Promise${promisesDueToday === 1 ? '' : 's'} to Pay Due Today</span>
+                <span style="font-size:10.5px;color:#fff;">Call / SMS ›</span>
+              </button>
+            ` : ''}
             <div class="q-ap-wrap" style="margin-top:10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border-soft);padding:8px 10px;">
               <button type="button" class="secondary q-ap-toggle" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:6px;padding:2px 0;background:transparent;border:none;color:#dfd09b;font-size:12px;font-weight:700;min-height:0;text-align:left;cursor:pointer;">
                 <span><span class="q-ap-caret">▸</span> 📋 CI Action Plan (${daysLeft}d left)</span>
@@ -12813,6 +12972,13 @@ function renderQuotas() {
       btn.textContent = hidden ? '✏️ Edit' : 'Done';
     });
   });
+
+  cardsEl.querySelectorAll('.q-ptp-today-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openQuotaFollowUpModal(btn.dataset.branch, 'PROMISES_TODAY');
+    });
+  });
+  if (typeof renderAdminActionAlerts === 'function') renderAdminActionAlerts();
 
   cardsEl.querySelectorAll('.q-followup-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -14291,12 +14457,14 @@ function renderQuotaFollowUpList() {
   });
 
   const pillsEl = document.getElementById('quotaFollowUpAgingPills');
+  const promisesDueTodayCount = rows.filter((r) => Boolean(r._fuEntry?.promiseDate && r._fuEntry.promiseDate <= todayStr)).length;
   const priorityCount = rows.filter((r) => (r._fuEntry?.promiseDate && r._fuEntry.promiseDate <= todayStr) || (r.rawDays >= 0 && r.rawDays <= 44)).length;
   const contactedTodayCount = rows.filter((r) => r._fuEntry?.date === todayStr).length;
   const paidTodayCount = rows.filter((r) => r._paidToday > 0).length;
   if (pillsEl) {
     const overallCount = rows.filter((r) => r.rawDays >= 1).length;
     const pillDefs = [
+      ...(promisesDueTodayCount > 0 ? [['PROMISES_TODAY', `🔔 Due Today (${promisesDueTodayCount})`]] : []),
       ['PRIORITY', `🎯 Priority Today (${priorityCount})`],
       ['3-before', `3 Days Before Due (${agingCounts['3-before']})`],
       ['1-day', `1 Day Due (${agingCounts['1-day']})`],
@@ -14343,6 +14511,8 @@ function renderQuotaFollowUpList() {
     rows = rows.filter((r) => r.rawDays >= 1 && r.rawDays <= 44);
   } else if (tierFilter === '45+') {
     rows = rows.filter((r) => r.rawDays >= 45);
+  } else if (tierFilter === 'PROMISES_TODAY') {
+    rows = rows.filter((r) => Boolean(r._fuEntry?.promiseDate && r._fuEntry.promiseDate <= todayStr));
   } else if (tierFilter === 'PROMISES') {
     rows = rows.filter((r) => Boolean(r._fuEntry?.promiseDate));
   } else if (tierFilter === 'ALL') {

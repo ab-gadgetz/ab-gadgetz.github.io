@@ -671,9 +671,52 @@ function renderCalcModalPhoto() {
   }
 }
 
+function buildCatalogInquiryText(item, branch, plan) {
+  const bName = branch?.name || 'AB-Gadgetz';
+  const fullModel = `${item?.brand ? `${item.brand} ` : ''}${item?.model || ''}`.trim();
+  if (plan && Number(item?.basePrice) > 0) {
+    return `Hi AB-Gadgetz ${bName} Branch! I'd like to inquire/reserve ${fullModel} — Cash: ${fmtCurrency(item.cashPrice)} | Installment: ${plan.months} mos at ${fmtCurrency(plan.monthlyAmortization)}/mo (On-time: ${fmtCurrency(plan.onTimePayment)}/mo, DP: ${fmtCurrency(plan.dp)}).`;
+  }
+  return `Hi AB-Gadgetz ${bName} Branch! I'd like to inquire about ${fullModel}${Number(item?.cashPrice) > 0 ? ` (${fmtCurrency(item.cashPrice)} Cash)` : ' (Pre-Order)'}.`;
+}
+
+function renderCalcInquiryBar(plan) {
+  const bar = document.getElementById('calcInquiryBar');
+  const item = calcModalState.item;
+  const branch = calcModalState.branch;
+  if (!bar || !item) return;
+  const msg = buildCatalogInquiryText(item, branch, plan);
+  const smsHref = `sms:?body=${encodeURIComponent(msg)}`;
+  const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+  bar.classList.remove('hidden');
+  bar.innerHTML = `
+    <a href="${smsHref}" class="secondary" style="flex:1;min-width:110px;text-align:center;text-decoration:none;padding:8px 10px;border-radius:8px;font-size:12px;font-weight:700;border:1px solid rgba(52,211,153,0.5);background:rgba(16,185,129,0.14);color:#86efac;">💬 SMS Branch</a>
+    <button type="button" id="calcCopyInquiryBtn" class="secondary" style="flex:1;min-width:110px;padding:8px 10px;font-size:12px;font-weight:700;border-color:rgba(214,190,122,0.55);color:#f3e2a2;">📋 Copy for Messenger</button>
+    ${canShare ? `<button type="button" id="calcShareInquiryBtn" class="secondary" style="padding:8px 10px;font-size:12px;font-weight:700;">📤 Share</button>` : ''}
+  `;
+  bar.querySelector('#calcCopyInquiryBtn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    try {
+      await navigator.clipboard.writeText(msg);
+      btn.textContent = '✓ Copied! Paste in Messenger';
+      setTimeout(() => { btn.textContent = '📋 Copy for Messenger'; }, 2200);
+    } catch {
+      window.prompt('Copy inquiry message:', msg);
+    }
+  });
+  bar.querySelector('#calcShareInquiryBtn')?.addEventListener('click', () => {
+    navigator.share({ title: `${item.brand || ''} ${item.model || ''}`.trim(), text: msg }).catch(() => {});
+  });
+}
+
 function renderCalcBreakdown(plan) {
   const box = document.getElementById('calcBreakdownBox');
-  if (!plan) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  if (!plan) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    renderCalcInquiryBar(null);
+    return;
+  }
   box.classList.remove('hidden');
   box.innerHTML = `
     <div style="font-weight:700;color:var(--gold-bright);margin-bottom:8px;">${plan.months}-Month Summary</div>
@@ -687,6 +730,7 @@ function renderCalcBreakdown(plan) {
       <span>Total if Paid On Time</span><strong style="color:var(--gold-bright);">${fmtCurrency(plan.totalWithRebates)}</strong>
     </div>
   `;
+  renderCalcInquiryBar(plan);
 }
 
 function parseCommaNum(val) {
