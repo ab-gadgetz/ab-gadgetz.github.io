@@ -2701,3 +2701,258 @@ body.role-cashier input[type="date"] {
   border-color: #94a3b8 !important;
   color: #cbd5e1 !important;
 }
+
+/* Final Monthly Quota Report Modal (Mobile Full-Screen Screenshot Ready) */
+.qfr-modal {
+  padding: 10px !important;
+  align-items: flex-start !important;
+  justify-content: center;
+  overflow-y: auto;
+  background: rgba(6, 9, 14, 0.92) !important;
+  z-index: 1200;
+}
+.qfr-shell {
+  width: 100%;
+  max-width: 440px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.qfr-controls-bar {
+  background: #121720;
+  border: 1px solid #2a3444;
+  border-radius: 12px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.qfr-nav-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.qfr-month-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.qfr-month-label {
+  font-size: 13px;
+  font-weight: 800;
+  color: #f3e2a2;
+  min-width: 118px;
+  text-align: center;
+}
+.qfr-icon-btn {
+  padding: 4px 10px !important;
+  font-size: 13px !important;
+  min-height: 0 !important;
+  line-height: 1.2 !important;
+}
+.qfr-action-btn {
+  padding: 4px 9px !important;
+  font-size: 11.5px !important;
+  min-height: 0 !important;
+  border-color: rgba(214, 190, 122, 0.45) !important;
+  color: #dfd09b !important;
+}
+.qfr-branch-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 6px;
+}
+.qfr-branch-pill {
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid #2b3545;
+  background: #171e28;
+  color: #94a3b8;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+}
+.qfr-branch-pill.active {
+  background: linear-gradient(135deg, rgba(214, 190, 122, 0.24), rgba(180, 138, 44, 0.18));
+  border-color: #d6be7a;
+  color: #fff6d1;
+}
+.qfr-exit-clean-btn {
+  position: fixed;
+  top: 8px;
+  right: 8px;
+  z-index: 1210;
+  background: rgba(15, 23, 42, 0.72);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  opacity: 0.45;
+}
+.qfr-exit-clean-btn:hover {
+  opacity: 1;
+}
+.qfr-card {
+  background: radial-gradient(circle at top right, rgba(214, 190, 122, 0.11), transparent 46%), #0e131a;
+  border: 1px solid #2c3747;
+  border-radius: 16px;
+  padding: 16px 14px 14px;
+  color: #f8fafc;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.55);
+  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+}
+.qfr-modal.qfr-clean {
+  padding: 0 !important;
+  background: #0e131a !important;
+}
+.qfr-modal.qfr-clean .qfr-shell {
+  max-width: 440px;
+  min-height: 100dvh;
+  justify-content: center;
+  padding: 8px;
+}
+.qfr-modal.qfr-clean .qfr-controls-bar {
+  display: none !important;
+}
+.qfr-verdict {
+  border-radius: 12px;
+  padding: 12px 12px;
+  text-align: center;
+  margin-bottom: 11px;
+}
+.qfr-verdict.hit-max {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(214, 190, 122, 0.18));
+  border: 1.5px solid rgba(52, 211, 153, 0.65);
+}
+.qfr-verdict.hit-min {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.18), rgba(16, 185, 129, 0.16));
+  border: 1.5px solid rgba(94, 234, 212, 0.55);
+}
+.qfr-verdict.missed {
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.2), rgba(127, 29, 29, 0.24));
+  border: 1.5px solid rgba(248, 113, 113, 0.55);
+}
+.qfr-verdict.pending {
+  background: rgba(148, 163, 184, 0.12);
+  border: 1.5px solid rgba(148, 163, 184, 0.35);
+}
+.qfr-sec {
+  background: #141b24;
+  border: 1px solid #253040;
+  border-radius: 12px;
+  padding: 11px 12px;
+  margin-bottom: 10px;
+}
+.qfr-sec-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.qfr-sec-title {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  color: #94a3b8;
+  text-transform: uppercase;
+}
+.qfr-pill {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+}
+.qfr-pill.hit {
+  background: rgba(34, 197, 94, 0.2);
+  color: #86efac;
+  border: 1px solid rgba(34, 197, 94, 0.5);
+}
+.qfr-pill.miss {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.5);
+}
+.qfr-pill.neutral {
+  background: rgba(148, 163, 184, 0.18);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+}
+.qfr-bar-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: #232d3b;
+  overflow: hidden;
+  margin: 7px 0;
+}
+.qfr-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+.qfr-kv-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  padding: 3px 0;
+}
+.qfr-kv-row.total {
+  border-top: 1px dashed #2b3646;
+  margin-top: 4px;
+  padding-top: 6px;
+  font-size: 13px;
+  font-weight: 800;
+}
+.qfr-rel-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.qfr-rel-box {
+  background: #0f151d;
+  border: 1px solid #243040;
+  border-radius: 9px;
+  padding: 7px 6px;
+  text-align: center;
+}
+.qfr-rel-box-lbl {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #94a3b8;
+  text-transform: uppercase;
+}
+.qfr-rel-box-val {
+  font-size: 15px;
+  font-weight: 800;
+  color: #f8fafc;
+  margin-top: 2px;
+}
+.qfr-incentive-box {
+  background: linear-gradient(135deg, rgba(214, 190, 122, 0.12), rgba(20, 27, 36, 0.95));
+  border: 1px solid rgba(214, 190, 122, 0.45);
+  border-radius: 12px;
+  padding: 11px 12px;
+}
+@media (max-width: 520px) {
+  .qfr-modal {
+    padding: 4px !important;
+  }
+  .qfr-card {
+    border-radius: 14px;
+    padding: 13px 11px 12px;
+  }
+}

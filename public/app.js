@@ -12618,7 +12618,10 @@ function renderQuotas() {
         <div class="q-poster-wrap" style="background:#11161d;color:#f8fafc;border-radius:12px;padding:16px;border:1px solid #2b3441;">
           ${posterHtml}
         </div>
-        ${canEditTargets ? `<div style="display:flex;justify-content:flex-end;margin-top:6px;"><button type="button" class="secondary q-edit-toggle-btn" style="padding:3px 8px;font-size:11px;min-height:0;">✏️ Edit Target</button></div>` : ''}
+        <div style="display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap;margin-top:6px;">
+          <button type="button" class="secondary q-final-report-btn" data-branch="${b.id}" style="padding:3px 9px;font-size:11px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;">🏆 Final Report</button>
+          ${canEditTargets ? `<button type="button" class="secondary q-edit-toggle-btn" style="padding:3px 8px;font-size:11px;min-height:0;">✏️ Edit Target</button>` : ''}
+        </div>
 
         ${(() => {
           const brPastDues = (data.pastDues || []).filter((pd) => pd.branch_id === b.id && Number(pd.balance) > 0);
@@ -12793,6 +12796,12 @@ function renderQuotas() {
       const ctx = readCardCtx(btn);
       if (!ctx) return;
       await copyQuotaText(ctx, btn);
+    });
+  });
+
+  cardsEl.querySelectorAll('.q-final-report-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openQuotaFinalReportModal(btn.dataset.branch, ym);
     });
   });
 
@@ -15657,6 +15666,501 @@ document.getElementById('quotaTopCopyBtn')?.addEventListener('click', async () =
 });
 document.getElementById('quotaTopPreviewBtn')?.addEventListener('click', () => {
   if (state._lastQuotaTopCtx) openQuotaPreviewModal(state._lastQuotaTopCtx);
+});
+
+// --- Final Monthly Quota Report (Per-Branch, Mobile Full-Screen Screenshot Ready, Historical) ---
+const qfrState = { ym: '', branchId: 'br-molave', cleanMode: false };
+
+function getQuotaFinalHistoryMap() {
+  const raw = readLocalJson('ab_quota_final_history_v1', {});
+  return raw?.entries && typeof raw.entries === 'object' ? raw.entries : {};
+}
+
+function saveQuotaFinalHistorySnapshot(ym, branchId, snap) {
+  if (!ym || !branchId || !snap) return;
+  const key = `${ym}::${branchId}`;
+  const cur = getQuotaFinalHistoryMap();
+  const prev = cur[key];
+  if (
+    prev &&
+    prev.actRel === snap.actRel &&
+    Math.round(prev.actColl) === Math.round(snap.actColl) &&
+    Math.round(prev.effectiveBomQuota) === Math.round(snap.effectiveBomQuota) &&
+    prev.minRel === snap.minRel &&
+    prev.maxRel === snap.maxRel
+  ) {
+    return;
+  }
+  const next = { ...cur, [key]: { ...snap, savedAt: new Date().toISOString() } };
+  saveCloudKvState('quota_final_history', 'ab_quota_final_history_v1', { entries: next });
+}
+
+function computeBranchMonthlyQuotaReport(data, ym, branchId) {
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const branchName = branchNames[branchId] || branchId;
+  const curYm = todayStr.slice(0, 7);
+  const isFutureMonth = ym > curYm;
+  const isPastMonth = ym < curYm;
+  const isCurMonth = ym === curYm;
+
+  const [ymY, ymM] = String(ym || curYm).split('-').map(Number);
+  const targetYmIdx = (ymY || 2026) * 12 + ((ymM || 1) - 1);
+  const monthTargets = (data?.quotas?.months && data.quotas.months[ym]) || {};
+  const t = monthTargets[branchId] || {};
+  const ws = (data?.webSummaries || {})[branchId] || {};
+
+  const a = {
+    relCount: 0, relPrincipal: 0, relFinanced: 0, rel46: 0, rel712: 0,
+    collAmount: 0, collCount: 0, penaltiesAmount: 0, rebatesAmount: 0,
+    detectedRebateCredit: 0, repoCount: 0, repoAmount: 0, repoMonthlyDed: 0,
+    schedMonthlyDue: 0, activeBomCount: 0,
+  };
+
+  for (const i of data?.installments || []) {
+    if (i.branch_id !== branchId) continue;
+    const sd = String(i.sale_date || '');
+    const dt = sd.slice(0, 7);
+    const term = Number(i.term) || 0;
+    if (!isFutureMonth && dt === ym) {
+      const prin = Number(i.principal_amount) || 0;
+      const fin = Number(i.amount) || 0;
+      a.relCount++;
+      a.relPrincipal += prin;
+      a.relFinanced += fin;
+      if (term >= 4 && term <= 6) a.rel46 += fin;
+      else if (term >= 7 && term <= 12) a.rel712 += fin;
+    } else if (dt && dt < ym && term > 0) {
+      const [iy, im] = dt.split('-').map(Number);
+      if (iy && im && iy * 12 + (im - 1) + term >= targetYmIdx) {
+        a.activeBomCount++;
+        a.schedMonthlyDue += Number(i.monthly) || 0;
+      }
+    }
+  }
+
+  const pdByAcct = new Map((data?.pastDues || []).map((pd) => [`${pd.branch_id}::${String(pd.account_no || '').trim()}`, pd]));
+  const rebMap = buildRebateMap(data?.payments || []);
+  for (const p of (isFutureMonth ? [] : (data?.payments || []))) {
+    if (p.branch_id !== branchId || String(p.payment_date || '').slice(0, 7) !== ym) continue;
+    a.collCount++;
+    a.collAmount += Number(p.amount) || 0;
+    a.penaltiesAmount += Number(p.penalties) || 0;
+    a.rebatesAmount += Number(p.rebates) || 0;
+    a.detectedRebateCredit += rebMap.get(p) || 0;
+  }
+
+  const instByAcct = new Map();
+  for (const inst of data?.installments || []) {
+    const k = `${inst.branch_id || ''}::${String(inst.account_no || '').trim().toUpperCase()}`;
+    if (inst.account_no && !instByAcct.has(k)) instByAcct.set(k, inst);
+  }
+  const amortOverrides = getRepoAmortOverrides();
+  for (const r of data?.repos || []) {
+    if (r.branch_id !== branchId || String(r.repo_date || '').slice(0, 7) !== ym) continue;
+    a.repoCount++;
+    a.repoAmount += Number(r.amount) || 0;
+    const { ciAmort } = resolveRepoCiAmortization(r, pdByAcct, instByAcct, amortOverrides);
+    a.repoMonthlyDed += ciAmort;
+  }
+
+  const allMonthKeysDesc = Object.keys(data?.quotas?.months || {}).filter((m) => m < ym).sort((x, y) => y.localeCompare(x));
+  const savedCiCount = Number(t.ciCount) > 0 ? parseInt(t.ciCount, 10) : 0;
+  let prevCiCount = 0;
+  if (!savedCiCount) {
+    for (const pm of allMonthKeysDesc) {
+      const c = parseInt(data?.quotas?.months?.[pm]?.[branchId]?.ciCount, 10) || 0;
+      if (c > 0) { prevCiCount = c; break; }
+    }
+  }
+  const ciCount = Math.max(1, savedCiCount || prevCiCount || 1);
+  const savedMinRel = Number(t.minRelease) || 0;
+  const savedMaxRel = Number(t.maxRelease) || 0;
+  const autoRel = (savedMinRel <= 0 || savedMaxRel <= 0) ? computeAutoSuggestReleases(branchId, ym, ciCount, data) : null;
+  let minRel = savedMinRel > 0 ? savedMinRel : (autoRel?.sugMin || 0);
+  let maxRel = savedMaxRel > 0 ? savedMaxRel : (autoRel?.sugMax || 0);
+  const isEstRel = (savedMinRel <= 0 && minRel > 0) || (savedMaxRel <= 0 && maxRel > 0);
+
+  const savedBomQuota = Number(t.bomQuota) || 0;
+  const realSchedQuota = Number(a.schedMonthlyDue.toFixed(2));
+  const live46 = Number(ws.bal4to6) || 0;
+  const live712 = Number(ws.bal7to12) || 0;
+  const liveTot = live46 + live712;
+  const share46 = liveTot > 0 ? live46 / liveTot : 0.5;
+  const estBom46 = isCurMonth && liveTot > 0 ? Math.max(0, Math.round(live46 + a.collAmount * share46 - a.rel46)) : 0;
+  const estBom712 = isCurMonth && liveTot > 0 ? Math.max(0, Math.round(live712 + a.collAmount * (1 - share46) - a.rel712)) : 0;
+  const estBomQ = realSchedQuota > 0 ? realSchedQuota : Number((estBom46 * 0.275 + estBom712 * 0.11).toFixed(2));
+  let rawBomQuota = savedBomQuota > 0 ? savedBomQuota : estBomQ;
+  let repoDed = Math.round(a.repoMonthlyDed || 0);
+  let effectiveBomQuota = rawBomQuota > 0 ? Math.max(0, rawBomQuota - repoDed) : 0;
+  let rebateCredit = Math.round(a.detectedRebateCredit || 0);
+  let actColl = a.collAmount;
+  let collForQuota = actColl + rebateCredit;
+  let actRel = a.relCount;
+  let relPrincipal = a.relPrincipal;
+  let relFinanced = a.relFinanced;
+  let collCount = a.collCount;
+  let penaltiesAmount = a.penaltiesAmount;
+  let repoCount = a.repoCount;
+  let fromArchivedSnapshot = false;
+
+  // Historical fallback: if an older closed month has no live payments/releases in bundle, use archived snapshot if available
+  const histMap = getQuotaFinalHistoryMap();
+  const archived = histMap[`${ym}::${branchId}`];
+  if (isPastMonth && actColl <= 0 && actRel <= 0 && archived && (archived.actColl > 0 || archived.actRel > 0)) {
+    minRel = Number(archived.minRel) || minRel;
+    maxRel = Number(archived.maxRel) || maxRel;
+    rawBomQuota = Number(archived.rawBomQuota) || rawBomQuota;
+    repoDed = Number(archived.repoDed) || 0;
+    effectiveBomQuota = Number(archived.effectiveBomQuota) || Math.max(0, rawBomQuota - repoDed);
+    actColl = Number(archived.actColl) || 0;
+    rebateCredit = Number(archived.rebateCredit) || 0;
+    collForQuota = Number(archived.collForQuota) || (actColl + rebateCredit);
+    actRel = Number(archived.actRel) || 0;
+    relPrincipal = Number(archived.relPrincipal) || 0;
+    relFinanced = Number(archived.relFinanced) || 0;
+    collCount = Number(archived.collCount) || 0;
+    penaltiesAmount = Number(archived.penaltiesAmount) || 0;
+    repoCount = Number(archived.repoCount) || 0;
+    fromArchivedSnapshot = true;
+  } else if (isPastMonth && (actColl > 0 || actRel > 0)) {
+    saveQuotaFinalHistorySnapshot(ym, branchId, {
+      ym, branchId, minRel, maxRel, ciCount, rawBomQuota, repoDed, effectiveBomQuota,
+      actRel, relPrincipal, relFinanced, actColl, collCount, rebateCredit, collForQuota,
+      penaltiesAmount, repoCount,
+    });
+  }
+
+  const isEstBom = savedBomQuota <= 0 && estBomQ > 0 && !fromArchivedSnapshot;
+  const hitQuota = effectiveBomQuota > 0 && collForQuota >= effectiveBomQuota;
+  const hitMax = maxRel > 0 && actRel >= maxRel;
+  const hitMin = minRel > 0 && actRel >= minRel;
+  const collPct = effectiveBomQuota > 0 ? (collForQuota / effectiveBomQuota) * 100 : 0;
+  const collDiff = collForQuota - effectiveBomQuota;
+  const commRate = (hitQuota && hitMax) ? 0.005 : (hitQuota && hitMin) ? 0.0035 : 0;
+  const branchCommission = actColl * commRate;
+  const perCiCommission = branchCommission / ciCount;
+
+  let verdictClass = 'missed';
+  let verdictTitle = 'QUOTA NOT HIT';
+  let verdictSub = 'No Incentives Qualified';
+  if (isFutureMonth) {
+    verdictClass = 'pending';
+    verdictTitle = 'UPCOMING MONTH';
+    verdictSub = 'Target period has not started yet';
+  } else if (hitQuota && hitMax) {
+    verdictClass = 'hit-max';
+    verdictTitle = 'QUOTA & MAX RELEASE HIT';
+    verdictSub = 'Qualified for 0.50% Maximum Incentive Tier';
+  } else if (hitQuota && hitMin) {
+    verdictClass = 'hit-min';
+    verdictTitle = 'QUOTA & MIN RELEASE HIT';
+    verdictSub = 'Qualified for 0.35% Minimum Incentive Tier';
+  } else {
+    const misses = [];
+    if (effectiveBomQuota <= 0) misses.push('Collection Quota not set');
+    else if (!hitQuota) misses.push(`Collection short by ${fmtCurrency(Math.abs(collDiff))}`);
+    if (minRel <= 0) misses.push('Min Release target not set');
+    else if (!hitMin) misses.push(`Releases short by ${fmtNum(minRel - actRel)} order${minRel - actRel === 1 ? '' : 's'}`);
+    verdictSub = misses.length ? misses.join(' • ') : 'No Incentives Qualified';
+  }
+
+  const monthLabel = ymY && ymM
+    ? new Date(Date.UTC(ymY, ymM - 1, 1)).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+    : ym;
+
+  return {
+    ym, monthLabel, branchId, branchName, ciCount,
+    isPastMonth, isCurMonth, isFutureMonth, fromArchivedSnapshot,
+    minRel, maxRel, isEstRel, rawBomQuota, repoDed, effectiveBomQuota, isEstBom,
+    actRel, relPrincipal, relFinanced,
+    actColl, collCount, rebateCredit, collForQuota, penaltiesAmount, repoCount,
+    hitQuota, hitMin, hitMax, collPct, collDiff,
+    commRate, branchCommission, perCiCommission,
+    verdictClass, verdictTitle, verdictSub,
+  };
+}
+
+function getQuotaReportOpenMonths() {
+  const q = state.quotasData?.quotas || {};
+  return Array.from(new Set([
+    QUOTA_STAFF_MIN_MONTH,
+    ...Object.keys(q.visibleMonths || {}),
+    ...Object.keys(q.months || {}),
+  ])).filter((mo) => mo >= QUOTA_STAFF_MIN_MONTH && isMonthVisibleToStaff(mo, q)).sort();
+}
+
+function renderQuotaFinalReportModal() {
+  const modal = document.getElementById('quotaFinalReportModal');
+  const cardEl = document.getElementById('quotaFinalReportCard');
+  const monthLblEl = document.getElementById('qfrMonthLabel');
+  const tabsEl = document.getElementById('qfrBranchTabs');
+  const prevBtn = document.getElementById('qfrPrevMonthBtn');
+  const nextBtn = document.getElementById('qfrNextMonthBtn');
+  const cleanBtn = document.getElementById('qfrCleanToggleBtn');
+  const exitCleanBtn = document.getElementById('qfrExitCleanBtn');
+  if (!modal || !cardEl) return;
+
+  const isAdmin = state.userRole === 'ADMIN';
+  const branchDefs = [
+    { id: 'br-molave', name: 'Molave' },
+    { id: 'br-tambulig', name: 'Tambulig' },
+    { id: 'br-bonifacio', name: 'Bonifacio' },
+  ];
+  const allowedBranches = (!isAdmin && state.userBranchId)
+    ? branchDefs.filter((b) => b.id === state.userBranchId)
+    : branchDefs;
+  if (!allowedBranches.some((b) => b.id === qfrState.branchId)) {
+    qfrState.branchId = allowedBranches[0]?.id || 'br-molave';
+  }
+  const ym = qfrState.ym || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  qfrState.ym = ym;
+
+  if (IS_STATIC_GH && isAdmin && !ghBundleCache?._historyInstLoaded && state.quotasData) {
+    const cutoffYm = (state.quotasData?._instCutoff || new Date(Date.now() - 100 * 86400000).toISOString().slice(0, 10)).slice(0, 7);
+    if (ym < cutoffYm) {
+      ensureGhChunk(ghBundleCache, 'history-installments').then(() => {
+        if (state.quotasData && ghBundleCache?.allInstallments) {
+          state.quotasData.installments = ghBundleCache.allInstallments;
+          if (!modal.classList.contains('hidden')) renderQuotaFinalReportModal();
+        }
+      }).catch(() => {});
+    }
+  }
+
+  const r = computeBranchMonthlyQuotaReport(state.quotasData || {}, ym, qfrState.branchId);
+  if (monthLblEl) monthLblEl.textContent = r.monthLabel;
+
+  if (!isAdmin) {
+    const openMonths = getQuotaReportOpenMonths();
+    if (prevBtn) prevBtn.disabled = !openMonths.some((m) => m < ym);
+    if (nextBtn) nextBtn.disabled = !openMonths.some((m) => m > ym);
+  } else {
+    if (prevBtn) prevBtn.disabled = false;
+    if (nextBtn) nextBtn.disabled = false;
+  }
+
+  if (tabsEl) {
+    tabsEl.classList.toggle('hidden', allowedBranches.length <= 1);
+    tabsEl.innerHTML = allowedBranches.map((b) => `
+      <button type="button" class="qfr-branch-pill ${b.id === qfrState.branchId ? 'active' : ''}" data-qfr-branch="${b.id}">${b.name}</button>
+    `).join('');
+    tabsEl.querySelectorAll('.qfr-branch-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        qfrState.branchId = btn.dataset.qfrBranch;
+        renderQuotaFinalReportModal();
+      });
+    });
+  }
+
+  modal.classList.toggle('qfr-clean', qfrState.cleanMode);
+  if (exitCleanBtn) exitCleanBtn.classList.toggle('hidden', !qfrState.cleanMode);
+  if (cleanBtn) cleanBtn.textContent = qfrState.cleanMode ? '↩ Controls' : '📸 Screenshot View';
+
+  const statusTag = r.isPastMonth
+    ? `<span class="qfr-pill neutral">FINAL CLOSED${r.fromArchivedSnapshot ? ' • ARCHIVED' : ''}</span>`
+    : r.isCurMonth
+      ? `<span class="qfr-pill neutral" style="color:#fde68a;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.14);">MTD AS OF ${todayStr}</span>`
+      : `<span class="qfr-pill neutral">UPCOMING</span>`;
+
+  const collBarPct = Math.min(100, Math.max(0, r.collPct));
+  const collBarColor = r.hitQuota ? 'linear-gradient(90deg,#10b981,#34d399)' : 'linear-gradient(90deg,#f59e0b,#ef4444)';
+  const relDenom = r.maxRel > 0 ? r.maxRel : (r.minRel > 0 ? r.minRel : 1);
+  const relBarPct = Math.min(100, Math.max(0, (r.actRel / relDenom) * 100));
+  const relBarColor = r.hitMax ? 'linear-gradient(90deg,#10b981,#34d399)' : r.hitMin ? 'linear-gradient(90deg,#38bdf8,#34d399)' : 'linear-gradient(90deg,#f59e0b,#ef4444)';
+  const relPillHtml = r.hitMax
+    ? '<span class="qfr-pill hit">✓ MAX HIT (0.50%)</span>'
+    : r.hitMin
+      ? '<span class="qfr-pill hit" style="color:#7dd3fc;border-color:rgba(56,189,248,0.5);background:rgba(56,189,248,0.16);">✓ MIN HIT (0.35%)</span>'
+      : '<span class="qfr-pill miss">✕ BELOW MIN</span>';
+  const collPillHtml = r.effectiveBomQuota <= 0
+    ? '<span class="qfr-pill neutral">NOT SET</span>'
+    : r.hitQuota
+      ? `<span class="qfr-pill hit">✓ HIT (${r.collPct.toFixed(1)}%)</span>`
+      : `<span class="qfr-pill miss">✕ MISSED (${r.collPct.toFixed(1)}%)</span>`;
+
+  const verdictIcon = r.verdictClass === 'hit-max' ? '🏆' : r.verdictClass === 'hit-min' ? '✅' : r.verdictClass === 'pending' ? '📅' : '❌';
+  const verdictColor = r.verdictClass === 'hit-max' ? '#6ee7b7' : r.verdictClass === 'hit-min' ? '#7dd3fc' : r.verdictClass === 'pending' ? '#cbd5e1' : '#fca5a5';
+  const ratePctLabel = r.commRate > 0 ? `${(r.commRate * 100).toFixed(2)}%` : '0.00% (No Incentives)';
+  const relStatusLine = r.hitMax
+    ? `+${fmtNum(r.actRel - r.maxRel)} over Max Target`
+    : r.hitMin
+      ? `${fmtNum(Math.max(0, r.maxRel - r.actRel))} order${r.maxRel - r.actRel === 1 ? '' : 's'} away from Max (0.50%)`
+      : r.minRel > 0
+        ? `Short by ${fmtNum(r.minRel - r.actRel)} order${r.minRel - r.actRel === 1 ? '' : 's'} to reach Min`
+        : 'Release target not set';
+
+  cardEl.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:10px;margin-bottom:11px;border-bottom:1px solid rgba(214,190,122,0.32);">
+      <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+        <img src="${LOGO_SQUARE_SRC}" alt="AB Gadgetz" style="width:38px;height:38px;border-radius:10px;object-fit:cover;border:1.5px solid rgba(214,190,122,0.65);flex-shrink:0;" />
+        <div style="min-width:0;">
+          <div style="font-size:9.5px;font-weight:800;letter-spacing:1px;color:#d6be7a;text-transform:uppercase;">AB-GADGETZ • FINAL MONTHLY REPORT</div>
+          <div style="font-size:17px;font-weight:800;color:#ffffff;line-height:1.15;">${r.branchName.toUpperCase()} BRANCH</div>
+          <div style="font-size:12px;font-weight:700;color:#cbd5e1;margin-top:1px;">${r.monthLabel}</div>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0;">
+        ${statusTag}
+        <span style="font-size:10px;font-weight:700;color:#d6be7a;">${r.ciCount} Collector${r.ciCount > 1 ? 's' : ''} (CI)</span>
+      </div>
+    </div>
+
+    <div class="qfr-verdict ${r.verdictClass}">
+      <div style="font-size:16px;font-weight:900;letter-spacing:0.4px;color:${verdictColor};">${verdictIcon} ${r.verdictTitle}</div>
+      <div style="font-size:11.5px;font-weight:600;color:#e2e8f0;margin-top:3px;">${r.verdictSub}</div>
+    </div>
+
+    <div class="qfr-sec">
+      <div class="qfr-sec-head">
+        <span class="qfr-sec-title">1. Collection Quota Qualification</span>
+        ${collPillHtml}
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Initial Monthly Target${r.isEstBom ? ' (Est.)' : ''}</span>
+        <span style="font-weight:700;color:#e2e8f0;">${r.rawBomQuota > 0 ? fmtCurrency(r.rawBomQuota) : 'Not set'}</span>
+      </div>
+      ${r.repoDed > 0 ? `
+        <div class="qfr-kv-row">
+          <span style="color:#94a3b8;">Less: Same-Month Repo Ded. (${fmtNum(r.repoCount)} unit${r.repoCount === 1 ? '' : 's'})</span>
+          <span style="font-weight:700;color:#dfd09b;">−${fmtCurrency(r.repoDed)}</span>
+        </div>` : ''}
+      <div class="qfr-kv-row" style="border-bottom:1px dashed #253040;padding-bottom:6px;margin-bottom:4px;">
+        <span style="font-weight:700;color:#cbd5e1;">Final Target Quota</span>
+        <span style="font-weight:800;color:#ffffff;">${r.effectiveBomQuota > 0 ? fmtCurrency(r.effectiveBomQuota) : 'Not set'}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Actual Cash Collected (${fmtNum(r.collCount)} pmts)</span>
+        <span style="font-weight:700;color:#86efac;">${fmtCurrency(r.actColl)}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Plus: 2.5% On-Time Rebate Credit</span>
+        <span style="font-weight:700;color:#86efac;">+${fmtCurrency(r.rebateCredit)}</span>
+      </div>
+      <div class="qfr-kv-row total">
+        <span style="color:#f8fafc;">Total Credited to Quota</span>
+        <span style="color:${r.hitQuota ? '#6ee7b7' : '#fde68a'};">${fmtCurrency(r.collForQuota)}</span>
+      </div>
+      <div class="qfr-bar-track"><div class="qfr-bar-fill" style="width:${collBarPct.toFixed(1)}%;background:${collBarColor};"></div></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;gap:6px;flex-wrap:wrap;">
+        <span style="font-weight:700;color:${r.hitQuota ? '#86efac' : '#fca5a5'};">${r.effectiveBomQuota > 0 ? (r.collDiff >= 0 ? `+${fmtCurrency(r.collDiff)} Over Target` : `${fmtCurrency(Math.abs(r.collDiff))} Short of Target`) : 'Set target to evaluate'}</span>
+        ${r.penaltiesAmount > 0 ? `<span style="color:#94a3b8;font-size:10px;">Penalties: ${fmtCurrency(r.penaltiesAmount)} (excl.)</span>` : ''}
+      </div>
+    </div>
+
+    <div class="qfr-sec">
+      <div class="qfr-sec-head">
+        <span class="qfr-sec-title">2. Installment Release Qualification</span>
+        ${relPillHtml}
+      </div>
+      <div class="qfr-rel-grid">
+        <div class="qfr-rel-box">
+          <div class="qfr-rel-box-lbl">Min (0.35%)</div>
+          <div class="qfr-rel-box-val">${r.minRel > 0 ? fmtNum(r.minRel) : '—'}</div>
+        </div>
+        <div class="qfr-rel-box">
+          <div class="qfr-rel-box-lbl">Max (0.50%)</div>
+          <div class="qfr-rel-box-val">${r.maxRel > 0 ? fmtNum(r.maxRel) : '—'}</div>
+        </div>
+        <div class="qfr-rel-box" style="border-color:${r.hitMin ? 'rgba(52,211,153,0.5)' : 'rgba(248,113,113,0.45)'};">
+          <div class="qfr-rel-box-lbl">Actual</div>
+          <div class="qfr-rel-box-val" style="color:${r.hitMin ? '#6ee7b7' : '#fde68a'};">${fmtNum(r.actRel)}</div>
+        </div>
+      </div>
+      <div class="qfr-bar-track"><div class="qfr-bar-fill" style="width:${relBarPct.toFixed(1)}%;background:${relBarColor};"></div></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;gap:6px;flex-wrap:wrap;">
+        <span style="font-weight:700;color:${r.hitMin ? '#86efac' : '#fca5a5'};">${relStatusLine}</span>
+        <span style="color:#94a3b8;font-size:10.5px;">Principal: ${fmtCurrency(r.relPrincipal)}</span>
+      </div>
+    </div>
+
+    <div class="qfr-incentive-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+        <span style="font-size:10.5px;font-weight:800;letter-spacing:0.6px;color:#f3e2a2;text-transform:uppercase;">3. Final Incentive Qualification</span>
+        <span style="font-size:11px;font-weight:800;color:${r.commRate > 0 ? '#6ee7b7' : '#fca5a5'};">${ratePctLabel}</span>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11px;margin-bottom:7px;padding-bottom:7px;border-bottom:1px dashed rgba(214,190,122,0.28);">
+        <span style="font-weight:700;color:${r.hitQuota ? '#86efac' : '#fca5a5'};">${r.hitQuota ? '✓' : '✕'} Collection Quota</span>
+        <span style="font-weight:700;color:${r.hitMin ? '#86efac' : '#fca5a5'};">${r.hitMax ? '✓ Max Release' : r.hitMin ? '✓ Min Release' : '✕ Min Release'}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#cbd5e1;">Branch Incentive (on Cash Collected)</span>
+        <span style="font-size:14px;font-weight:900;color:${r.branchCommission > 0 ? '#6ee7b7' : '#94a3b8'};">${fmtCurrency(r.branchCommission)}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#cbd5e1;">Per Collector Share (÷ ${r.ciCount} CI${r.ciCount > 1 ? 's' : ''})</span>
+        <span style="font-size:15px;font-weight:900;color:${r.perCiCommission > 0 ? '#f3e2a2' : '#94a3b8'};">${fmtCurrency(r.perCiCommission)}</span>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid #1f2835;font-size:9.5px;color:#64748b;">
+      <span>AB-Gadgetz Official Branch Scorecard</span>
+      <span>${todayStr}</span>
+    </div>
+  `;
+}
+
+function openQuotaFinalReportModal(branchId = '', ym = '') {
+  const modal = document.getElementById('quotaFinalReportModal');
+  if (!modal) return;
+  const isAdmin = state.userRole === 'ADMIN';
+  const defaultBranch = (!isAdmin && state.userBranchId)
+    ? state.userBranchId
+    : (branchId || document.getElementById('globalBranch')?.value || 'br-molave');
+  qfrState.branchId = defaultBranch;
+  qfrState.ym = ym || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  qfrState.cleanMode = false;
+  modal.classList.remove('hidden');
+  syncCloudKvState('quota_final_history', 'ab_quota_final_history_v1', {
+    onApplied: () => {
+      if (!modal.classList.contains('hidden')) renderQuotaFinalReportModal();
+    },
+  }).catch(() => {});
+  renderQuotaFinalReportModal();
+}
+
+function shiftQuotaFinalReportMonth(delta) {
+  const cur = qfrState.ym || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  let nextYm = '';
+  if (state.userRole !== 'ADMIN' && state.quotasData?.quotas) {
+    const openMonths = getQuotaReportOpenMonths();
+    nextYm = delta < 0
+      ? openMonths.filter((mo) => mo < cur).pop() || ''
+      : openMonths.find((mo) => mo > cur) || '';
+    if (!nextYm) return;
+  } else {
+    const [y, m] = cur.split('-').map(Number);
+    const d = new Date(Date.UTC(y || 2026, (m || 1) - 1 + delta, 1));
+    nextYm = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  }
+  qfrState.ym = nextYm;
+  const mEl = document.getElementById('quotaMonthInput');
+  if (mEl) mEl.value = nextYm;
+  renderQuotas();
+  renderQuotaFinalReportModal();
+}
+
+document.getElementById('quotaFinalReportBtn')?.addEventListener('click', () => {
+  openQuotaFinalReportModal(document.getElementById('globalBranch')?.value || 'br-molave');
+});
+document.getElementById('qfrPrevMonthBtn')?.addEventListener('click', () => shiftQuotaFinalReportMonth(-1));
+document.getElementById('qfrNextMonthBtn')?.addEventListener('click', () => shiftQuotaFinalReportMonth(1));
+document.getElementById('qfrCleanToggleBtn')?.addEventListener('click', () => {
+  qfrState.cleanMode = !qfrState.cleanMode;
+  renderQuotaFinalReportModal();
+});
+document.getElementById('qfrExitCleanBtn')?.addEventListener('click', () => {
+  qfrState.cleanMode = false;
+  renderQuotaFinalReportModal();
+});
+document.getElementById('closeQuotaFinalReportBtn')?.addEventListener('click', () => {
+  qfrState.cleanMode = false;
+  document.getElementById('quotaFinalReportModal')?.classList.add('hidden');
+});
+document.getElementById('quotaFinalReportModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'quotaFinalReportModal') {
+    qfrState.cleanMode = false;
+    e.currentTarget.classList.add('hidden');
+  }
 });
 const shiftQuotaMonth = (delta) => {
   const mEl = document.getElementById('quotaMonthInput');
