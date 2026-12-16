@@ -13,6 +13,7 @@ const rootDir = path.resolve(__dirname, '..');
 for (const rel of [
   'scripts/build-catalog.mjs',
   'public/math-core.js',
+  'public/sw.js',
   'public/app.js',
   'public/catalog.js',
 ]) {
@@ -89,13 +90,41 @@ assert(appJs.includes('workerKvPromises') && appJs.includes('rec-load-more-btn')
 const initIdx = catalogJs.indexOf('async function initPublicCatalog()');
 assert(catalogJs.indexOf('renderPublicCatalog();', initIdx) < catalogJs.indexOf('api/state/repo_lifecycle', initIdx), 'catalog.js renders immediately before background D1 reconciliation');
 
-// Final Monthly Quota Report, CI Promises Due Today, Manager Alerts & Missing-Cost Queue
-for (const id of ['quotaFinalReportBtn', 'quotaFinalReportModal', 'adminActionAlertsBar']) {
+// Final Monthly Quota Report, CI Promises Due Today, Manager Alerts, Missing-Cost Queue, EOD Closing Card, Sync Health & SW
+for (const id of [
+  'quotaFinalReportBtn', 'quotaFinalReportModal', 'adminActionAlertsBar',
+  'cfClosingCardBtn', 'cashierClosingCardBtn', 'eodClosingModal', 'eodClosingCard',
+  'syncHealthPillBtn', 'syncHealthModal', 'forceLiveSyncNowBtn',
+]) {
   assert(indexHtml.includes(`id="${id}"`), `index.html missing #${id}`);
 }
 assert(indexHtml.includes('value="missing_cost"'), 'index.html includes Missing Cost stock view');
 assert(appJs.includes('computeBranchMonthlyQuotaReport') && appJs.includes('PROMISES_TODAY') && appJs.includes('renderAdminActionAlerts') && appJs.includes('invAutoFillCostsBtn'), 'app.js wires Final Report, CI Promises Due Today, Manager Alerts, and Missing-Cost auto-fill');
+assert(appJs.includes('computeEodClosingSummary') && appJs.includes('openSyncHealthModal') && appJs.includes('serviceWorker.register'), 'app.js wires EOD Closing Card, Sync Health popup, and Service Worker registration');
+assert(buildMjs.includes("'sw.js'"), 'build-catalog.mjs bundles sw.js');
 assert(stylesCss.includes('.qfr-modal.qfr-clean'), 'styles.css includes full-screen screenshot styles');
+
+// Unit test computeEodClosingSummary
+const eodMatch = appJs.match(/function computeEodClosingSummary[\s\S]*?\r?\n\}/);
+assert(eodMatch, 'computeEodClosingSummary found in app.js');
+const eodCtx = vm.createContext({ Number, String, Date, todayStr: '2026-12-16' });
+vm.runInContext(eodMatch[0], eodCtx);
+const sampleEntries = [
+  { date: '2026-12-16', branchId: 'br-molave', kind: 'cash_sale', amount: 5000 },
+  { date: '2026-12-16', branchId: 'br-molave', kind: 'downpayment', amount: 1500 },
+  { date: '2026-12-16', branchId: 'br-molave', kind: 'collection', amount: 8500 },
+  { date: '2026-12-16', branchId: 'br-molave', kind: 'online_out', amount: 2000 },
+  { date: '2026-12-16', branchId: 'br-molave', kind: 'expense', amount: 500 },
+  { date: '2026-12-16', branchId: 'br-tambulig', kind: 'cash_sale', amount: 9999 },
+];
+eodCtx.__args = [sampleEntries, '2026-12-16', 'br-molave', { '2026-12-16::br-molave': { amount: 12500 } }];
+const eodRes = vm.runInContext('computeEodClosingSummary(...__args)', eodCtx);
+assert.equal(eodRes.cashIn, 15000);
+assert.equal(eodRes.online, 2000);
+assert.equal(eodRes.expense, 500);
+assert.equal(eodRes.netToRemit, 12500);
+assert.equal(eodRes.remittedAmt, 12500);
+assert.equal(eodRes.remDiff, 0);
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');

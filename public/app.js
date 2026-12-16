@@ -22413,4 +22413,331 @@ document.getElementById('logoutBtn').addEventListener('click', async () => {
   await checkAuth();
 });
 
+// --- #2: End-of-Day Closing Card (Per-Branch, Mobile Full-Screen Screenshot Ready) ---
+const eodState = { date: '', branchId: 'br-molave', cleanMode: false };
+
+function computeEodClosingSummary(entries = [], dateIso = todayStr, branchId = 'br-molave', remittancesMap = {}) {
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const branchName = branchNames[branchId] || branchId;
+  let cashSale = 0, cashSaleCount = 0;
+  let downpayment = 0, downpaymentCount = 0;
+  let collection = 0, collectionCount = 0;
+  let online = 0, onlineCount = 0;
+  let expense = 0, expenseCount = 0;
+  let stock = 0, stockCount = 0;
+
+  for (const e of entries || []) {
+    if (e.date !== dateIso || e.branchId !== branchId) continue;
+    const amt = Number(e.amount) || 0;
+    if (e.kind === 'cash_sale') { cashSale += amt; cashSaleCount++; }
+    else if (e.kind === 'downpayment') { downpayment += amt; downpaymentCount++; }
+    else if (e.kind === 'collection') { collection += amt; collectionCount++; }
+    else if (e.kind === 'online_out') { online += amt; onlineCount++; }
+    else if (e.kind === 'expense') { expense += amt; expenseCount++; }
+    else if (e.kind === 'stock') { stock += amt; stockCount++; }
+  }
+
+  const cashIn = cashSale + downpayment + collection;
+  const cashOut = expense + stock;
+  const netToRemit = cashIn - online - cashOut;
+  const remEntry = remittancesMap?.[`${dateIso}::${branchId}`] || remittancesMap?.[`${dateIso}|${branchId}`] || null;
+  const remittedAmt = Number(remEntry?.amount ?? remEntry?.remitted ?? 0) || 0;
+  const remDiff = remittedAmt > 0 ? remittedAmt - netToRemit : 0;
+
+  const [y, m, d] = String(dateIso || todayStr).split('-').map(Number);
+  const dateLabel = y && m && d
+    ? new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+    : dateIso;
+
+  return {
+    date: dateIso, dateLabel, branchId, branchName,
+    cashSale, cashSaleCount, downpayment, downpaymentCount,
+    collection, collectionCount, cashIn,
+    online, onlineCount, expense, expenseCount, stock, stockCount, cashOut,
+    netToRemit, remittedAmt, remDiff,
+  };
+}
+
+function renderEodClosingModal() {
+  const modal = document.getElementById('eodClosingModal');
+  const cardEl = document.getElementById('eodClosingCard');
+  const dateLblEl = document.getElementById('eodDateLabel');
+  const tabsEl = document.getElementById('eodBranchTabs');
+  const cleanBtn = document.getElementById('eodCleanToggleBtn');
+  const exitCleanBtn = document.getElementById('eodExitCleanBtn');
+  if (!modal || !cardEl) return;
+
+  const isAdmin = state.userRole === 'ADMIN';
+  const branchDefs = [
+    { id: 'br-molave', name: 'Molave' },
+    { id: 'br-tambulig', name: 'Tambulig' },
+    { id: 'br-bonifacio', name: 'Bonifacio' },
+  ];
+  const allowedBranches = (!isAdmin && state.userBranchId)
+    ? branchDefs.filter((b) => b.id === state.userBranchId)
+    : branchDefs;
+  if (!allowedBranches.some((b) => b.id === eodState.branchId)) {
+    eodState.branchId = allowedBranches[0]?.id || 'br-molave';
+  }
+  const dateIso = eodState.date || todayStr;
+  eodState.date = dateIso;
+
+  const entries = typeof buildCashFlowEntries === 'function' ? buildCashFlowEntries() : [];
+  const remMap = typeof getCfRemittancesMap === 'function' ? getCfRemittancesMap() : {};
+  const s = computeEodClosingSummary(entries, dateIso, eodState.branchId, remMap);
+
+  if (dateLblEl) dateLblEl.textContent = s.dateLabel;
+  if (tabsEl) {
+    tabsEl.classList.toggle('hidden', allowedBranches.length <= 1);
+    tabsEl.innerHTML = allowedBranches.map((b) => `
+      <button type="button" class="qfr-branch-pill ${b.id === eodState.branchId ? 'active' : ''}" data-eod-branch="${b.id}">${b.name}</button>
+    `).join('');
+    tabsEl.querySelectorAll('.qfr-branch-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        eodState.branchId = btn.dataset.eodBranch;
+        renderEodClosingModal();
+      });
+    });
+  }
+
+  modal.classList.toggle('qfr-clean', eodState.cleanMode);
+  if (exitCleanBtn) exitCleanBtn.classList.toggle('hidden', !eodState.cleanMode);
+  if (cleanBtn) cleanBtn.textContent = eodState.cleanMode ? '↩ Controls' : '📸 Screenshot View';
+
+  const isToday = dateIso === todayStr;
+  const nowTime = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Manila' });
+  const netColor = s.netToRemit >= 0 ? '#6ee7b7' : '#fca5a5';
+  const verdictCls = s.netToRemit >= 0 ? 'hit-max' : 'missed';
+
+  cardEl.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:10px;margin-bottom:11px;border-bottom:1px solid rgba(214,190,122,0.32);">
+      <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+        <img src="${LOGO_SQUARE_SRC}" alt="AB Gadgetz" style="width:38px;height:38px;border-radius:10px;object-fit:cover;border:1.5px solid rgba(214,190,122,0.65);flex-shrink:0;" />
+        <div style="min-width:0;">
+          <div style="font-size:9.5px;font-weight:800;letter-spacing:1px;color:#d6be7a;text-transform:uppercase;">AB-GADGETZ • END-OF-DAY CLOSING</div>
+          <div style="font-size:17px;font-weight:800;color:#ffffff;line-height:1.15;">${s.branchName.toUpperCase()} BRANCH</div>
+          <div style="font-size:12px;font-weight:700;color:#cbd5e1;margin-top:1px;">${s.dateLabel}</div>
+        </div>
+      </div>
+      <span class="qfr-pill neutral" style="${isToday ? 'color:#fde68a;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.14);' : ''}">${isToday ? `TODAY • ${nowTime}` : 'HISTORICAL DAY'}</span>
+    </div>
+
+    <div class="qfr-verdict ${verdictCls}">
+      <div style="font-size:10px;font-weight:800;letter-spacing:0.8px;color:#cbd5e1;text-transform:uppercase;">NET CASH ON HAND / TO REMIT</div>
+      <div style="font-size:24px;font-weight:900;letter-spacing:0.3px;color:${netColor};margin-top:3px;">${fmtCurrency(s.netToRemit)}</div>
+      <div style="font-size:11px;font-weight:600;color:#cbd5e1;margin-top:3px;">Cash In ${fmtCurrency(s.cashIn)} − Online ${fmtCurrency(s.online)} − Out ${fmtCurrency(s.cashOut)}</div>
+    </div>
+
+    <div class="qfr-sec">
+      <div class="qfr-sec-head">
+        <span class="qfr-sec-title">1. Daily Cash Inflows</span>
+        <span class="qfr-pill hit">+${fmtCurrency(s.cashIn)}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Cash Sales (${fmtNum(s.cashSaleCount)} tx)</span>
+        <span style="font-weight:700;color:#86efac;">${fmtCurrency(s.cashSale)}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Installment Downpayments (${fmtNum(s.downpaymentCount)})</span>
+        <span style="font-weight:700;color:#86efac;">${fmtCurrency(s.downpayment)}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Installment Collections (${fmtNum(s.collectionCount)} pmts)</span>
+        <span style="font-weight:700;color:#86efac;">${fmtCurrency(s.collection)}</span>
+      </div>
+      <div class="qfr-kv-row total">
+        <span style="color:#f8fafc;">Total Gross Inflow</span>
+        <span style="color:#6ee7b7;">${fmtCurrency(s.cashIn)}</span>
+      </div>
+    </div>
+
+    <div class="qfr-sec">
+      <div class="qfr-sec-head">
+        <span class="qfr-sec-title">2. Online / GCash &amp; Expenses</span>
+        <span class="qfr-pill miss">−${fmtCurrency(s.online + s.cashOut)}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Less: Online / GCash Payments (${fmtNum(s.onlineCount)})</span>
+        <span style="font-weight:700;color:#60a5fa;">−${fmtCurrency(s.online)}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Less: Branch Expenses (${fmtNum(s.expenseCount)})</span>
+        <span style="font-weight:700;color:#fca5a5;">−${fmtCurrency(s.expense)}</span>
+      </div>
+      ${s.stock > 0 ? `
+        <div class="qfr-kv-row">
+          <span style="color:#94a3b8;">Less: Stock Deliveries (${fmtNum(s.stockCount)})</span>
+          <span style="font-weight:700;color:#fca5a5;">−${fmtCurrency(s.stock)}</span>
+        </div>` : ''}
+      <div class="qfr-kv-row total">
+        <span style="color:#f8fafc;">Total Deductions &amp; Outflows</span>
+        <span style="color:#fca5a5;">−${fmtCurrency(s.online + s.cashOut)}</span>
+      </div>
+    </div>
+
+    ${s.remittedAmt > 0 ? `
+      <div class="qfr-incentive-box">
+        <div class="qfr-kv-row">
+          <span style="color:#f3e2a2;font-weight:700;">Recorded Remittance</span>
+          <span style="font-weight:900;color:#6ee7b7;">${fmtCurrency(s.remittedAmt)}</span>
+        </div>
+        <div class="qfr-kv-row">
+          <span style="color:#cbd5e1;">Variance vs Net Cash</span>
+          <span style="font-weight:800;color:${Math.abs(s.remDiff) < 1 ? '#86efac' : '#fde68a'};">${Math.abs(s.remDiff) < 1 ? '✓ Balanced' : `${s.remDiff > 0 ? '+' : ''}${fmtCurrency(s.remDiff)}`}</span>
+        </div>
+      </div>` : ''}
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid #1f2835;font-size:9.5px;color:#64748b;">
+      <span>AB-Gadgetz Branch Daily Closing Card</span>
+      <span>${s.date}</span>
+    </div>
+  `;
+}
+
+async function openEodClosingModal(branchId = '', dateIso = '') {
+  const modal = document.getElementById('eodClosingModal');
+  const cardEl = document.getElementById('eodClosingCard');
+  if (!modal) return;
+  const isAdmin = state.userRole === 'ADMIN';
+  eodState.branchId = (!isAdmin && state.userBranchId)
+    ? state.userBranchId
+    : (branchId || document.getElementById('globalBranch')?.value || 'br-molave');
+  eodState.date = dateIso || document.getElementById('cfStart')?.value || todayStr;
+  eodState.cleanMode = false;
+  modal.classList.remove('hidden');
+
+  if (!state.salesFullCache) {
+    if (cardEl) cardEl.innerHTML = '<div class="muted small" style="padding:24px;text-align:center;">Loading daily cash flow summary...</div>';
+    await loadSalesSummary(false).catch(() => {});
+  }
+  syncFinancialCloudStores(false).then(() => {
+    if (!modal.classList.contains('hidden')) renderEodClosingModal();
+  }).catch(() => {});
+  renderEodClosingModal();
+}
+
+function shiftEodClosingDay(delta) {
+  const cur = eodState.date || todayStr;
+  const [y, m, d] = cur.split('-').map(Number);
+  const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, (d || 1) + delta));
+  eodState.date = dt.toISOString().slice(0, 10);
+  renderEodClosingModal();
+}
+
+document.getElementById('cfClosingCardBtn')?.addEventListener('click', () => openEodClosingModal());
+document.getElementById('cashierClosingCardBtn')?.addEventListener('click', () => openEodClosingModal(state.userBranchId || 'br-molave', todayStr));
+document.getElementById('eodPrevDayBtn')?.addEventListener('click', () => shiftEodClosingDay(-1));
+document.getElementById('eodNextDayBtn')?.addEventListener('click', () => shiftEodClosingDay(1));
+document.getElementById('eodCleanToggleBtn')?.addEventListener('click', () => {
+  eodState.cleanMode = !eodState.cleanMode;
+  renderEodClosingModal();
+});
+document.getElementById('eodExitCleanBtn')?.addEventListener('click', () => {
+  eodState.cleanMode = false;
+  renderEodClosingModal();
+});
+document.getElementById('closeEodClosingBtn')?.addEventListener('click', () => {
+  eodState.cleanMode = false;
+  document.getElementById('eodClosingModal')?.classList.add('hidden');
+});
+document.getElementById('eodClosingModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'eodClosingModal') {
+    eodState.cleanMode = false;
+    e.currentTarget.classList.add('hidden');
+  }
+});
+
+// --- #3: Tap-to-Inspect Sync Health & 1-Tap Force Live Sync Popup ---
+function formatSyncAge(iso) {
+  if (!iso) return 'Not synced yet';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return String(iso);
+  const diffMin = Math.max(0, Math.round((Date.now() - ms) / 60000));
+  const tStr = new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Manila' });
+  const dStr = new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'Asia/Manila' });
+  const age = diffMin < 1 ? 'just now' : diffMin < 60 ? `${diffMin}m ago` : `${Math.floor(diffMin / 60)}h ${diffMin % 60}m ago`;
+  return `${dStr}, ${tStr} (${age})`;
+}
+
+function renderSyncHealthModal() {
+  const body = document.getElementById('syncHealthBody');
+  if (!body) return;
+  const liveTs = workerLiveCache?.syncedAt || ghBundleCache?._workerLive?.syncedAt || '';
+  const recTs = workerRecCache?.syncedAt || ghBundleCache?._recSyncedAt || '';
+  const ghTs = ghBundleCache?.syncedAt || '';
+  const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  const swActive = Boolean(typeof navigator !== 'undefined' && navigator.serviceWorker?.controller);
+
+  const row = (label, val, ok) => `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border-radius:9px;background:#161d27;border:1px solid #263141;">
+      <span style="color:#94a3b8;font-weight:700;">${label}</span>
+      <span style="font-weight:700;color:${ok ? '#86efac' : '#fde68a'};text-align:right;">${val}</span>
+    </div>
+  `;
+  body.innerHTML = [
+    row('Connection', isOnline ? '● Online' : '● Offline (Cached Mode)', isOnline),
+    row('Cloudflare Live Sync', formatSyncAge(liveTs), Boolean(liveTs)),
+    row('Receivables & Repos Live', formatSyncAge(recTs), Boolean(recTs)),
+    row('GitHub Pages Backup', formatSyncAge(ghTs), Boolean(ghTs)),
+    row('Offline App Cache (SW)', swActive ? '✓ Active (Fast Load)' : 'Standard', swActive),
+  ].join('');
+}
+
+function openSyncHealthModal() {
+  const modal = document.getElementById('syncHealthModal');
+  const msg = document.getElementById('syncHealthActionMsg');
+  if (!modal) return;
+  if (msg) msg.textContent = '';
+  renderSyncHealthModal();
+  modal.classList.remove('hidden');
+}
+
+document.getElementById('syncHealthPillBtn')?.addEventListener('click', openSyncHealthModal);
+document.getElementById('syncHealthPillBtn')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSyncHealthModal(); }
+});
+document.getElementById('closeSyncHealthBtn')?.addEventListener('click', () => {
+  document.getElementById('syncHealthModal')?.classList.add('hidden');
+});
+document.getElementById('syncHealthModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'syncHealthModal') e.currentTarget.classList.add('hidden');
+});
+document.getElementById('forceLiveSyncNowBtn')?.addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  const msg = document.getElementById('syncHealthActionMsg');
+  btn.disabled = true;
+  btn.textContent = 'Syncing live from Web AB...';
+  if (msg) msg.textContent = 'Fetching fresh cashflow, receivables, and repos...';
+  try {
+    if (IS_STATIC_GH) {
+      await Promise.all([
+        getGhBundle(true).catch(() => null),
+        fetchWorkerLiveReceivables(true).catch(() => null),
+      ]);
+      state.salesFullCache = null;
+      state._salesRenderedKey = '';
+      state._invLoadedAt = 0;
+      state._quotasLoadedAt = 0;
+      state._recLoadedAt = 0;
+      state._catalogCache = null;
+    }
+    await refreshActiveTab();
+    renderSyncHealthModal();
+    if (msg) msg.textContent = '✓ Live sync completed just now!';
+  } catch (err) {
+    if (msg) msg.textContent = err?.message || 'Sync failed — showing latest cached backup.';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔄 Force Live Sync Now';
+  }
+});
+
+// --- #4: Register Offline-First Service Worker (0ms impact on first paint) ---
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && window.location.protocol === 'https:') {
+  window.addEventListener('load', () => {
+    const swUrl = IS_STATIC_GH ? '../sw.js' : '/sw.js';
+    navigator.serviceWorker.register(swUrl).catch(() => {});
+  }, { once: true });
+}
+
 checkAuth();

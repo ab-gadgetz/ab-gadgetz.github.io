@@ -67,7 +67,7 @@
       <div class="owner-bar-top">
         <strong id="portalGreeting">Welcome, Maynard</strong>
         <div class="owner-icon-actions">
-          <div class="sync-pill">
+          <div class="sync-pill" id="syncHealthPillBtn" role="button" tabindex="0" style="cursor:pointer;" title="Tap to inspect Sync Health &amp; Force Live Sync">
             <span class="dot" id="syncDot"></span>
             <span id="syncStatusText">Connecting...</span>
           </div>
@@ -97,6 +97,7 @@
           <div id="cashierTabSwitch" class="cashier-tab-switch cashier-only-el hidden" role="tablist" aria-label="Cashier sections">
             <button type="button" class="cashier-switch-btn active" data-tab="inventory">📱 Inventory</button>
             <button type="button" class="cashier-switch-btn" data-tab="repos">🏷️ Repo Units</button>
+            <button type="button" id="cashierClosingCardBtn" class="secondary" style="padding:5px 9px;font-size:11.5px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;" title="End-of-Day Closing Card (Screenshot Ready)">🌙 Closing</button>
           </div>
           <div id="cashFlowHeaderActions" class="cf-top-actions">
             <label class="restock-check-chip cf-icon-chip" title="Online Cash Flow (Cash Only) — Active: deduct Online Payments; Inactive: include Online money" aria-label="Online Cash Flow (Cash Only)">
@@ -107,6 +108,7 @@
               <input type="checkbox" id="cfIncludeStockChk" />
               <span aria-hidden="true">📦</span>
             </label>
+            <button type="button" id="cfClosingCardBtn" class="secondary cf-apply-icon-btn" title="End-of-Day Closing Card (Screenshot Ready)" aria-label="End-of-Day Closing Card" style="border-color:rgba(214,190,122,0.55);color:#dfd09b;">🌙</button>
             <button type="button" id="cfPdfBtn" class="secondary cf-apply-icon-btn" title="Download Cash Flow Executive PDF" aria-label="Download Cash Flow PDF" style="font-size:11px;font-weight:800;color:#fca5a5;">PDF</button>
             <button type="button" id="cfExcelBtn" class="secondary cf-apply-icon-btn" title="Download Financial Workbook (Excel)" aria-label="Download Financial Excel" style="font-size:11px;font-weight:800;color:#8ecfb0;">XLS</button>
             <button type="button" id="cfRefreshBtn" class="secondary cf-apply-icon-btn" title="Refresh Cash Flow" aria-label="Refresh Cash Flow">🔄</button>
@@ -2276,6 +2278,43 @@
       </div>
       <button type="button" id="qfrExitCleanBtn" class="qfr-exit-clean-btn hidden" title="Show Controls">✕ Show Controls</button>
       <div id="quotaFinalReportCard" class="qfr-card"></div>
+    </div>
+  </div>
+
+  <!-- END-OF-DAY CLOSING CARD MODAL (MOBILE FULL-SCREEN SCREENSHOT READY) -->
+  <div id="eodClosingModal" class="calc-modal qfr-modal hidden" role="dialog" aria-modal="true" aria-label="End-of-Day Closing Card">
+    <div class="qfr-shell">
+      <div id="eodControlsBar" class="qfr-controls-bar">
+        <div class="qfr-nav-row">
+          <div class="qfr-month-nav">
+            <button type="button" id="eodPrevDayBtn" class="secondary qfr-icon-btn" title="Previous Day" aria-label="Previous Day">‹</button>
+            <span id="eodDateLabel" class="qfr-month-label">Today</span>
+            <button type="button" id="eodNextDayBtn" class="secondary qfr-icon-btn" title="Next Day" aria-label="Next Day">›</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" id="eodCleanToggleBtn" class="secondary qfr-action-btn" title="Hide controls for full-screen mobile screenshot">📸 Screenshot View</button>
+            <button type="button" id="closeEodClosingBtn" class="secondary qfr-icon-btn" title="Close" aria-label="Close">✕</button>
+          </div>
+        </div>
+        <div id="eodBranchTabs" class="qfr-branch-tabs"></div>
+      </div>
+      <button type="button" id="eodExitCleanBtn" class="qfr-exit-clean-btn hidden" title="Show Controls">✕ Show Controls</button>
+      <div id="eodClosingCard" class="qfr-card"></div>
+    </div>
+  </div>
+
+  <!-- SYNC HEALTH & FORCE LIVE SYNC MODAL -->
+  <div id="syncHealthModal" class="calc-modal hidden" role="dialog" aria-modal="true" aria-label="Sync Health Status">
+    <div class="calc-modal-sheet" style="max-width:440px;background:#11161d;border:1px solid #2b3545;padding:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 style="margin:0;color:var(--gold-bright);font-size:15px;">⚡ Live Sync Health</h3>
+        <button type="button" id="closeSyncHealthBtn" class="secondary" style="padding:4px 10px;font-size:12px;min-height:0;">✕</button>
+      </div>
+      <div id="syncHealthBody" style="display:grid;gap:8px;font-size:12px;"></div>
+      <div style="display:flex;gap:8px;margin-top:12px;">
+        <button type="button" id="forceLiveSyncNowBtn" style="flex:1;padding:9px 12px;font-size:12.5px;font-weight:800;">🔄 Force Live Sync Now</button>
+      </div>
+      <div id="syncHealthActionMsg" class="small muted" style="margin-top:6px;text-align:center;"></div>
     </div>
   </div>
 
