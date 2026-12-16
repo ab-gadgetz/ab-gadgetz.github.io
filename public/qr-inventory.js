@@ -275,7 +275,18 @@
   let stickerCandidates = [];
   const selectedStickerIds = new Set();
 
-  function renderQrStickerModalList() {
+  async function ensureQrScopeDataLoaded(scope) {
+    const jobs = [];
+    if ((scope === 'repo' || scope === 'deposited') && !(typeof state !== 'undefined' && state.quotasData?.repos)) {
+      jobs.push(typeof api === 'function' ? api('/api/quotas').then((d) => { if (d && typeof state !== 'undefined') state.quotasData = d; }).catch(() => {}) : Promise.resolve());
+    }
+    if ((scope === 'brandnew' || scope === 'accessories') && !(typeof state !== 'undefined' && state.inventory?.items?.length)) {
+      jobs.push(typeof api === 'function' ? api('/api/inventory').then((inv) => { if (inv && typeof state !== 'undefined') state.inventory = inv; }).catch(() => {}) : Promise.resolve());
+    }
+    if (jobs.length) await Promise.all(jobs);
+  }
+
+  function renderQrStickerModalList({ selectAllByDefault = false } = {}) {
     const scope = document.getElementById('qrStickerScopeSelect')?.value || 'repo';
     const modeSel = document.getElementById('qrStickerModeSelect');
     if (modeSel) {
@@ -292,8 +303,13 @@
 
     stickerCandidates = buildStickerCandidates(scope, branchId, mode);
     const visible = stickerCandidates.filter((it) => !q || `${it.label} ${it.sub} ${it.tag}`.toLowerCase().includes(q));
-    if (selectedStickerIds.size === 0 && !q) {
-      visible.forEach((it) => selectedStickerIds.add(it.id));
+    if (selectAllByDefault) {
+      selectedStickerIds.clear();
+      stickerCandidates.forEach((it) => selectedStickerIds.add(it.id));
+    }
+    const selAllChk = document.getElementById('qrStickerSelectAllChk');
+    if (selAllChk) {
+      selAllChk.checked = visible.length > 0 && visible.every((it) => selectedStickerIds.has(it.id));
     }
 
     const updateSelectedMeta = () => {
@@ -343,15 +359,8 @@
     selectedStickerIds.clear();
     modal.classList.remove('hidden');
 
-    const jobs = [];
-    if ((initialScope === 'repo' || initialScope === 'deposited') && !(typeof state !== 'undefined' && state.quotasData?.repos)) {
-      jobs.push(typeof api === 'function' ? api('/api/quotas').then((d) => { if (d && typeof state !== 'undefined') state.quotasData = d; }).catch(() => {}) : Promise.resolve());
-    }
-    if ((initialScope === 'brandnew' || initialScope === 'accessories') && !(typeof state !== 'undefined' && state.inventory?.items?.length)) {
-      jobs.push(typeof api === 'function' ? api('/api/inventory').then((inv) => { if (inv && typeof state !== 'undefined') state.inventory = inv; }).catch(() => {}) : Promise.resolve());
-    }
-    if (jobs.length) await Promise.all(jobs);
-    renderQrStickerModalList();
+    await ensureQrScopeDataLoaded(initialScope);
+    renderQrStickerModalList({ selectAllByDefault: true });
   }
 
   // --- QR Physical Inventory Scanner Controller ---
@@ -481,10 +490,17 @@
   }
 
   function markRepoSoldByKey(repoKey, label) {
-    if (typeof getRepoLifecycleMap !== 'function' || typeof saveCloudKvState !== 'function') return false;
-    const cur = getRepoLifecycleMap();
-    const next = { ...cur, [repoKey]: { status: 'sold', updatedAt: new Date().toISOString(), byRole: (typeof state !== 'undefined' ? state.userRole : 'STAFF') || 'STAFF' } };
-    saveCloudKvState('repo_lifecycle', 'ab_repo_lifecycle_v1', { entries: next }, { immediate: true });
+    const role = (typeof state !== 'undefined' ? state.userRole : 'STAFF') || 'STAFF';
+    const nowIso = new Date().toISOString();
+    if (typeof saveRepoLifecycleUpdates === 'function') {
+      saveRepoLifecycleUpdates({ [repoKey]: { status: 'sold', byRole: role, at: nowIso } });
+    } else if (typeof getRepoLifecycleMap === 'function' && typeof saveCloudKvState === 'function') {
+      const cur = getRepoLifecycleMap();
+      const next = { ...cur, [repoKey]: { status: 'sold', byRole: role, at: nowIso } };
+      saveCloudKvState('repo_lifecycle', 'ab_repo_lifecycle_v1', { entries: next }, { immediate: true });
+    } else {
+      return false;
+    }
     if (typeof renderRepoPricingTool === 'function') renderRepoPricingTool();
     setScanFeedback('ok', `✅ Marked SOLD: ${label} (${repoKey.split('::')[1] || ''}) — synced to Cloudflare D1!`);
     playScanTone('ok');
@@ -818,14 +834,7 @@
     if (fb) fb.classList.add('hidden');
     modal.classList.remove('hidden');
 
-    const jobs = [];
-    if ((initialScope === 'repo' || initialScope === 'deposited') && !(typeof state !== 'undefined' && state.quotasData?.repos)) {
-      jobs.push(typeof api === 'function' ? api('/api/quotas').then((d) => { if (d && typeof state !== 'undefined') state.quotasData = d; }).catch(() => {}) : Promise.resolve());
-    }
-    if ((initialScope === 'brandnew' || initialScope === 'accessories') && !(typeof state !== 'undefined' && state.inventory?.items?.length)) {
-      jobs.push(typeof api === 'function' ? api('/api/inventory').then((inv) => { if (inv && typeof state !== 'undefined') state.inventory = inv; }).catch(() => {}) : Promise.resolve());
-    }
-    if (jobs.length) await Promise.all(jobs);
+    await ensureQrScopeDataLoaded(initialScope);
     restoreScanSession();
     renderQrScanDashboard();
     document.getElementById('qrScanManualInput')?.focus();
@@ -843,9 +852,10 @@
     document.getElementById('qrStickerModal')?.addEventListener('click', (e) => {
       if (e.target.id === 'qrStickerModal') e.currentTarget.classList.add('hidden');
     });
-    document.getElementById('qrStickerScopeSelect')?.addEventListener('change', () => {
-      selectedStickerIds.clear();
-      renderQrStickerModalList();
+    document.getElementById('qrStickerScopeSelect')?.addEventListener('change', async (e) => {
+      const nextScope = e.currentTarget.value;
+      await ensureQrScopeDataLoaded(nextScope);
+      renderQrStickerModalList({ selectAllByDefault: true });
     });
     document.getElementById('qrStickerModeSelect')?.addEventListener('change', renderQrStickerModalList);
     document.getElementById('qrStickerSearchInput')?.addEventListener('input', renderQrStickerModalList);
@@ -881,8 +891,9 @@
         e.currentTarget.classList.add('hidden');
       }
     });
-    document.getElementById('qrScanScopeSelect')?.addEventListener('change', (e) => {
+    document.getElementById('qrScanScopeSelect')?.addEventListener('change', async (e) => {
       scanState.scope = e.target.value;
+      await ensureQrScopeDataLoaded(scanState.scope);
       restoreScanSession();
       renderQrScanDashboard();
     });
