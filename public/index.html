@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/styles.css" />
   <script defer fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script defer fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.4/jspdf.plugin.autotable.min.js"></script>
+  <script defer fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
 </head>
 <body>
@@ -283,6 +284,8 @@
                 <path fill="#fff" d="M14 2v6h6"/>
               </svg>
             </button>
+            <button type="button" id="openQrStickersBtn" class="secondary cf-apply-icon-btn" title="Print Unique QR Stickers (A4 / Thermal)" aria-label="Print QR Stickers" style="border-color:rgba(214,190,122,0.5);color:#dfd09b;">🏷️</button>
+            <button type="button" id="openQrScanCountBtn" class="secondary cf-apply-icon-btn" title="QR Physical Inventory Scan Count" aria-label="QR Scan Count" style="border-color:rgba(52,211,153,0.5);color:#86efac;">📷</button>
           </div>
         </div>
       </div>
@@ -844,6 +847,8 @@
                 </select>
                 <button type="button" id="markRestSoldBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:var(--green);color:var(--green);font-weight:700;" title="Mark every remaining untagged repo in this view as Sold">✅ Mark Rest as Sold</button>
                 <button type="button" id="downloadRepoDailyPdfBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:#bd3b32;color:#fca5a5;font-weight:700;" title="Download in exact Cellphones Daily Inventory PDF format (8.5x13 Portrait, Days 1-15 &amp; 16-31)">📅 Daily Inv. PDF</button>
+                <button type="button" id="repoQrStickersBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:rgba(214,190,122,0.55);color:#dfd09b;font-weight:700;" title="Print unique QR stickers with Orig. Inst. Order # for Repo &amp; Deposited units">🏷️ QR Stickers</button>
+                <button type="button" id="repoQrScanBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:rgba(52,211,153,0.55);color:#86efac;font-weight:700;" title="Scan Repo QR stickers to verify units on hand or mark Sold">📷 Scan Count</button>
               </div>
             </div>
             <div id="repoPricingSummary" class="small muted" style="margin-bottom:10px;"></div>
@@ -2318,6 +2323,125 @@
     </div>
   </div>
 
+  <!-- QR STICKER PRINT MODAL (A4 SHEET & THERMAL 40x30 / 50x30mm) -->
+  <div id="qrStickerModal" class="calc-modal hidden" role="dialog" aria-modal="true" aria-label="Print QR Inventory Stickers">
+    <div class="calc-modal-sheet" style="max-width:680px;background:#11161d;border:1px solid #2b3545;padding:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+        <div>
+          <h3 style="margin:0;color:var(--gold-bright);font-size:15.5px;">🏷️ Print Unique QR Inventory Stickers</h3>
+          <div class="small muted">Unique QR per physical unit (prevents double-scanning during counts)</div>
+        </div>
+        <button type="button" id="closeQrStickerModalBtn" class="secondary" style="padding:5px 10px;font-size:12px;min-height:0;">✕</button>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:10px;">
+        <div>
+          <label class="small muted" for="qrStickerScopeSelect">ITEM GROUP</label>
+          <select id="qrStickerScopeSelect" style="width:100%;padding:6px 8px;font-size:12px;">
+            <option value="repo">🟠 Repo Units (In Inv.)</option>
+            <option value="brandnew">📱 Brand New Cellphones</option>
+            <option value="deposited">⏳ Deposited Units</option>
+            <option value="accessories">🎧 Accessories</option>
+          </select>
+        </div>
+        <div>
+          <label class="small muted" for="qrStickerFormatSelect">LABEL FORMAT</label>
+          <select id="qrStickerFormatSelect" style="width:100%;padding:6px 8px;font-size:12px;">
+            <option value="a4">A4 Sticker Sheet (24/page)</option>
+            <option value="40x30">Thermal Roll (40×30 mm)</option>
+            <option value="50x30">Thermal Roll (50×30 mm)</option>
+          </select>
+        </div>
+        <div>
+          <label class="small muted" for="qrStickerModeSelect">STICKER MODE</label>
+          <select id="qrStickerModeSelect" style="width:100%;padding:6px 8px;font-size:12px;">
+            <option value="unique">1 Unique QR per Unit</option>
+            <option value="shelf">1 Shelf QR per Model (Count-Up)</option>
+          </select>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+        <input type="search" id="qrStickerSearchInput" placeholder="Filter model, brand, or Orig. Inst. Order #..." style="flex:1;min-width:160px;padding:6px 9px;font-size:12px;" />
+        <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:#cbd5e1;margin:0;cursor:pointer;">
+          <input type="checkbox" id="qrStickerSelectAllChk" checked style="margin:0;" />
+          <span>Select All</span>
+        </label>
+        <span id="qrStickerCountMeta" class="small" style="color:#dfd09b;font-weight:700;">0 stickers</span>
+      </div>
+      <div id="qrStickerItemList" style="max-height:42vh;overflow-y:auto;border:1px solid #243040;border-radius:9px;padding:6px;background:#0d1218;display:grid;gap:4px;"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;">
+        <span id="qrStickerStatusMsg" class="small muted"></span>
+        <button type="button" id="qrGeneratePdfBtn" style="padding:8px 16px;font-size:12.5px;font-weight:800;">📄 Download QR Sticker PDF</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- QR PHYSICAL INVENTORY SCANNER MODAL (CAMERA + USB/BLUETOOTH SCANNER) -->
+  <div id="qrScanModal" class="calc-modal hidden" role="dialog" aria-modal="true" aria-label="QR Physical Inventory Scanner">
+    <div class="calc-modal-sheet" style="max-width:720px;background:#11161d;border:1px solid #2b3545;padding:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+        <div>
+          <h3 style="margin:0;color:#86efac;font-size:15.5px;">📷 QR Physical Inventory Scanner</h3>
+          <div id="qrScanBranchSub" class="small muted">Scan QR stickers with Phone Camera or USB/Bluetooth Scanner</div>
+        </div>
+        <button type="button" id="closeQrScanModalBtn" class="secondary" style="padding:5px 10px;font-size:12px;min-height:0;">✕</button>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:10px;">
+        <div>
+          <label class="small muted" for="qrScanScopeSelect">COUNT SCOPE</label>
+          <select id="qrScanScopeSelect" style="width:100%;padding:6px 8px;font-size:12px;">
+            <option value="repo">🟠 Repo Units (In Inv.)</option>
+            <option value="brandnew">📱 Brand New Cellphones</option>
+            <option value="deposited">⏳ Deposited Units</option>
+            <option value="accessories">🎧 Accessories</option>
+          </select>
+        </div>
+        <div>
+          <label class="small muted" for="qrScanActionMode">SCAN ACTION</label>
+          <select id="qrScanActionMode" style="width:100%;padding:6px 8px;font-size:12px;">
+            <option value="count">📋 Verify On-Hand Count</option>
+            <option value="mark_sold">✅ Quick Mark Repo as Sold</option>
+          </select>
+        </div>
+        <div style="display:flex;align-items:flex-end;gap:6px;">
+          <button type="button" id="qrToggleCameraBtn" style="flex:1;padding:7px 10px;font-size:12px;font-weight:800;">📷 Start Camera</button>
+        </div>
+      </div>
+
+      <div id="qrCameraWrap" class="hidden" style="position:relative;margin-bottom:10px;border-radius:12px;overflow:hidden;border:1.5px solid rgba(52,211,153,0.55);background:#000;max-height:260px;">
+        <video id="qrCameraVideo" playsinline muted style="width:100%;max-height:260px;object-fit:cover;display:block;"></video>
+        <div style="position:absolute;inset:0;pointer-events:none;display:flex;align-items:center;justify-content:center;">
+          <div style="width:168px;height:168px;border:2.5px solid #4ade80;border-radius:14px;box-shadow:0 0 0 9999px rgba(0,0,0,0.38);"></div>
+        </div>
+        <canvas id="qrCameraCanvas" class="hidden"></canvas>
+      </div>
+
+      <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+        <input type="text" id="qrScanManualInput" placeholder="USB/Bluetooth scanner auto-reads here (or paste QR code &amp; press Enter)..." autocomplete="off" style="flex:1;padding:7px 10px;font-size:12px;" />
+        <button type="button" id="qrScanManualSubmitBtn" class="secondary" style="padding:7px 12px;font-size:12px;">Verify</button>
+      </div>
+
+      <div id="qrScanFeedbackBanner" class="hidden" style="padding:8px 11px;border-radius:9px;margin-bottom:10px;font-size:12px;font-weight:700;"></div>
+
+      <div id="qrScanKpiRow" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px;"></div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+        <div id="qrScanFilterTabs" style="display:flex;gap:5px;flex-wrap:wrap;">
+          <button type="button" class="secondary qr-scan-ftab active" data-qrf="missing" style="padding:4px 9px;font-size:11px;min-height:0;">❌ Not Scanned</button>
+          <button type="button" class="secondary qr-scan-ftab" data-qrf="verified" style="padding:4px 9px;font-size:11px;min-height:0;">✅ Verified</button>
+          <button type="button" class="secondary qr-scan-ftab" data-qrf="issues" style="padding:4px 9px;font-size:11px;min-height:0;">⚠️ Mismatches</button>
+          <button type="button" class="secondary qr-scan-ftab" data-qrf="all" style="padding:4px 9px;font-size:11px;min-height:0;">All</button>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="qrExportAuditPdfBtn" class="secondary" style="padding:4px 10px;font-size:11.5px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;">📄 Audit PDF</button>
+          <button type="button" id="qrResetScanBtn" class="secondary" style="padding:4px 10px;font-size:11.5px;min-height:0;">🔄 Reset</button>
+        </div>
+      </div>
+
+      <div id="qrScanListWrap" style="max-height:36vh;overflow-y:auto;border:1px solid #243040;border-radius:9px;padding:6px;background:#0d1218;display:grid;gap:5px;"></div>
+    </div>
+  </div>
+
   <!-- PRE-ORDER UNIT MODAL -->
   <div id="preOrderModal" class="calc-modal hidden" role="dialog" aria-modal="true">
     <div class="calc-modal-sheet" style="max-width:480px;background:#11151b;border:1px solid #a855f7;padding:16px;">
@@ -2468,5 +2592,6 @@
 
   <script src="/math-core.js"></script>
   <script src="/app.js"></script>
+  <script defer src="/qr-inventory.js"></script>
 </body>
 </html>

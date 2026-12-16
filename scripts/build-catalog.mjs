@@ -1631,7 +1631,7 @@ async function main() {
   fs.rmSync(distDir, { recursive: true, force: true });
   fs.mkdirSync(path.join(distDir, 'data'), { recursive: true });
 
-  for (const file of ['styles.css', 'math-core.js', 'sw.js', 'catalog.js', 'app.js', 'ab-logo.png', 'ab-logo-square.png', 'manifest.webmanifest']) {
+  for (const file of ['styles.css', 'math-core.js', 'sw.js', 'qr-inventory.js', 'catalog.js', 'app.js', 'ab-logo.png', 'ab-logo-square.png', 'manifest.webmanifest']) {
     if (fs.existsSync(path.join(publicDir, file))) {
       fs.copyFileSync(path.join(publicDir, file), path.join(distDir, file));
     }
@@ -2324,6 +2324,7 @@ async function main() {
       .replace(/src="\/ab-logo-square\.png"/g, 'src="../ab-logo-square.png"')
       .replace(/src="\/ab-logo\.png"/g, 'src="../ab-logo.png"')
       .replace(/src="\/math-core\.js"/g, `src="../math-core.js?v=${cacheBust}"`)
+      .replace(/src="\/qr-inventory\.js"/g, `src="../qr-inventory.js?v=${cacheBust}"`)
       .replace(/src="\/app\.js"/g, `src="../app.js?v=${cacheBust}"`);
     const adminHtmlWithMode = adminHtml.replace('<script src="../app.js', '<script>window.AB_PORTAL_MODE="admin";</script><script src="../app.js');
     const staffHtml = adminHtml

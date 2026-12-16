@@ -14,6 +14,7 @@ for (const rel of [
   'scripts/build-catalog.mjs',
   'public/math-core.js',
   'public/sw.js',
+  'public/qr-inventory.js',
   'public/app.js',
   'public/catalog.js',
 ]) {
@@ -95,9 +96,36 @@ for (const id of [
   'quotaFinalReportBtn', 'quotaFinalReportModal', 'adminActionAlertsBar',
   'cfClosingCardBtn', 'cashierClosingCardBtn', 'eodClosingModal', 'eodClosingCard',
   'syncHealthPillBtn', 'syncHealthModal', 'forceLiveSyncNowBtn',
+  'openQrStickersBtn', 'openQrScanCountBtn', 'repoQrStickersBtn', 'repoQrScanBtn',
+  'qrStickerModal', 'qrScanModal',
 ]) {
   assert(indexHtml.includes(`id="${id}"`), `index.html missing #${id}`);
 }
+assert(indexHtml.includes('qrcode.min.js') && indexHtml.includes('/qr-inventory.js'), 'index.html loads qrcode generator and qr-inventory.js');
+assert(buildMjs.includes("'qr-inventory.js'"), 'build-catalog.mjs bundles qr-inventory.js');
+
+// Unit test QR inventory payload encode/parse (unique per unit)
+const qrSrc = fs.readFileSync(path.join(rootDir, 'public/qr-inventory.js'), 'utf8');
+const qrSandbox = { String, Number, Date, Set, Array, Object, Math, globalThis: {} };
+qrSandbox.globalThis = qrSandbox;
+vm.runInNewContext(qrSrc, qrSandbox);
+const qrApi = qrSandbox.ABQrInventory;
+assert(qrApi && typeof qrApi.encodeQrPayload === 'function' && typeof qrApi.parseQrPayload === 'function', 'qr-inventory.js exports ABQrInventory');
+const repoCode = qrApi.encodeQrPayload('repo', { branchId: 'br-molave', accountNo: 'MO-629-10-26', repoDate: '2026-11-30' });
+assert.equal(repoCode, 'ABG|R|br-molave|MO-629-10-26|2026-11-30');
+const parsedRepo = qrApi.parseQrPayload(repoCode);
+assert.equal(parsedRepo.kind, 'repo');
+assert.equal(parsedRepo.repoKey, 'br-molave::MO-629-10-26::2026-11-30');
+const unit1 = qrApi.encodeQrPayload('unit', { productId: 'p-123', serial: '1216-01' });
+const unit2 = qrApi.encodeQrPayload('unit', { productId: 'p-123', serial: '1216-02' });
+assert.notEqual(unit1, unit2, 'Unique per-unit Brand New stickers have distinct payloads');
+const parsedU1 = qrApi.parseQrPayload(unit1);
+assert.equal(parsedU1.kind, 'unit');
+assert.equal(parsedU1.productId, 'p-123');
+assert.equal(parsedU1.serial, '1216-01');
+const parsedDep = qrApi.parseQrPayload(qrApi.encodeQrPayload('deposited', { branchId: 'br-molave', accountNo: 'MO-492-08-26' }));
+assert.equal(parsedDep.kind, 'deposited');
+assert.equal(parsedDep.depKey, 'br-molave::MO-492-08-26');
 assert(indexHtml.includes('value="missing_cost"'), 'index.html includes Missing Cost stock view');
 assert(appJs.includes('computeBranchMonthlyQuotaReport') && appJs.includes('PROMISES_TODAY') && appJs.includes('renderAdminActionAlerts') && appJs.includes('invAutoFillCostsBtn'), 'app.js wires Final Report, CI Promises Due Today, Manager Alerts, and Missing-Cost auto-fill');
 assert(appJs.includes('computeEodClosingSummary') && appJs.includes('openSyncHealthModal') && appJs.includes('serviceWorker.register'), 'app.js wires EOD Closing Card, Sync Health popup, and Service Worker registration');
