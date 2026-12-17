@@ -101,16 +101,22 @@ for (const id of [
 ]) {
   assert(indexHtml.includes(`id="${id}"`), `index.html missing #${id}`);
 }
-assert(indexHtml.includes('qrcode.min.js') && indexHtml.includes('/qr-inventory.js'), 'index.html loads qrcode generator and qr-inventory.js');
-assert(buildMjs.includes("'qr-inventory.js'"), 'build-catalog.mjs bundles qr-inventory.js');
+assert(indexHtml.includes('qrcode.min.js') && indexHtml.includes('/vendor/qrcode.min.js') && indexHtml.includes('/qr-inventory.js'), 'index.html loads local vendor qrcode generator and qr-inventory.js');
+assert(buildMjs.includes("'qr-inventory.js'") && buildMjs.includes('vendor'), 'build-catalog.mjs bundles qr-inventory.js and offline vendor scripts');
+const swJs = fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8');
+assert(swJs.includes('/vendor/jsQR.min.js') && swJs.includes('/vendor/qrcode.min.js') && swJs.includes('/qr-inventory.js'), 'sw.js precaches offline QR scripts');
+assert(fs.existsSync(path.join(rootDir, 'public/vendor/qrcode.min.js')) && fs.existsSync(path.join(rootDir, 'public/vendor/jsQR.min.js')), 'Offline vendor scripts exist locally');
 
-// Unit test QR inventory payload encode/parse (unique per unit)
+// Unit test QR inventory payload encode/parse & hardened security architecture
 const qrSrc = fs.readFileSync(path.join(rootDir, 'public/qr-inventory.js'), 'utf8');
 const qrSandbox = { Map, Set, Array, Object, Math, String, Number, Date, globalThis: {} };
 qrSandbox.globalThis = qrSandbox;
 vm.runInNewContext(qrSrc, qrSandbox);
 const qrApi = qrSandbox.ABQrInventory;
 assert(qrApi && typeof qrApi.encodeQrPayload === 'function' && typeof qrApi.parseQrPayload === 'function', 'qr-inventory.js exports ABQrInventory');
+
+// Cryptographic SHA-256 test vector + v1 legacy + v2 signed payloads
+assert.equal(qrApi.sha256Hex('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'Pure-JS SHA-256 matches FIPS standard vector');
 const repoCode = qrApi.encodeQrPayload('repo', { branchId: 'br-molave', accountNo: 'MO-629-10-26', repoDate: '2026-11-30' });
 assert.equal(repoCode, 'ABG|R|br-molave|MO-629-10-26|2026-11-30');
 const parsedRepo = qrApi.parseQrPayload(repoCode);
@@ -126,6 +132,75 @@ assert.equal(parsedU1.serial, '1216-01');
 const parsedDep = qrApi.parseQrPayload(qrApi.encodeQrPayload('deposited', { branchId: 'br-molave', accountNo: 'MO-492-08-26' }));
 assert.equal(parsedDep.kind, 'deposited');
 assert.equal(parsedDep.depKey, 'br-molave::MO-492-08-26');
+
+// Hardened v2 security tests: signature verification, tamper blocking, strict signed mode, branch lock, batch allocation & voiding
+const reg0 = qrApi.defaultQrRegistry();
+const signedUnit = qrApi.encodeQrPayload('unit', { signed: true, batchId: '1217-1', branchId: 'br-molave', productId: 'p-908', serial: '1' });
+const parsedSigned = qrApi.parseQrPayload(signedUnit);
+assert.equal(parsedSigned.version, 2);
+assert.equal(parsedSigned.sigValid, true);
+assert.equal(parsedSigned.branchId, 'br-molave');
+assert.equal(qrApi.verifyQrSecurity(parsedSigned, reg0, { expectedBranchId: 'br-molave', expectedScope: 'brandnew' }).ok, true);
+
+// Tampered signature or modified SKU fails immediately
+const forgedUnit = signedUnit.replace('p-908', 'p-999');
+const parsedForged = qrApi.parseQrPayload(forgedUnit);
+assert.equal(parsedForged.sigValid, false);
+assert.equal(parsedForged.tampered, true);
+assert.equal(qrApi.verifyQrSecurity(parsedForged, reg0, { expectedBranchId: 'br-molave' }).code, 'TAMPERED_SIG');
+
+// Cross-branch lock blocks Molave unit inside Tambulig scanner
+assert.equal(qrApi.verifyQrSecurity(parsedSigned, reg0, { expectedBranchId: 'br-tambulig', expectedScope: 'brandnew' }).code, 'WRONG_BRANCH');
+
+// Strict signed-only blocks v1 unsigned QRs while allowing v2 signed QRs
+const strictReg = { ...reg0, settings: { ...reg0.settings, strictSignedOnly: true } };
+assert.equal(qrApi.verifyQrSecurity(parsedU1, strictReg, { expectedBranchId: 'br-molave' }).code, 'UNSIGNED_BLOCKED');
+assert.equal(qrApi.verifyQrSecurity(parsedSigned, strictReg, { expectedBranchId: 'br-molave' }).ok, true);
+
+// Same-day reprint batch allocation + printer jam partial void (#4..#6) + replacement batch (#7..#9)
+const alloc1 = qrApi.allocateStickerBatch(reg0, [
+  { id: 'p-908::br-molave', productId: 'p-908', kind: 'unit', branchId: 'br-molave', branchName: 'Molave', label: 'Infinix Smart 20', tag: 'INFINIX-908', badge: 'NEW', printQty: 6 },
+], { todayIso: '2026-12-17', scope: 'brandnew' });
+assert.equal(alloc1.stickers.length, 6);
+assert.equal(alloc1.batch.batchId, '1217-1');
+assert.equal(alloc1.registry.nextUnitSerials['brandnew::br-molave::p-908'], 6);
+const voidRes = qrApi.applyBatchVoidToRegistry(alloc1.registry, '1217-1', { startSerial: 4, endSerial: 6, reason: 'Printer jammed at #4' });
+assert.equal(voidRes.voidedCount, 3);
+assert.equal(voidRes.batch.status, 'partial_void');
+const activeStats = qrApi.getActivePrintedStatsByKey(voidRes.registry);
+assert.equal(activeStats['brandnew::br-molave::p-908'], 3, 'Voiding #4-#6 leaves 3 active stickers');
+const alloc2 = qrApi.allocateStickerBatch(voidRes.registry, [
+  { id: 'p-908::br-molave', productId: 'p-908', kind: 'unit', branchId: 'br-molave', branchName: 'Molave', label: 'Infinix Smart 20', tag: 'INFINIX-908', badge: 'NEW', printQty: 3 },
+], { todayIso: '2026-12-17', scope: 'brandnew' });
+assert.equal(alloc2.batch.batchId, '1217-2');
+assert.equal(alloc2.stickers.length, 3);
+const p3 = qrApi.parseQrPayload(alloc1.stickers[2].payload);
+const p4 = qrApi.parseQrPayload(alloc1.stickers[3].payload);
+const p7 = qrApi.parseQrPayload(alloc2.stickers[0].payload);
+assert.equal(p7.serial, '7', 'Replacement stickers start uniquely at #7 even on same day');
+assert.equal(qrApi.verifyQrSecurity(p3, alloc2.registry, { expectedBranchId: 'br-molave' }).ok, true);
+assert.equal(qrApi.verifyQrSecurity(p4, alloc2.registry, { expectedBranchId: 'br-molave' }).code, 'VOIDED_STICKER');
+assert.equal(qrApi.verifyQrSecurity(p7, alloc2.registry, { expectedBranchId: 'br-molave' }).ok, true);
+
+// Superseded Repo generation invalidates Gen 1 when Gen 2 is issued
+const supRepo1 = qrApi.allocateStickerBatch(reg0, [
+  { id: 'r1', altId: 'br-molave::MO-1::2026-11-30', baseUnitKey: 'br-molave::MO-1', kind: 'repo', branchId: 'br-molave', accountNo: 'MO-1', repoDate: '2026-11-30', label: 'Repo Phone', tag: 'MO-1', badge: 'REPO' },
+], { todayIso: '2026-12-17', scope: 'repo' });
+const supRepo2 = qrApi.allocateStickerBatch(supRepo1.registry, [
+  { id: 'r1', altId: 'br-molave::MO-1::2026-11-30', baseUnitKey: 'br-molave::MO-1', kind: 'repo', branchId: 'br-molave', accountNo: 'MO-1', repoDate: '2026-11-30', label: 'Repo Phone', tag: 'MO-1', badge: 'REPO' },
+], { todayIso: '2026-12-17', scope: 'repo', supersedeOld: true });
+const parsedR1 = qrApi.parseQrPayload(supRepo1.stickers[0].payload);
+const parsedR2 = qrApi.parseQrPayload(supRepo2.stickers[0].payload);
+assert.equal(qrApi.verifyQrSecurity(parsedR1, supRepo2.registry, { expectedBranchId: 'br-molave' }).code, 'SUPERSEDED_STICKER');
+assert.equal(qrApi.verifyQrSecurity(parsedR2, supRepo2.registry, { expectedBranchId: 'br-molave' }).ok, true);
+
+// Multi-phone scan merge preserves scans from both devices without loss
+const mergedPhones = qrApi.mergeScanPayloads(
+  { sessionId: 'S1', startedAt: '2026-12-17T08:00:00Z', verifiedRepos: { 'br-molave::A1': { dev: 'P1' } }, verifiedUnits: { 'p-1': { 'br-molave#B1#1': { dev: 'P1' } } }, issues: [] },
+  { sessionId: 'S1', startedAt: '2026-12-17T08:00:00Z', verifiedRepos: { 'br-molave::A2': { dev: 'P2' } }, verifiedUnits: { 'p-1': { 'br-molave#B1#2': { dev: 'P2' } } }, issues: [] }
+);
+assert.equal(Object.keys(mergedPhones.verifiedRepos).length, 2);
+assert.equal(Object.keys(mergedPhones.verifiedUnits['p-1']).length, 2);
 
 // Side-by-side per-brand & per-model focus & grouping tests
 assert(appJs.includes('inv-item-qr-btn') && appJs.includes('brand-qr-btn') && appJs.includes('repo-row-qr-btn'), 'app.js renders side-by-side QR buttons per model, brand, deposited unit, and repo row');

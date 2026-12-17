@@ -20793,6 +20793,7 @@ async function collectFullBackupPayload() {
     const d1Keys = [
       'branch_followups', 'branch_quotas', 'repo_lifecycle', 'repo_amort_adj', 'deposit_dates',
       'cf_online_adj', 'cf_remittances', 'order_funds', 'equity_snapshots', 'product_photos',
+      'qr_sticker_registry', 'qr_audit_history',
     ];
     const d1Entries = await Promise.all(
       d1Keys.map(async (k) => [k, await fetchWorkerState(k, true).catch(() => null)])

@@ -1,4 +1,4 @@
-const SW_CACHE = 'ab-gadgetz-shell-v1';
+const SW_CACHE = 'ab-gadgetz-shell-v2';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -6,6 +6,9 @@ self.addEventListener('install', (event) => {
       cache.addAll([
         '/styles.css',
         '/math-core.js',
+        '/qr-inventory.js',
+        '/vendor/qrcode.min.js',
+        '/vendor/jsQR.min.js',
         '/ab-logo-square.png',
         '/manifest.webmanifest',
       ]).catch(() => {})

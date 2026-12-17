@@ -1645,6 +1645,15 @@ async function main() {
       if (fs.statSync(fp).isFile()) fs.copyFileSync(fp, path.join(destImgDir, f));
     }
   }
+  const srcVendorDir = path.join(publicDir, 'vendor');
+  if (fs.existsSync(srcVendorDir)) {
+    const destVendorDir = path.join(distDir, 'vendor');
+    fs.mkdirSync(destVendorDir, { recursive: true });
+    for (const f of fs.readdirSync(srcVendorDir)) {
+      const fp = path.join(srcVendorDir, f);
+      if (fs.statSync(fp).isFile()) fs.copyFileSync(fp, path.join(destVendorDir, f));
+    }
+  }
 
   const rawHtml = fs.readFileSync(path.join(publicDir, 'catalog.html'), 'utf8');
   const photoOverridesPath = path.join(publicDir, 'product-photos.json');
@@ -2324,6 +2333,7 @@ async function main() {
       .replace(/src="\/ab-logo-square\.png"/g, 'src="../ab-logo-square.png"')
       .replace(/src="\/ab-logo\.png"/g, 'src="../ab-logo.png"')
       .replace(/src="\/math-core\.js"/g, `src="../math-core.js?v=${cacheBust}"`)
+      .replace(/src="\/vendor\/qrcode\.min\.js"/g, `src="../vendor/qrcode.min.js?v=${cacheBust}"`)
       .replace(/src="\/qr-inventory\.js"/g, `src="../qr-inventory.js?v=${cacheBust}"`)
       .replace(/src="\/app\.js"/g, `src="../app.js?v=${cacheBust}"`);
     const adminHtmlWithMode = adminHtml.replace('<script src="../app.js', '<script>window.AB_PORTAL_MODE="admin";</script><script src="../app.js');
