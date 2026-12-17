@@ -16308,6 +16308,7 @@ function openQuotaFinalReportModal(branchId = '', ym = '') {
   qfrState.ym = ym || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
   qfrState.cleanMode = false;
   modal.classList.remove('hidden');
+  modal.scrollTop = 0;
   syncCloudKvState('quota_final_history', 'ab_quota_final_history_v1', {
     onApplied: () => {
       if (!modal.classList.contains('hidden')) renderQuotaFinalReportModal();
@@ -22642,6 +22643,7 @@ async function openEodClosingModal(branchId = '', dateIso = '') {
   eodState.date = dateIso || document.getElementById('cfStart')?.value || todayStr;
   eodState.cleanMode = false;
   modal.classList.remove('hidden');
+  modal.scrollTop = 0;
 
   if (!state.salesFullCache) {
     if (cardEl) cardEl.innerHTML = '<div class="muted small" style="padding:24px;text-align:center;">Loading daily cash flow summary...</div>';

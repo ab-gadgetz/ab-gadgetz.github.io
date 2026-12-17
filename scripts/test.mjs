@@ -146,7 +146,7 @@ assert(indexHtml.includes('value="missing_cost"'), 'index.html includes Missing 
 assert(appJs.includes('computeBranchMonthlyQuotaReport') && appJs.includes('PROMISES_TODAY') && appJs.includes('renderAdminActionAlerts') && appJs.includes('invAutoFillCostsBtn'), 'app.js wires Final Report, CI Promises Due Today, Manager Alerts, and Missing-Cost auto-fill');
 assert(appJs.includes('computeEodClosingSummary') && appJs.includes('openSyncHealthModal') && appJs.includes('serviceWorker.register'), 'app.js wires EOD Closing Card, Sync Health popup, and Service Worker registration');
 assert(buildMjs.includes("'sw.js'"), 'build-catalog.mjs bundles sw.js');
-assert(stylesCss.includes('.qfr-modal.qfr-clean'), 'styles.css includes full-screen screenshot styles');
+assert(stylesCss.includes('.qfr-modal.qfr-clean') && stylesCss.includes('env(safe-area-inset-top'), 'styles.css includes full-screen screenshot styles with iPhone safe-area padding');
 
 // Unit test computeEodClosingSummary
 const eodMatch = appJs.match(/function computeEodClosingSummary[\s\S]*?\r?\n\}/);

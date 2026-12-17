@@ -632,7 +632,7 @@ button.danger { background: #a33a35; color: #fff; }
     font-size: 12px;
   }
   body {
-    padding: 8px 8px calc(76px + env(safe-area-inset-bottom));
+    padding: max(8px, calc(env(safe-area-inset-top, 0px) + 4px)) max(8px, env(safe-area-inset-right, 0px)) calc(76px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
     -webkit-tap-highlight-color: transparent;
   }
   .brand-head { padding: 2px 6px 8px; }
@@ -698,13 +698,15 @@ button.danger { background: #a33a35; color: #fff; }
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px;
+  padding: max(12px, calc(env(safe-area-inset-top, 0px) + 6px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, calc(env(safe-area-inset-bottom, 0px) + 6px)) max(12px, env(safe-area-inset-left, 0px));
+  overscroll-behavior: contain;
 }
 .calc-modal-sheet {
   width: 100%;
   max-width: 620px;
-  max-height: 90vh;
+  max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px);
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   background: var(--panel);
   border: 1px solid var(--gold);
   border-radius: 16px;
@@ -2704,12 +2706,19 @@ body.role-cashier input[type="date"] {
 
 /* Final Monthly Quota Report Modal (Mobile Full-Screen Screenshot Ready) */
 .qfr-modal {
-  padding: 10px !important;
-  align-items: flex-start !important;
-  justify-content: center;
+  display: block !important;
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100%;
+  height: 100dvh;
+  padding: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)) max(10px, env(safe-area-inset-right, 0px)) max(24px, calc(env(safe-area-inset-bottom, 0px) + 16px)) max(10px, env(safe-area-inset-left, 0px)) !important;
   overflow-y: auto;
-  background: rgba(6, 9, 14, 0.92) !important;
+  -webkit-overflow-scrolling: touch;
+  background: #090d12 !important;
   z-index: 1200;
+}
+.qfr-modal.hidden {
+  display: none !important;
 }
 .qfr-shell {
   width: 100%;
@@ -2727,8 +2736,7 @@ body.role-cashier input[type="date"] {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  position: sticky;
-  top: 0;
+  position: relative;
   z-index: 5;
 }
 .qfr-nav-row {
@@ -2785,8 +2793,8 @@ body.role-cashier input[type="date"] {
 }
 .qfr-exit-clean-btn {
   position: fixed;
-  top: 8px;
-  right: 8px;
+  top: max(12px, calc(env(safe-area-inset-top, 0px) + 6px));
+  right: max(10px, calc(env(safe-area-inset-right, 0px) + 8px));
   z-index: 1210;
   background: rgba(15, 23, 42, 0.72);
   color: #cbd5e1;
@@ -2811,14 +2819,15 @@ body.role-cashier input[type="date"] {
   font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
 }
 .qfr-modal.qfr-clean {
-  padding: 0 !important;
+  display: block !important;
+  padding: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)) max(8px, env(safe-area-inset-right, 0px)) max(24px, calc(env(safe-area-inset-bottom, 0px) + 14px)) max(8px, env(safe-area-inset-left, 0px)) !important;
   background: #0e131a !important;
 }
 .qfr-modal.qfr-clean .qfr-shell {
   max-width: 440px;
-  min-height: 100dvh;
-  justify-content: center;
-  padding: 8px;
+  min-height: auto;
+  margin: 0 auto;
+  padding: 0;
 }
 .qfr-modal.qfr-clean .qfr-controls-bar {
   display: none !important;
@@ -2949,7 +2958,7 @@ body.role-cashier input[type="date"] {
 }
 @media (max-width: 520px) {
   .qfr-modal {
-    padding: 4px !important;
+    padding: max(14px, calc(env(safe-area-inset-top, 0px) + 10px)) max(6px, env(safe-area-inset-right, 0px)) max(24px, calc(env(safe-area-inset-bottom, 0px) + 14px)) max(6px, env(safe-area-inset-left, 0px)) !important;
   }
   .qfr-card {
     border-radius: 14px;
