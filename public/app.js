@@ -3593,6 +3593,7 @@ function renderModelCard(item, visibleBranches) {
           : `<span>SRP: <strong style="color:var(--gold-bright);font-size:12.5px;">${fmtCurrency(item.base_price)}</strong></span>`}
         ${isAdmin ? `<span>Cost: <strong style="color:var(--green);">${item.cost_price > 0 ? fmtCurrency(item.cost_price) : '—'}</strong></span>` : ''}
         ${isCashier && !isFreebie ? `<span style="color:var(--green);">Cash: <strong>${fmtCurrency(cashPrice)}</strong> <span style="color:var(--gold);margin-left:4px;">Options ›</span></span>` : ''}
+        ${item.scopedAvail > 0 ? `<button type="button" class="secondary inv-item-qr-btn" data-qr-scope="${(item.product_type || 'Cellphones') === 'Accessories' ? 'accessories' : 'brandnew'}" data-qr-id="${item.id}" style="padding:2px 7px;font-size:10.5px;min-height:0;margin-left:auto;border-color:rgba(214,190,122,0.55);color:#dfd09b;" title="Print unique QR stickers for ${String(item.model || item.name || '').replace(/"/g, '&quot;')}">🏷️ QR</button>` : ''}
       </div>
       ${lifecycleBadge}
     </div>
@@ -3853,14 +3854,17 @@ function renderInventory() {
           <div class="shopee-title"><img src="${LOGO_SQUARE_SRC}" alt="Logo" class="shopee-mall-logo" />${item.model || item.name}</div>
           <div>
             ${isFreebie
-              ? `<div class="shopee-price-row"><span class="shopee-price-main" style="color:var(--green);">FREEBIE</span></div>`
+              ? `<div class="shopee-price-row"><span class="shopee-price-main" style="color:var(--green);">FREEBIE</span>${item.scopedAvail > 0 ? `<button type="button" class="secondary inv-item-qr-btn" data-qr-scope="${isPhone ? 'brandnew' : 'accessories'}" data-qr-id="${item.id}" style="padding:1px 6px;font-size:10px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;">🏷️ QR</button>` : ''}</div>`
               : `<div class="shopee-price-row">
                   <span class="shopee-price-main">${fmtCurrency(cashPrice)}</span>
                   <span class="shopee-discount-pill">-${cashPct}% Cash</span>
                 </div>
                 <div class="shopee-srp-sub">
                   <span>SRP ${fmtCurrency(item.base_price)}</span>
-                  <span style="color:var(--gold);">Installment ›</span>
+                  <span style="display:inline-flex;align-items:center;gap:5px;">
+                    ${item.scopedAvail > 0 ? `<button type="button" class="secondary inv-item-qr-btn" data-qr-scope="${isPhone ? 'brandnew' : 'accessories'}" data-qr-id="${item.id}" style="padding:1px 6px;font-size:10px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;" title="Print QR stickers for this model">🏷️ QR</button>` : ''}
+                    <span style="color:var(--gold);">Terms ›</span>
+                  </span>
                 </div>`}
           </div>
         </div>
@@ -3970,12 +3974,17 @@ function renderInventory() {
             : list.map((item) => renderModelCard(item, visibleBranches)).join('')
           : '';
 
+        const brandQrControl = units > 0 && brand !== 'FREEBIES'
+          ? `<button type="button" class="secondary brand-qr-btn" data-qr-brand="${brand}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;" onclick="event.stopPropagation()" title="Print QR stickers for all ${brand} models">🏷️ QR</button>`
+          : '';
+
         return `
           <div class="brand-group ${isExpanded ? 'expanded' : ''}">
             <button type="button" class="brand-tile" data-brand="${brand}" style="--brand-accent:${theme.accent};--brand-bg:${theme.bg};">
               <span class="brand-tile-name" style="${theme.style}">${theme.label}</span>
-              <span style="display:flex;align-items:center;gap:12px;">
+              <span style="display:flex;align-items:center;gap:10px;">
                 ${selectAllControl}
+                ${brandQrControl}
                 <span class="brand-tile-meta">${fmtNum(list.length)} models • ${fmtNum(units)} units ${isExpanded ? '▲' : '▼'}</span>
               </span>
             </button>
@@ -4029,10 +4038,28 @@ function renderInventory() {
     });
   });
 
+  grid.querySelectorAll('.inv-item-qr-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const scope = btn.dataset.qrScope || 'brandnew';
+      const id = btn.dataset.qrId || '';
+      window.ABQrInventory?.openQrStickerModal(scope, { focusId: id });
+    });
+  });
+
+  grid.querySelectorAll('.brand-qr-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const br = btn.dataset.qrBrand || '';
+      const scope = selectedTypes.includes('Accessories') && !selectedTypes.includes('Cellphones') ? 'accessories' : 'brandnew';
+      window.ABQrInventory?.openQrStickerModal(scope, { focusBrand: br });
+    });
+  });
+
   if (isAdmin) {
     grid.querySelectorAll('.model-card[data-admin-photo-id]').forEach((card) => {
       card.addEventListener('click', (e) => {
-        if (e.target.closest('.model-select-chk')) return;
+        if (e.target.closest('.model-select-chk') || e.target.closest('.inv-item-qr-btn')) return;
         openAdminPhotoModal(card.dataset.adminPhotoId);
       });
     });
@@ -4040,7 +4067,8 @@ function renderInventory() {
 
   if (isCashier) {
     grid.querySelectorAll('[data-inv-calc-id]').forEach((card) => {
-      card.addEventListener('click', async () => {
+      card.addEventListener('click', async (e) => {
+        if (e.target.closest('.inv-item-qr-btn')) return;
         const item = filteredScoped.find((x) => x.id === card.dataset.invCalcId);
         if (!item) return;
         const branchObj = visibleBranches[0] || { id: 'br-molave', name: 'Molave', cash_discount_pct: 5 };
@@ -4090,7 +4118,7 @@ function renderInventory() {
 
   grid.querySelectorAll('.dep-inv-open-repo').forEach((el) => {
     el.addEventListener('click', (e) => {
-      if (e.target.closest('.dep-inv-date-btn')) return;
+      if (e.target.closest('.dep-inv-date-btn') || e.target.closest('.inv-item-qr-btn')) return;
       if (state.userRole === 'CASHIER') {
         switchTab('repos');
       } else {
@@ -18765,6 +18793,7 @@ function renderDepositedInvCardsHtml(depRows) {
             <span>Bal Due: <strong style="color:#fbbf24;">${fmtCurrency(r.balance)}</strong></span>
             <span>Est. Repo Cash: <strong style="color:var(--green);">${fmtCurrency(r.cashPrice)}</strong></span>
             <button type="button" class="secondary dep-inv-date-btn" data-dep-key="${r.depKey}" data-dep-date="${r.depositDate || ''}" data-label="${r.cleanModel.replace(/"/g, '&quot;')}" style="padding:2px 7px;font-size:10.5px;min-height:0;">📅 ${r.depositDate || 'Set Date'}</button>
+            <button type="button" class="secondary inv-item-qr-btn" data-qr-scope="deposited" data-qr-id="${r.depKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;" title="Print unique QR sticker for this deposited unit">🏷️ QR</button>
           </div>
         </div>
       `;
@@ -19196,6 +19225,7 @@ async function renderRepoPricingTool() {
               <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
                 ${stageBadge}
                 <button type="button" class="secondary repo-calc-open" data-repo-key="${r.repoKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:var(--gold);color:var(--gold-bright);" title="Show brand photo & installment terms (4/6/9/12 mos)">📲 Terms</button>
+                <button type="button" class="secondary repo-row-qr-btn" data-qr-id="${r.repoKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;" title="Print unique QR sticker for this exact Repo unit">🏷️ QR</button>
                 ${isOwnerView && assets.photoTargetId ? `<button type="button" class="secondary repo-photo-edit" data-pid="${assets.photoTargetId}" style="padding:2px 6px;font-size:10.5px;min-height:0;" title="Upload/edit unit photo">📷</button>` : ''}
               </div>
             </td>
@@ -19242,6 +19272,13 @@ async function renderRepoPricingTool() {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (btn.dataset.pid && typeof openAdminPhotoModal === 'function') openAdminPhotoModal(btn.dataset.pid);
+    });
+  });
+
+  tbody.querySelectorAll('.repo-row-qr-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (btn.dataset.qrId) window.ABQrInventory?.openQrStickerModal('repo', { focusId: btn.dataset.qrId });
     });
   });
 

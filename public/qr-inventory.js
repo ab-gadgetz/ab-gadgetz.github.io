@@ -79,6 +79,22 @@
       .replace(/[^\x20-\x7e]/g, '');
   }
 
+  const BRAND_ORDER = [
+    'infinix', 'tecno', 'realme', 'itel', 'redmi', 'vivo',
+    'honor', 'samsung', 'nubia', 'zte', 'poco', 'oppo', 'apple',
+  ];
+
+  function resolveStickerBrand(rawBrand, fallbackText = '') {
+    if (typeof canonAppRepoBrand === 'function') return canonAppRepoBrand(rawBrand, fallbackText);
+    const trimmed = String(rawBrand || '').trim();
+    if (trimmed) return trimmed;
+    const up = String(fallbackText || '').toUpperCase();
+    for (const b of BRAND_ORDER) {
+      if (up.includes(b.toUpperCase())) return b.charAt(0).toUpperCase() + b.slice(1);
+    }
+    return 'Other';
+  }
+
   function buildStickerCandidates(scope, branchFilter, mode = 'unique') {
     const out = [];
     const todayIso = typeof todayStr !== 'undefined' ? todayStr : new Date().toISOString().slice(0, 10);
@@ -95,8 +111,12 @@
         const rDate = String(r.repo_date || '').slice(0, 10);
         const cleanModel = String(r.item || '').replace(/ACCT\s*#.*$/i, '').replace(/\(REPO\)|\bREPO\b/gi, '').replace(/\s+/g, ' ').trim();
         const payload = encodeQrPayload('repo', { branchId: r.branch_id, accountNo: acct || cleanModel, repoDate: rDate });
+        const altId = typeof getRepoLifecycleKey === 'function' ? getRepoLifecycleKey(r) : `${r.branch_id}::${acct || cleanModel}::${rDate}`;
+        const brand = resolveStickerBrand('', cleanModel);
         out.push({
           id: payload,
+          altId,
+          brand,
           label: cleanModel || 'Repo Unit',
           sub: `REPO • ${BRANCH_NAMES[r.branch_id] || r.branch_id} • ${acct || rDate}`,
           tag: acct || rDate,
@@ -116,8 +136,12 @@
         const acct = String(d.account_no || '').trim().toUpperCase();
         const cleanModel = String(d.item || '').replace(/ACCT\s*#.*$/i, '').replace(/\s+/g, ' ').trim();
         const payload = encodeQrPayload('deposited', { branchId: d.branch_id, accountNo: acct || cleanModel });
+        const altId = typeof getDepositLifecycleKey === 'function' ? getDepositLifecycleKey(d) : `${d.branch_id}::${acct || cleanModel}`;
+        const brand = resolveStickerBrand('', cleanModel);
         out.push({
           id: payload,
+          altId,
+          brand,
           label: cleanModel || 'Deposited Unit',
           sub: `DEPOSITED • ${BRANCH_NAMES[d.branch_id] || d.branch_id} • ${acct}`,
           tag: acct,
@@ -143,6 +167,7 @@
       if (avail <= 0) continue;
       const bLabel = branchFilter ? (BRANCH_NAMES[branchFilter] || branchFilter) : 'All Branches';
       const title = String(it.name || it.model || '').trim();
+      const brand = String(it.brand || it.category || resolveStickerBrand('', title) || 'Other').trim();
       const skuTag = String(it.sku || it.id).trim();
       const stickers = [];
       if (mode === 'shelf') {
@@ -165,6 +190,8 @@
       }
       out.push({
         id: it.id,
+        altId: it.id,
+        brand,
         label: title,
         sub: `${bLabel} • ${avail} unit${avail === 1 ? '' : 's'} • ${skuTag}`,
         tag: skuTag,
@@ -273,7 +300,10 @@
 
   // --- Sticker Modal Controller ---
   let stickerCandidates = [];
+  let visibleStickerCandidates = [];
   const selectedStickerIds = new Set();
+  let stickerFocusId = '';
+  let stickerFocusBrand = '';
 
   async function ensureQrScopeDataLoaded(scope) {
     const jobs = [];
@@ -284,6 +314,31 @@
       jobs.push(typeof api === 'function' ? api('/api/inventory').then((inv) => { if (inv && typeof state !== 'undefined') state.inventory = inv; }).catch(() => {}) : Promise.resolve());
     }
     if (jobs.length) await Promise.all(jobs);
+  }
+
+  function filterStickerCandidates(candidates, { focusId = '', focusBrand = '', search = '' } = {}) {
+    return (candidates || []).filter((it) => {
+      if (focusId && it.id !== focusId && it.altId !== focusId) return false;
+      if (focusBrand && String(it.brand || '').toLowerCase() !== String(focusBrand || '').toLowerCase()) return false;
+      if (search && !`${it.brand || ''} ${it.label} ${it.sub} ${it.tag}`.toLowerCase().includes(search)) return false;
+      return true;
+    });
+  }
+
+  function groupStickersByBrand(list) {
+    const groups = new Map();
+    for (const it of list || []) {
+      const b = String(it.brand || 'Other').trim() || 'Other';
+      if (!groups.has(b)) groups.set(b, []);
+      groups.get(b).push(it);
+    }
+    return Array.from(groups.entries()).sort((a, b) => {
+      const ra = BRAND_ORDER.indexOf(a[0].toLowerCase());
+      const rb = BRAND_ORDER.indexOf(b[0].toLowerCase());
+      const oa = ra < 0 ? BRAND_ORDER.length : ra;
+      const ob = rb < 0 ? BRAND_ORDER.length : rb;
+      return oa - ob || a[0].localeCompare(b[0]);
+    });
   }
 
   function renderQrStickerModalList({ selectAllByDefault = false } = {}) {
@@ -302,10 +357,16 @@
     if (!listEl) return;
 
     stickerCandidates = buildStickerCandidates(scope, branchId, mode);
-    const visible = stickerCandidates.filter((it) => !q || `${it.label} ${it.sub} ${it.tag}`.toLowerCase().includes(q));
+    const visible = filterStickerCandidates(stickerCandidates, {
+      focusId: stickerFocusId,
+      focusBrand: stickerFocusBrand,
+      search: q,
+    });
+    visibleStickerCandidates = visible;
+
     if (selectAllByDefault) {
       selectedStickerIds.clear();
-      stickerCandidates.forEach((it) => selectedStickerIds.add(it.id));
+      visible.forEach((it) => selectedStickerIds.add(it.id));
     }
     const selAllChk = document.getElementById('qrStickerSelectAllChk');
     if (selAllChk) {
@@ -324,20 +385,64 @@
       if (metaEl) metaEl.textContent = `${selItems} item(s) • ${totalStickers} sticker(s)`;
     };
 
+    const focusBannerHtml = (stickerFocusId || stickerFocusBrand)
+      ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;background:rgba(214,190,122,0.14);border:1px solid rgba(214,190,122,0.5);margin-bottom:4px;font-size:11.5px;">
+           <span style="color:#f3e2a2;font-weight:700;">🎯 ${stickerFocusId ? `Focused Model: ${visible[0]?.label || stickerFocusId}` : `Brand Filter: ${stickerFocusBrand}`}</span>
+           <button type="button" id="qrStickerClearFocusBtn" class="secondary" style="padding:2px 8px;font-size:10.5px;min-height:0;">Show All</button>
+         </div>`
+      : '';
+
+    const renderRow = (it) => `
+      <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:7px;background:#141b24;border:1px solid #233041;cursor:pointer;margin:0;">
+        <span style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <input type="checkbox" class="qr-st-chk" data-id="${it.id.replace(/"/g, '&quot;')}" ${selectedStickerIds.has(it.id) ? 'checked' : ''} style="margin:0;width:15px;height:15px;flex-shrink:0;" />
+          <span style="min-width:0;">
+            <div style="font-size:12px;font-weight:700;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${it.label}</div>
+            <div style="font-size:10.5px;color:#94a3b8;">${it.sub}</div>
+          </span>
+        </span>
+        <span style="font-size:10.5px;font-weight:800;color:#dfd09b;white-space:nowrap;">${it.qty} QR</span>
+      </label>
+    `;
+
+    const groupedByBrand = groupStickersByBrand(visible);
     listEl.innerHTML = visible.length
-      ? visible.map((it) => `
-          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:7px;background:#141b24;border:1px solid #233041;cursor:pointer;margin:0;">
-            <span style="display:flex;align-items:center;gap:8px;min-width:0;">
-              <input type="checkbox" class="qr-st-chk" data-id="${it.id.replace(/"/g, '&quot;')}" ${selectedStickerIds.has(it.id) ? 'checked' : ''} style="margin:0;width:15px;height:15px;flex-shrink:0;" />
-              <span style="min-width:0;">
-                <div style="font-size:12px;font-weight:700;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${it.label}</div>
-                <div style="font-size:10.5px;color:#94a3b8;">${it.sub}</div>
-              </span>
-            </span>
-            <span style="font-size:10.5px;font-weight:800;color:#dfd09b;white-space:nowrap;">${it.qty} QR</span>
-          </label>
-        `).join('')
-      : '<div class="muted small" style="padding:14px;text-align:center;">No stocked items match this filter.</div>';
+      ? focusBannerHtml + groupedByBrand.map(([brand, items]) => {
+          const allBrandSel = items.every((x) => selectedStickerIds.has(x.id));
+          const brandQty = items.reduce((s, x) => s + x.qty, 0);
+          return `
+            <div style="margin-top:4px;">
+              <label style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 9px;border-radius:7px;background:#1c2430;border:1px solid #2e3b4e;cursor:pointer;margin:0 0 4px;">
+                <span style="display:flex;align-items:center;gap:7px;">
+                  <input type="checkbox" class="qr-brand-chk" data-brand="${brand.replace(/"/g, '&quot;')}" ${allBrandSel ? 'checked' : ''} style="margin:0;width:14px;height:14px;" />
+                  <strong style="font-size:11.5px;color:#dfd09b;letter-spacing:0.4px;text-transform:uppercase;">${brand}</strong>
+                </span>
+                <span style="font-size:10.5px;color:#94a3b8;font-weight:700;">${items.length} model(s) • ${brandQty} QR</span>
+              </label>
+              <div style="display:grid;gap:4px;padding-left:8px;">
+                ${items.map(renderRow).join('')}
+              </div>
+            </div>
+          `;
+        }).join('')
+      : `${focusBannerHtml}<div class="muted small" style="padding:14px;text-align:center;">No stocked items match this filter.</div>`;
+
+    listEl.querySelector('#qrStickerClearFocusBtn')?.addEventListener('click', () => {
+      stickerFocusId = '';
+      stickerFocusBrand = '';
+      renderQrStickerModalList({ selectAllByDefault: true });
+    });
+
+    listEl.querySelectorAll('.qr-brand-chk').forEach((bChk) => {
+      bChk.addEventListener('change', () => {
+        const bItems = visible.filter((x) => (x.brand || 'Other') === bChk.dataset.brand);
+        bItems.forEach((x) => {
+          if (bChk.checked) selectedStickerIds.add(x.id);
+          else selectedStickerIds.delete(x.id);
+        });
+        renderQrStickerModalList({ selectAllByDefault: false });
+      });
+    });
 
     listEl.querySelectorAll('.qr-st-chk').forEach((chk) => {
       chk.addEventListener('change', () => {
@@ -349,12 +454,16 @@
     updateSelectedMeta();
   }
 
-  async function openQrStickerModal(initialScope = 'repo') {
+  async function openQrStickerModal(initialScope = 'repo', opts = {}) {
     const modal = document.getElementById('qrStickerModal');
     const scopeSel = document.getElementById('qrStickerScopeSelect');
+    const searchInp = document.getElementById('qrStickerSearchInput');
     const msgEl = document.getElementById('qrStickerStatusMsg');
     if (!modal) return;
+    stickerFocusId = opts?.focusId || '';
+    stickerFocusBrand = opts?.focusBrand || '';
     if (scopeSel) scopeSel.value = initialScope;
+    if (searchInp) searchInp.value = '';
     if (msgEl) msgEl.textContent = '';
     selectedStickerIds.clear();
     modal.classList.remove('hidden');
@@ -854,6 +963,8 @@
     });
     document.getElementById('qrStickerScopeSelect')?.addEventListener('change', async (e) => {
       const nextScope = e.currentTarget.value;
+      stickerFocusId = '';
+      stickerFocusBrand = '';
       await ensureQrScopeDataLoaded(nextScope);
       renderQrStickerModalList({ selectAllByDefault: true });
     });
@@ -861,8 +972,10 @@
     document.getElementById('qrStickerSearchInput')?.addEventListener('input', renderQrStickerModalList);
     document.getElementById('qrStickerSelectAllChk')?.addEventListener('change', (e) => {
       const checked = e.currentTarget.checked;
-      selectedStickerIds.clear();
-      if (checked) stickerCandidates.forEach((it) => selectedStickerIds.add(it.id));
+      for (const it of visibleStickerCandidates) {
+        if (checked) selectedStickerIds.add(it.id);
+        else selectedStickerIds.delete(it.id);
+      }
       renderQrStickerModalList();
     });
     document.getElementById('qrGeneratePdfBtn')?.addEventListener('click', () => {
@@ -871,7 +984,7 @@
         const format = document.getElementById('qrStickerFormatSelect')?.value || 'a4';
         const scope = document.getElementById('qrStickerScopeSelect')?.value || 'repo';
         const stickers = [];
-        for (const it of stickerCandidates) {
+        for (const it of visibleStickerCandidates) {
           if (selectedStickerIds.has(it.id)) stickers.push(...it.stickers);
         }
         generateQrStickersPdf(stickers, format, scope);
@@ -945,6 +1058,8 @@
   root.ABQrInventory = {
     encodeQrPayload,
     parseQrPayload,
+    filterStickerCandidates,
+    groupStickersByBrand,
     openQrStickerModal,
     openQrScanModal,
   };

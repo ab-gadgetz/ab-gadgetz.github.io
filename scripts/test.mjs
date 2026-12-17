@@ -106,7 +106,7 @@ assert(buildMjs.includes("'qr-inventory.js'"), 'build-catalog.mjs bundles qr-inv
 
 // Unit test QR inventory payload encode/parse (unique per unit)
 const qrSrc = fs.readFileSync(path.join(rootDir, 'public/qr-inventory.js'), 'utf8');
-const qrSandbox = { String, Number, Date, Set, Array, Object, Math, globalThis: {} };
+const qrSandbox = { Map, Set, Array, Object, Math, String, Number, Date, globalThis: {} };
 qrSandbox.globalThis = qrSandbox;
 vm.runInNewContext(qrSrc, qrSandbox);
 const qrApi = qrSandbox.ABQrInventory;
@@ -126,6 +126,22 @@ assert.equal(parsedU1.serial, '1216-01');
 const parsedDep = qrApi.parseQrPayload(qrApi.encodeQrPayload('deposited', { branchId: 'br-molave', accountNo: 'MO-492-08-26' }));
 assert.equal(parsedDep.kind, 'deposited');
 assert.equal(parsedDep.depKey, 'br-molave::MO-492-08-26');
+
+// Side-by-side per-brand & per-model focus & grouping tests
+assert(appJs.includes('inv-item-qr-btn') && appJs.includes('brand-qr-btn') && appJs.includes('repo-row-qr-btn'), 'app.js renders side-by-side QR buttons per model, brand, deposited unit, and repo row');
+const sampleCands = [
+  { id: 'ABG|R|br-molave|MO-1|2026-11-30', altId: 'br-molave::MO-1::2026-11-30', brand: 'Infinix', label: 'SMART 20 (4/128)', sub: 'REPO', tag: 'MO-1', qty: 1 },
+  { id: 'p-1', altId: 'p-1', brand: 'Tecno', label: 'Spark Go 3 4/64', sub: 'NEW', tag: 'SG3', qty: 3 },
+  { id: 'p-2', altId: 'p-2', brand: 'Infinix', label: 'Smart 20 4/64', sub: 'NEW', tag: 'SM20', qty: 2 },
+];
+const focusedSingle = qrApi.filterStickerCandidates(sampleCands, { focusId: 'br-molave::MO-1::2026-11-30' });
+assert.equal(focusedSingle.length, 1);
+assert.equal(focusedSingle[0].label, 'SMART 20 (4/128)');
+const focusedBrand = qrApi.filterStickerCandidates(sampleCands, { focusBrand: 'Infinix' });
+assert.equal(focusedBrand.length, 2);
+const groupedBrands = qrApi.groupStickersByBrand(sampleCands);
+assert.equal(groupedBrands[0][0], 'Infinix');
+assert.equal(groupedBrands[1][0], 'Tecno');
 assert(indexHtml.includes('value="missing_cost"'), 'index.html includes Missing Cost stock view');
 assert(appJs.includes('computeBranchMonthlyQuotaReport') && appJs.includes('PROMISES_TODAY') && appJs.includes('renderAdminActionAlerts') && appJs.includes('invAutoFillCostsBtn'), 'app.js wires Final Report, CI Promises Due Today, Manager Alerts, and Missing-Cost auto-fill');
 assert(appJs.includes('computeEodClosingSummary') && appJs.includes('openSyncHealthModal') && appJs.includes('serviceWorker.register'), 'app.js wires EOD Closing Card, Sync Health popup, and Service Worker registration');
