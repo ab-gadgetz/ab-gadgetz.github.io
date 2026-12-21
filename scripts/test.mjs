@@ -222,6 +222,15 @@ assert(appJs.includes('computeBranchMonthlyQuotaReport') && appJs.includes('PROM
 assert(appJs.includes('computeEodClosingSummary') && appJs.includes('openSyncHealthModal') && appJs.includes('serviceWorker.register'), 'app.js wires EOD Closing Card, Sync Health popup, and Service Worker registration');
 assert(buildMjs.includes("'sw.js'"), 'build-catalog.mjs bundles sw.js');
 assert(stylesCss.includes('.qfr-modal.qfr-clean') && stylesCss.includes('env(safe-area-inset-top'), 'styles.css includes full-screen screenshot styles with iPhone safe-area padding');
+assert(
+  stylesCss.includes('.pub-compare-bar') &&
+  stylesCss.includes('.pub-compare-chip button') &&
+  stylesCss.includes('.compare-photo img') &&
+  stylesCss.includes('.compare-grid.cols-2') &&
+  catalogJs.includes('compare-remove-col-btn') &&
+  catalogJs.includes('has-compare-bar'),
+  'Customer Catalog Compare styles and mobile responsive layout are present in styles.css & catalog.js'
+);
 
 // Unit test computeEodClosingSummary
 const eodMatch = appJs.match(/function computeEodClosingSummary[\s\S]*?\r?\n\}/);

@@ -500,12 +500,15 @@ function renderCompareBar() {
   pubState.compareIds = pubState.compareIds.filter((id) => catalog.some((c) => c.productId === id));
   const count = pubState.compareIds.length;
   bar.classList.toggle('hidden', count === 0);
+  if (typeof document !== 'undefined' && document.body) {
+    document.body.classList.toggle('has-compare-bar', count > 0);
+  }
 
   itemsWrap.innerHTML = pubState.compareIds
     .map((id) => {
       const it = catalog.find((c) => c.productId === id);
       if (!it) return '';
-      return `<span class="pub-compare-chip"><span>${it.model}</span><button type="button" data-remove-compare="${id}" aria-label="Remove">✕</button></span>`;
+      return `<span class="pub-compare-chip"><span class="pub-compare-chip-label">${it.model}</span><button type="button" data-remove-compare="${id}" aria-label="Remove">✕</button></span>`;
     })
     .join('');
 
@@ -545,7 +548,8 @@ function openCompareModal() {
 
   const wrap = document.getElementById('pubCompareTableWrap');
   wrap.innerHTML = `
-    <div class="compare-grid" style="grid-template-columns:repeat(${enriched.length}, minmax(170px, 1fr));">
+    <div class="compare-swipe-hint ${enriched.length > 2 ? 'show-mobile' : ''}">← Swipe sideways to compare all ${enriched.length} units →</div>
+    <div class="compare-grid cols-${enriched.length}" style="--cmp-cols:${enriched.length};">
       ${enriched
         .map((e) => {
           const it = e.item;
@@ -556,10 +560,11 @@ function openCompareModal() {
           const imgHtml = `<img src="${cmpImg}" alt="${it.model}" />`;
           return `
             <div class="compare-col">
+              <button type="button" class="compare-remove-col-btn" data-cmp-drop="${it.productId}" title="Remove from compare" aria-label="Remove">✕</button>
               <div class="compare-photo">${imgHtml}</div>
               <div>
-                <div style="font-size:10.5px;font-weight:800;color:var(--gold);">${it.brand}</div>
-                <div style="font-size:13px;font-weight:800;color:var(--text);line-height:1.25;">${it.model}</div>
+                <div style="font-size:10px;font-weight:800;color:var(--gold);">${it.brand}</div>
+                <div style="font-size:12px;font-weight:800;color:var(--text);line-height:1.25;">${it.model}</div>
               </div>
               <div class="compare-metric">
                 <div class="compare-metric-label">RAM / ROM</div>
@@ -593,13 +598,21 @@ function openCompareModal() {
                 <div class="small muted">${e.lowestMonths ? `${e.lowestMonths} mos • DP ${fmtCurrency(e.minDp)}` : ''}</div>
                 ${winMonthly ? `<span class="compare-win-badge">🏆 Lowest Monthly</span>` : ''}
               </div>
-              <button type="button" class="secondary compare-open-terms-btn" data-id="${it.productId}" style="margin-top:auto;padding:7px;font-size:11.5px;border-color:var(--gold);color:var(--gold-bright);">View Installment Terms</button>
+              <button type="button" class="secondary compare-open-terms-btn" data-id="${it.productId}" style="margin-top:auto;padding:7px 6px;font-size:11px;border-color:var(--gold);color:var(--gold-bright);">Installment Terms ›</button>
             </div>
           `;
         })
         .join('')}
     </div>
   `;
+
+  wrap.querySelectorAll('.compare-remove-col-btn[data-cmp-drop]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      toggleCompareProduct(btn.dataset.cmpDrop);
+      if (pubState.compareIds.length >= 2) openCompareModal();
+      else document.getElementById('pubCompareModal').classList.add('hidden');
+    });
+  });
 
   wrap.querySelectorAll('.compare-open-terms-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
