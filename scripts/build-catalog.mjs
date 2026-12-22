@@ -397,20 +397,24 @@ function buildRepoCatalogEntriesForBranch(branchObj, allRepos, lifecycleEntries,
   return entries;
 }
 
-async function fetchWithRetry(url, options = {}, attempts = 3) {
+async function fetchWithRetry(url, options = {}, attempts = 5) {
+  const backoff = [600, 1400, 2600, 4500];
   let lastErr;
   for (let i = 0; i < attempts; i++) {
     try {
-      const res = await fetch(url, options);
+      const opts = options.signal || typeof AbortSignal?.timeout !== 'function'
+        ? options
+        : { ...options, signal: AbortSignal.timeout(25000) };
+      const res = await fetch(url, opts);
       if ((res.status >= 500 || res.status === 429) && i < attempts - 1) {
-        await new Promise((r) => setTimeout(r, 350 * (i + 1)));
+        await new Promise((r) => setTimeout(r, backoff[i] || 3000));
         continue;
       }
       return res;
     } catch (err) {
       lastErr = err;
       if (i < attempts - 1) {
-        await new Promise((r) => setTimeout(r, 350 * (i + 1)));
+        await new Promise((r) => setTimeout(r, backoff[i] || 3000));
       }
     }
   }
@@ -1340,7 +1344,7 @@ async function main() {
             for (const c of String(p.website_codes || p.sku || '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean)) {
               if (!codeToProduct.has(c)) codeToProduct.set(c, p);
             }
-          } else if (Number(item.base_price) > 0 && !(Number(p.base_price) > 0)) {
+          } else if (Number(item.base_price) > 0) {
             p.base_price = Number(item.base_price);
           }
           for (const b of BRANCHES) {
@@ -1364,6 +1368,13 @@ async function main() {
         // Explicitly keep prd-bavin-093 baseline at 4 so fixing its code whitespace doesn't log a false +4 restock
         if (prevInvMap.get('br-bonifacio::prd-bavin-093') === 0) {
           prevInvMap.set('br-bonifacio::prd-bavin-093', 4);
+        }
+      }
+      if (Array.isArray(prevBundle?.catalogRules) && prevBundle.catalogRules.length > 0) {
+        for (const r of prevBundle.catalogRules) {
+          if (r?.customer_id && r?.product_id) {
+            ruleMap.set(`${r.customer_id}::${r.product_id}`, Boolean(r.is_visible));
+          }
         }
       }
       if (Array.isArray(prevBundle?.allMovements)) {
@@ -1673,6 +1684,19 @@ async function main() {
     : [];
   const pcCatalogPath = path.join(publicDir, 'branch-catalogs.json');
   const pcCatalogSnapshot = fs.existsSync(pcCatalogPath) ? JSON.parse(fs.readFileSync(pcCatalogPath, 'utf8')) : null;
+  let totalStockedInInvMap = 0;
+  for (const p of products) {
+    if (isRepoProductEntry(p) || (p.lifecycle_status || 'Active') === 'Discontinued') continue;
+    for (const br of BRANCHES) {
+      const cell = invMap.get(`${br.id}::${p.id}`);
+      if (cell && ((cell.qty_on_hand || 0) - (cell.qty_reserved || 0)) > 0) {
+        totalStockedInInvMap++;
+        break;
+      }
+    }
+  }
+  const useEmergencyPcSnapshot = Boolean(pcCatalogSnapshot) && totalStockedInInvMap === 0;
+  const catalogBuildSyncedAt = (!liveSynced && prevSyncedAt) ? prevSyncedAt : new Date().toISOString();
   for (const b of BRANCHES) {
     const repoCatalogItems = buildRepoCatalogEntriesForBranch(b, allRepos, repoLifecycleEntries, products, branchPrice, photoOverrides, todayBuildIso);
     const buildAccessoryCatalogEntries = () => {
@@ -1726,8 +1750,8 @@ async function main() {
       }
       return accList;
     };
-    const pcBranch = pcCatalogSnapshot?.[b.slug];
-    if (pcBranch && (!liveSynced || process.env.GITHUB_EVENT_NAME === 'push')) {
+    const pcBranch = useEmergencyPcSnapshot ? pcCatalogSnapshot?.[b.slug] : null;
+    if (pcBranch) {
       if (Array.isArray(pcBranch.catalog)) {
         for (const item of pcBranch.catalog) {
           if (Array.isArray(photoOverrides[item.productId])) {
@@ -1832,7 +1856,7 @@ async function main() {
       branch: { id: b.id, name: b.name, cash_discount_pct: b.cash_discount_pct },
       catalog,
       installmentRates: seedSnapshot.installment_settings,
-      syncedAt: new Date().toISOString(),
+      syncedAt: catalogBuildSyncedAt,
       liveSynced,
       liveSyncNote,
     };

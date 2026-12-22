@@ -231,6 +231,12 @@ assert(
   catalogJs.includes('has-compare-bar'),
   'Customer Catalog Compare styles and mobile responsive layout are present in styles.css & catalog.js'
 );
+assert(
+  !buildMjs.includes("process.env.GITHUB_EVENT_NAME === 'push'") &&
+  buildMjs.includes('useEmergencyPcSnapshot') &&
+  catalogJs.includes('localQty <= 0 && otherQty === 0'),
+  'Branch catalogs never revert to stale branch-catalogs.json on push/fallback and filter zero-stock non-preorder entries'
+);
 
 // Unit test computeEodClosingSummary
 const eodMatch = appJs.match(/function computeEodClosingSummary[\s\S]*?\r?\n\}/);

@@ -209,6 +209,11 @@ function renderPublicCatalog() {
 
   const filtered = catalog
     .filter((item) => {
+      if (!item.isPreOrder && !item.isRepo) {
+        const localQty = Number(item.branchAvailable) || 0;
+        const otherQty = Array.isArray(item.otherBranches) ? item.otherBranches.length : 0;
+        if (localQty <= 0 && otherQty === 0) return false;
+      }
       if (isRepoType) {
         if (!item.isRepo) return false;
       } else if (pType !== 'ALL' && item.productType !== pType) {
