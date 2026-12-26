@@ -267,5 +267,44 @@ assert.equal(eodRes.netToRemit, 12500);
 assert.equal(eodRes.remittedAmt, 12500);
 assert.equal(eodRes.remDiff, 0);
 
+// Repo Card Grouping, Possible Income, Distinct Repo PDF & Clean Inventory Hiding checks
+assert(
+  indexHtml.includes('id="repoBrandGrid"') &&
+  indexHtml.includes('id="repoViewMode"') &&
+  indexHtml.includes('id="repoUnitDetailModal"') &&
+  indexHtml.includes('id="repoReportDate"') &&
+  indexHtml.includes('Repo Inv. PDF') &&
+  appJs.includes('syncInventoryToolHeaderState') &&
+  appJs.includes('REPO / PRE-OWNED — NOT BRAND NEW') &&
+  appJs.includes('_REPO_UNITS_INVENTORY_'),
+  'Repo UI supports clean Brand/Product Cards, Possible Income, distinct Repo PDF, and hides Current Inventory download logos when open'
+);
+
+const repoGroupMatch = appJs.match(/function buildRepoGroupedCards[\s\S]*?\r?\n\}/);
+assert(repoGroupMatch, 'buildRepoGroupedCards found in app.js');
+const repoGroupCtx = vm.createContext({
+  Map,
+  Number,
+  String,
+  Infinity,
+  window: { ABMathCore: mathCore },
+  state: { inventory: { items: [] } },
+  resolveRepoCatalogAssets: (item) => ({ brand: 'TECNO', displayModel: item, imageUrl: '', imageUrls: [] }),
+  extractRepoBrand: () => 'TECNO',
+  matchNewProductForRepo: () => null,
+});
+vm.runInContext(repoGroupMatch[0], repoGroupCtx);
+const sampleRepoRows = [
+  { branch_id: 'br-tambulig', item: 'TECNO SPARK GO 3 (4/64)', cleanModel: 'TECNO SPARK GO 3 (4/64)', suggestedSrp: 5650, cashPrice: 5350, currentNewSrp: 7090, lifecycleStatus: 'in_inventory', monthsElapsed: 0, needsCashierFinal: false },
+  { branch_id: 'br-tambulig', item: 'TECNO SPARK GO 3 (4/64)', cleanModel: 'TECNO SPARK GO 3 (4/64)', suggestedSrp: 5650, cashPrice: 5350, currentNewSrp: 7090, lifecycleStatus: 'in_inventory', monthsElapsed: 1, needsCashierFinal: false },
+  { branch_id: 'br-molave', item: 'TECNO SPARK GO 3 (4/64)', cleanModel: 'TECNO SPARK GO 3 (4/64)', suggestedSrp: 5650, cashPrice: 5350, currentNewSrp: 7090, lifecycleStatus: 'damaged', monthsElapsed: 2, needsCashierFinal: false },
+];
+const groupedCards = repoGroupCtx.buildRepoGroupedCards(sampleRepoRows, {});
+assert.equal(groupedCards.length, 1, 'Identical repo models collapse into 1 Product Card');
+assert.equal(groupedCards[0].units.length, 3);
+assert.equal(groupedCards[0].inInvCnt, 2);
+assert.equal(groupedCards[0].damagedCnt, 1);
+assert.equal(groupedCards[0].possibleIncomeCash, 10700, 'Damaged unit excluded from Possible Income if Sold');
+
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');
