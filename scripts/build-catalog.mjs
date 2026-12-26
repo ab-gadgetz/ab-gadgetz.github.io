@@ -2282,6 +2282,7 @@ async function main() {
   const coreBundle = {
     ...adminBundle,
     inventory: { branches: adminBundle.inventory?.branches || [], items: [], summary: adminBundle.inventory?.summary || {} },
+    inventorySyncedAt: adminBundle.syncedAt,
     catalogRules: [],
     abSupplierCatalog: undefined,
     instCutoff: cutoff120d,
@@ -2293,11 +2294,11 @@ async function main() {
   };
   fs.writeFileSync(path.join(distDir, 'data', 'staff-bundle.json'), JSON.stringify(staffBundle));
   fs.writeFileSync(path.join(distDir, 'data', 'core-bundle.json'), JSON.stringify(coreBundle));
-  fs.writeFileSync(path.join(distDir, 'data', 'movements-bundle.json'), JSON.stringify({ allMovements: adminBundle.allMovements || [] }));
-  fs.writeFileSync(path.join(distDir, 'data', 'transactions-bundle.json'), JSON.stringify({ portal_transactions: adminBundle.portal_transactions || [], portal_online_payments: adminBundle.portal_online_payments || [] }));
-  fs.writeFileSync(path.join(distDir, 'data', 'expenses-bundle.json'), JSON.stringify({ allExpenses: adminBundle.allExpenses || [] }));
-  fs.writeFileSync(path.join(distDir, 'data', 'inventory-bundle.json'), JSON.stringify({ inventory: adminBundle.inventory, catalogRules: adminBundle.catalogRules || [], abSupplierCatalog: adminBundle.abSupplierCatalog }));
-  fs.writeFileSync(path.join(distDir, 'data', 'history-installments.json'), JSON.stringify({ historyInstallments }));
+  fs.writeFileSync(path.join(distDir, 'data', 'movements-bundle.json'), JSON.stringify({ syncedAt: adminBundle.syncedAt, allMovements: adminBundle.allMovements || [] }));
+  fs.writeFileSync(path.join(distDir, 'data', 'transactions-bundle.json'), JSON.stringify({ syncedAt: adminBundle.syncedAt, portal_transactions: adminBundle.portal_transactions || [], portal_online_payments: adminBundle.portal_online_payments || [] }));
+  fs.writeFileSync(path.join(distDir, 'data', 'expenses-bundle.json'), JSON.stringify({ syncedAt: adminBundle.syncedAt, allExpenses: adminBundle.allExpenses || [] }));
+  fs.writeFileSync(path.join(distDir, 'data', 'inventory-bundle.json'), JSON.stringify({ syncedAt: adminBundle.syncedAt, inventory: adminBundle.inventory, catalogRules: adminBundle.catalogRules || [], abSupplierCatalog: adminBundle.abSupplierCatalog }));
+  fs.writeFileSync(path.join(distDir, 'data', 'history-installments.json'), JSON.stringify({ syncedAt: adminBundle.syncedAt, historyInstallments }));
   console.log(`Split bundles: staff=${Math.round(Buffer.byteLength(JSON.stringify(staffBundle)) / 1024)}KB, core=${Math.round(Buffer.byteLength(JSON.stringify(coreBundle)) / 1024)}KB`);
 
   // Minify dist/styles.css safely

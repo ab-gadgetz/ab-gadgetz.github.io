@@ -1020,33 +1020,49 @@ function applyWorkerLiveToBundle(bundle, live) {
   return bundle;
 }
 
-async function fetchJsonWithCache(pathUrl, force = false) {
+const PORTAL_JSON_CACHE = 'ab-portal-v2';
+let oldPortalCacheCleared = false;
+
+async function fetchJsonWithCache(pathUrl, force = false, { onRevalidate = null } = {}) {
   const bucket = Math.floor(Date.now() / 60000);
   const netUrl = `${pathUrl}?v=${force ? Date.now() : bucket}`;
   const cacheKey = new Request(pathUrl);
   const hasCaches = typeof caches !== 'undefined' && typeof caches.open === 'function';
   let staleCachedData = null;
 
+  if (hasCaches && !oldPortalCacheCleared && typeof caches.delete === 'function') {
+    oldPortalCacheCleared = true;
+    caches.delete('ab-portal-v1').catch(() => {});
+  }
+
   if (!force && hasCaches) {
     try {
-      const cache = await caches.open('ab-portal-v1');
+      const cache = await caches.open(PORTAL_JSON_CACHE);
       const cachedRes = await cache.match(cacheKey);
       if (cachedRes) {
         const cachedData = await cachedRes.json();
         const cachedAt = Number(cachedRes.headers.get('x-ab-cached-at')) || 0;
-        if (Date.now() - cachedAt < 180000) {
+        if (Date.now() - cachedAt < 60000) {
           return cachedData;
         }
         staleCachedData = cachedData;
-        // Stale-while-revalidate: return cached JSON immediately and refresh Cache Storage in background
+        // Stale-while-revalidate: return cached JSON immediately, refresh Cache Storage, and notify caller if newer build arrived
         const lastReval = ghJsonRevalidateTs.get(pathUrl) || 0;
-        if (Date.now() - lastReval > 300000) {
+        if (Date.now() - lastReval > 30000) {
           ghJsonRevalidateTs.set(pathUrl, Date.now());
-          fetch(netUrl, { cache: 'no-store' })
+          fetch(`${pathUrl}?v=${Date.now()}`, { cache: 'no-store' })
             .then((r) => (r.ok ? r.text() : null))
             .then((txt) => {
               if (!txt) return;
               cache.put(cacheKey, new Response(txt, { headers: { 'Content-Type': 'application/json', 'x-ab-cached-at': String(Date.now()) } })).catch(() => {});
+              if (typeof onRevalidate === 'function') {
+                try {
+                  const freshObj = JSON.parse(txt);
+                  if (!cachedData?.syncedAt || !freshObj?.syncedAt || freshObj.syncedAt !== cachedData.syncedAt) {
+                    onRevalidate(freshObj);
+                  }
+                } catch {}
+              }
             })
             .catch(() => {});
         }
@@ -1060,7 +1076,7 @@ async function fetchJsonWithCache(pathUrl, force = false) {
     if (!res.ok) throw new Error(`Failed to load cloud data (${res.status})`);
     const txt = await res.text();
     if (hasCaches) {
-      caches.open('ab-portal-v1').then((cache) => cache.put(cacheKey, new Response(txt, { headers: { 'Content-Type': 'application/json', 'x-ab-cached-at': String(Date.now()) } }))).catch(() => {});
+      caches.open(PORTAL_JSON_CACHE).then((cache) => cache.put(cacheKey, new Response(txt, { headers: { 'Content-Type': 'application/json', 'x-ab-cached-at': String(Date.now()) } }))).catch(() => {});
     }
     return JSON.parse(txt);
   } catch (err) {
@@ -1093,9 +1109,15 @@ async function getGhBundle(force = false) {
       fetchWorkerState('preorder_units', true).catch(() => null),
     ])
       .then(([data, workerLive, workerPo]) => {
+        if (data) data._baseSyncedAt = data.inventorySyncedAt || data.syncedAt || '';
         ghBundleCache = data;
         ghBundleFetchedAt = Date.now();
         ghChunkCache.clear();
+        ghJsonRevalidateTs.clear();
+        if (ghBundleCache) {
+          ghBundleCache._forceReloadChunks = true;
+          ghBundleCache._forceChunkSet = new Set(['inventory', 'movements', 'transactions', 'expenses', 'history-installments']);
+        }
         if (workerLive) applyWorkerLiveToBundle(ghBundleCache, workerLive);
         applyWorkerPreOrder(ghBundleCache, workerPo);
         return ghBundleCache;
@@ -1107,10 +1129,43 @@ async function getGhBundle(force = false) {
   }
 
   // Non-blocking fast path: load static bundle immediately, apply cached Worker live data synchronously,
-  // and refresh Cloudflare Worker live cashflow & pre-orders in the background.
-  ghBundlePromise = fetchJsonWithCache(primaryUrl, false)
-    .catch(() => fetchJsonWithCache('../data/admin-bundle.json', false))
+  // and refresh both static chunks & Cloudflare Worker live data in the background if newer.
+  const handleCoreRevalidated = (freshCore) => {
+    if (!freshCore || typeof freshCore !== 'object') return;
+    const freshBaseTs = freshCore.inventorySyncedAt || freshCore.syncedAt || '';
+    const prevBaseTs = ghBundleCache?._baseSyncedAt || '';
+    if (!freshBaseTs || freshBaseTs === prevBaseTs) return;
+    freshCore._baseSyncedAt = freshBaseTs;
+    freshCore._forceReloadChunks = true;
+    freshCore._forceChunkSet = new Set(['inventory', 'movements', 'transactions', 'expenses', 'history-installments']);
+    const prevWorkerLive = ghBundleCache?._workerLive || readCachedWorkerLive();
+    const prevWorkerRec = ghBundleCache?._workerRec || readCachedWorkerRec();
+    ghBundleCache = freshCore;
+    ghBundleFetchedAt = Date.now();
+    ghChunkCache.clear();
+    if (prevWorkerLive) applyWorkerLiveToBundle(ghBundleCache, prevWorkerLive);
+    if (prevWorkerRec) applyWorkerReceivablesToBundle(ghBundleCache, prevWorkerRec);
+    state._invLoadedAt = 0;
+    state._quotasLoadedAt = 0;
+    state._recLoadedAt = 0;
+    state._catalogCache = null;
+    state.salesFullCache = null;
+    updateSyncPill({
+      running: false,
+      paused: false,
+      lastSyncAt: ghBundleCache?.syncedAt,
+      lastStatus: ghBundleCache?.liveSynced ? 'OK' : 'WARN',
+      webAbOffline: ghBundleCache?.liveSynced === false,
+      syncNote: ghBundleCache?.liveSyncNote || '',
+      adapterMode: ghBundleCache?._workerApplied ? 'ABGADGETZ_LIVE (CLOUDFLARE)' : 'ABGADGETZ_LIVE (GITHUB)',
+    });
+    if (typeof refreshActiveTab === 'function') refreshActiveTab().catch(() => {});
+  };
+
+  ghBundlePromise = fetchJsonWithCache(primaryUrl, false, { onRevalidate: handleCoreRevalidated })
+    .catch(() => fetchJsonWithCache('../data/admin-bundle.json', false, { onRevalidate: handleCoreRevalidated }))
     .then((data) => {
+      if (data && !data._baseSyncedAt) data._baseSyncedAt = data.inventorySyncedAt || data.syncedAt || '';
       ghBundleCache = data;
       ghBundleFetchedAt = Date.now();
       const cachedLive = readCachedWorkerLive();
@@ -1143,10 +1198,10 @@ async function getGhBundle(force = false) {
   return ghBundlePromise;
 }
 
-async function getGhChunk(name, force = false) {
+async function getGhChunk(name, force = false, opts = {}) {
   if (!force && ghChunkCache.has(name)) return ghChunkCache.get(name);
   if (!force && ghChunkPromises.has(name)) return ghChunkPromises.get(name);
-  const p = fetchJsonWithCache(`../data/${name}.json`, force)
+  const p = fetchJsonWithCache(`../data/${name}.json`, force, opts)
     .then((data) => {
       ghChunkCache.set(name, data);
       return data;
@@ -1160,8 +1215,36 @@ async function getGhChunk(name, force = false) {
 
 async function ensureGhChunk(bundle, kind) {
   if (!bundle) return;
-  if (kind === 'inventory' && !(bundle.inventory?.items?.length)) {
-    const d = await getGhChunk('inventory-bundle').catch(() => null);
+  const expectedBaseTs = bundle._baseSyncedAt || '';
+  const loadAlignedChunk = async (chunkName, opts = {}) => {
+    const forceThis = Boolean(bundle._forceChunkSet?.has(kind) || bundle._forceReloadChunks);
+    if (bundle._forceChunkSet) bundle._forceChunkSet.delete(kind);
+    if (!bundle._forceChunkSet?.size) bundle._forceReloadChunks = false;
+    let d = await getGhChunk(chunkName, forceThis, opts).catch(() => null);
+    if (!forceThis && d && expectedBaseTs && d.syncedAt !== expectedBaseTs) {
+      d = await getGhChunk(chunkName, true).catch(() => d);
+    }
+    return d;
+  };
+  if (kind === 'inventory' && (!(bundle.inventory?.items?.length) || bundle._forceChunkSet?.has('inventory') || bundle._forceReloadChunks)) {
+    const d = await loadAlignedChunk('inventory-bundle', {
+      onRevalidate: (fresh) => {
+        if (!fresh?.inventory) return;
+        const freshTs = fresh.syncedAt || '';
+        if (freshTs && freshTs === bundle._invSyncedAt) return;
+        ghChunkCache.set('inventory-bundle', fresh);
+        bundle.inventory = fresh.inventory;
+        bundle._invSyncedAt = freshTs || bundle._invSyncedAt;
+        if (fresh.catalogRules) bundle.catalogRules = fresh.catalogRules;
+        if (fresh.abSupplierCatalog) bundle.abSupplierCatalog = fresh.abSupplierCatalog;
+        if (ghBundleCache === bundle) {
+          state._invLoadedAt = 0;
+          state._catalogCache = null;
+          scheduleActiveTabSoftRefresh(['inventory', 'catalogs']);
+        }
+      },
+    });
+    if (d?.syncedAt) bundle._invSyncedAt = d.syncedAt;
     if (d?.inventory) bundle.inventory = d.inventory;
     if (d?.catalogRules) bundle.catalogRules = d.catalogRules;
     if (d?.abSupplierCatalog) bundle.abSupplierCatalog = d.abSupplierCatalog;
@@ -1193,13 +1276,13 @@ async function ensureGhChunk(bundle, kind) {
         })
         .catch(() => {});
     }
-  } else if (kind === 'movements' && !(bundle.allMovements?.length)) {
-    const d = await getGhChunk('movements-bundle').catch(() => null);
+  } else if (kind === 'movements' && (!(bundle.allMovements?.length) || bundle._forceChunkSet?.has('movements'))) {
+    const d = await loadAlignedChunk('movements-bundle');
     if (d?.allMovements) bundle.allMovements = d.allMovements;
-  } else if (kind === 'transactions' && !bundle._txChunkLoaded) {
+  } else if (kind === 'transactions' && (!bundle._txChunkLoaded || bundle._forceChunkSet?.has('transactions'))) {
     bundle._txChunkLoaded = true;
-    if (!(bundle.portal_transactions?.length)) {
-      const d = await getGhChunk('transactions-bundle').catch(() => null);
+    if (!(bundle.portal_transactions?.length) || bundle._forceChunkSet?.has('transactions')) {
+      const d = await loadAlignedChunk('transactions-bundle');
       if (d?.portal_transactions) {
         bundle._baseTransactions = d.portal_transactions;
         bundle.portal_transactions = d.portal_transactions;
@@ -1213,10 +1296,10 @@ async function ensureGhChunk(bundle, kind) {
       bundle._baseOnlinePayments = bundle.portal_online_payments || [];
     }
     if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
-  } else if (kind === 'expenses' && !bundle._expChunkLoaded) {
+  } else if (kind === 'expenses' && (!bundle._expChunkLoaded || bundle._forceChunkSet?.has('expenses'))) {
     bundle._expChunkLoaded = true;
-    if (!(bundle.allExpenses?.length)) {
-      const d = await getGhChunk('expenses-bundle').catch(() => null);
+    if (!(bundle.allExpenses?.length) || bundle._forceChunkSet?.has('expenses')) {
+      const d = await loadAlignedChunk('expenses-bundle');
       if (d?.allExpenses) {
         bundle._baseExpenses = d.allExpenses;
         bundle.allExpenses = d.allExpenses;
@@ -1225,12 +1308,14 @@ async function ensureGhChunk(bundle, kind) {
       bundle._baseExpenses = bundle.allExpenses;
     }
     if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
-  } else if (kind === 'history-installments' && !bundle._historyInstLoaded) {
+  } else if (kind === 'history-installments' && (!bundle._historyInstLoaded || bundle._forceChunkSet?.has('history-installments'))) {
     bundle._historyInstLoaded = true;
-    const d = await getGhChunk('history-installments').catch(() => null);
+    const d = await loadAlignedChunk('history-installments');
     if (d?.historyInstallments?.length) {
-      bundle._baseInstallments = [...(bundle._baseInstallments || bundle.allInstallments || []), ...d.historyInstallments];
-      bundle.allInstallments = [...(bundle.allInstallments || []), ...d.historyInstallments];
+      const seenInst = new Set((bundle._baseInstallments || bundle.allInstallments || []).map((x) => `${x.branch_id || ''}::${x.account_no || x.sale_date}::${x.unit || ''}`));
+      const extraHist = d.historyInstallments.filter((x) => !seenInst.has(`${x.branch_id || ''}::${x.account_no || x.sale_date}::${x.unit || ''}`));
+      bundle._baseInstallments = [...(bundle._baseInstallments || bundle.allInstallments || []), ...extraHist];
+      bundle.allInstallments = [...(bundle.allInstallments || []), ...extraHist];
       if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
     }
   }
@@ -2017,7 +2102,10 @@ async function staticGhApi(url, opts = {}) {
     workerQuotasFetchedAt = 0;
     workerPhotosFetchedAt = 0;
     workerKvCache.clear();
+    state._invLoadedAt = 0;
     state._quotasLoadedAt = 0;
+    state._recLoadedAt = 0;
+    state._catalogCache = null;
     syncFinancialCloudStores(true).catch(() => {});
     const [b, rec] = await Promise.all([
       getGhBundle(true),
@@ -22004,11 +22092,11 @@ function connectEvents() {
   if (IS_STATIC_GH) {
     const pullLatestStatic = async (forceBundle = false) => {
       try {
-        const prevTs = ghBundleCache?.syncedAt || '';
+        const prevBaseTs = ghBundleCache?._baseSyncedAt || ghBundleCache?.syncedAt || '';
         const shouldReloadBundle = forceBundle || !ghBundleCache || (Date.now() - ghBundleFetchedAt > 300000);
         let b;
         if (shouldReloadBundle) {
-          b = await getGhBundle(forceBundle);
+          b = await getGhBundle(true);
         } else {
           b = ghBundleCache;
           const live = await fetchWorkerLiveCashflow(false).catch(() => null);
@@ -22038,9 +22126,17 @@ function connectEvents() {
             onApplied: () => { if (typeof renderRepoPricingTool === 'function') renderRepoPricingTool(); },
           }).catch(() => {});
         }
-        if ((b?.syncedAt && prevTs && b.syncedAt !== prevTs) || followupsChanged) {
+        const curBaseTs = b?._baseSyncedAt || b?.syncedAt || '';
+        if ((curBaseTs && prevBaseTs && curBaseTs !== prevBaseTs) || followupsChanged) {
           state.salesFullCache = null;
+          state._invLoadedAt = 0;
           state._quotasLoadedAt = 0;
+          state._recLoadedAt = 0;
+          state._catalogCache = null;
+          if (b) {
+            b._forceReloadChunks = true;
+            b._forceChunkSet = new Set(['inventory', 'movements', 'transactions', 'expenses', 'history-installments']);
+          }
           await refreshActiveTab();
         }
         if (state.userRole === 'ADMIN') syncAutoFolderBackupIfReady(false).catch(() => {});
@@ -22704,7 +22800,8 @@ function renderSyncHealthModal() {
   if (!body) return;
   const liveTs = workerLiveCache?.syncedAt || ghBundleCache?._workerLive?.syncedAt || '';
   const recTs = workerRecCache?.syncedAt || ghBundleCache?._recSyncedAt || '';
-  const ghTs = ghBundleCache?.syncedAt || '';
+  const invTs = ghBundleCache?._invSyncedAt || ghBundleCache?._baseSyncedAt || ghBundleCache?.syncedAt || '';
+  const ghTs = ghBundleCache?._baseSyncedAt || ghBundleCache?.syncedAt || '';
   const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
   const swActive = Boolean(typeof navigator !== 'undefined' && navigator.serviceWorker?.controller);
 
@@ -22717,6 +22814,7 @@ function renderSyncHealthModal() {
   body.innerHTML = [
     row('Connection', isOnline ? '● Online' : '● Offline (Cached Mode)', isOnline),
     row('Cloudflare Live Sync', formatSyncAge(liveTs), Boolean(liveTs)),
+    row('Inventory Stock Sync', formatSyncAge(invTs), Boolean(invTs)),
     row('Receivables & Repos Live', formatSyncAge(recTs), Boolean(recTs)),
     row('GitHub Pages Backup', formatSyncAge(ghTs), Boolean(ghTs)),
     row('Offline App Cache (SW)', swActive ? '✓ Active (Fast Load)' : 'Standard', swActive),

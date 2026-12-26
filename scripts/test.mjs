@@ -237,6 +237,13 @@ assert(
   catalogJs.includes('localQty <= 0 && otherQty === 0'),
   'Branch catalogs never revert to stale branch-catalogs.json on push/fallback and filter zero-stock non-preorder entries'
 );
+assert(
+  buildMjs.includes('inventorySyncedAt: adminBundle.syncedAt') &&
+  appJs.includes("PORTAL_JSON_CACHE = 'ab-portal-v2'") &&
+  appJs.includes('d.syncedAt !== expectedBaseTs') &&
+  appJs.includes('handleCoreRevalidated'),
+  'Admin Portal invalidates stale split inventory chunks whenever core-bundle updates'
+);
 
 // Unit test computeEodClosingSummary
 const eodMatch = appJs.match(/function computeEodClosingSummary[\s\S]*?\r?\n\}/);
