@@ -1070,9 +1070,9 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
     }
   } catch {}
 
-  // Enrich liveInstallments (last 14 months) with account_no, customer_name, balance, status, and contact_no from /panel/installments
+  // Enrich liveInstallments (last ~18.5 months) with account_no, customer_name, balance, status, and contact_no from /panel/installments
   try {
-    const cutoff14 = new Date(now.getTime() - 430 * 86400000).toISOString().slice(0, 10);
+    const cutoff14 = new Date(now.getTime() - 560 * 86400000).toISOString().slice(0, 10);
     const brByUpper = new Map(BRANCHES.map((b) => [b.name.toUpperCase(), b.id]));
     const matchedIdx = new Set();
     const instPool = new Map();
@@ -1081,7 +1081,7 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
       if (!instPool.has(k)) instPool.set(k, []);
       instPool.get(k).push(idx);
     });
-    for (let page = 1; page <= 45; page++) {
+    for (let page = 1; page <= 65; page++) {
       const r = await fetch(`${PORTAL_BASE}/panel/installments?page=${page}`, { headers: { Cookie: cookieHeader(jar) } });
       if (!r.ok) break;
       const html = await r.text();

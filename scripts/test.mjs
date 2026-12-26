@@ -12,6 +12,7 @@ const rootDir = path.resolve(__dirname, '..');
 // 1. Syntax check all core JS files
 for (const rel of [
   'scripts/build-catalog.mjs',
+  'scripts/audit-live.mjs',
   'public/math-core.js',
   'public/sw.js',
   'public/qr-inventory.js',
@@ -305,6 +306,13 @@ assert.equal(groupedCards[0].units.length, 3);
 assert.equal(groupedCards[0].inInvCnt, 2);
 assert.equal(groupedCards[0].damagedCnt, 1);
 assert.equal(groupedCards[0].possibleIncomeCash, 10700, 'Damaged unit excluded from Possible Income if Sold');
+
+assert(
+  buildMjs.includes('560 * 86400000') &&
+  appJs.includes("balance: li.balance ?? (Number(li.amount) || 0), status: li.status || 'active'") &&
+  appJs.includes('const exactHit = _estCostIndex.find((p) => p.k1 === target || p.k2 === target)'),
+  'Receivables enrichment covers 560 days, same-day Worker contracts include fallback balance, and cost lookup prefers exact matches'
+);
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');

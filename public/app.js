@@ -1069,7 +1069,7 @@ function applyWorkerLiveToBundle(bundle, live) {
       const k = instKey(li);
       const rem = baseCounts.get(k) || 0;
       if (rem > 0) baseCounts.set(k, rem - 1);
-      else extraInst.push(li);
+      else extraInst.push({ ...li, balance: li.balance ?? (Number(li.amount) || 0), status: li.status || 'active' });
     }
     bundle.allInstallments = [...baseInst, ...extraInst];
   }
@@ -18024,17 +18024,13 @@ function estimateProductCostByName(unitName) {
   const target = _normCostKey(unitName);
   let found = 0;
   if (target) {
-    for (const p of _estCostIndex) {
-      if (
-        p.k1 === target ||
-        p.k2 === target ||
+    const exactHit = _estCostIndex.find((p) => p.k1 === target || p.k2 === target);
+    const subHit = exactHit || _estCostIndex.find(
+      (p) =>
         (p.k1.length > 6 && (target.includes(p.k1) || p.k1.includes(target))) ||
         (p.k2.length > 6 && (target.includes(p.k2) || p.k2.includes(target)))
-      ) {
-        found = p.cost;
-        break;
-      }
-    }
+    );
+    if (subHit) found = subHit.cost;
   }
   _estCostCache.set(cacheKey, found);
   return found;
