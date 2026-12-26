@@ -2035,6 +2035,49 @@ function buildRepoCatalogItems(targetBranchId, repos = [], lifecycleEntries = {}
   return out;
 }
 
+async function consumePayrollSsoHash(isStaffPath, prefix) {
+  try {
+    const rawHash = String(window.location.hash || '');
+    if (!rawHash.startsWith('#sso=')) return false;
+    const token = rawHash.slice(5);
+    const parts = token.split('.');
+    if (parts.length !== 2) return false;
+    const [payloadB64, sigB64] = parts;
+    const fromB64Url = (s) => {
+      const pad = s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4);
+      const bin = atob(pad);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    };
+    const enc = new TextEncoder();
+    const subtle = window.crypto && window.crypto.subtle;
+    if (!subtle) return false;
+    const key = await subtle.importKey(
+      'raw',
+      enc.encode('ABG_SSO_2026_Molave_Tambulig_Bonifacio_v1'),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const valid = await subtle.verify('HMAC', key, fromB64Url(sigB64), enc.encode(payloadB64));
+    if (!valid) return false;
+    const payload = JSON.parse(new TextDecoder().decode(fromB64Url(payloadB64)));
+    if (!payload || !payload.exp || Date.now() > Number(payload.exp)) return false;
+    const role = String(payload.role || '').toUpperCase();
+    if (!role || (isStaffPath && role === 'ADMIN')) return false;
+    const effBranch = (role === 'ADMIN' || role === 'AUDITOR') ? '' : String(payload.branchId || '');
+    localStorage.setItem(`${prefix}auth`, '1');
+    localStorage.setItem(`${prefix}role`, role);
+    localStorage.setItem(`${prefix}branch`, effBranch);
+    try { localStorage.setItem(`${prefix}sso_user`, JSON.stringify({ employeeId: payload.employeeId || '', name: payload.name || '', role, branchId: effBranch })); } catch {}
+    try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch {}
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function staticGhApi(url, opts = {}) {
   const u = new URL(url, window.location.origin);
   const pathname = u.pathname;
@@ -2043,6 +2086,7 @@ async function staticGhApi(url, opts = {}) {
   if (pathname === '/api/auth/status') {
     const isStaffPath = window.location.pathname.includes('/staff');
     const prefix = isStaffPath ? 'bs_gh_staff_' : 'bs_gh_';
+    await consumePayrollSsoHash(isStaffPath, prefix);
     const auth = localStorage.getItem(`${prefix}auth`) === '1';
     const savedRole = localStorage.getItem(`${prefix}role`) || (isStaffPath ? 'CASHIER' : 'ADMIN');
     return {

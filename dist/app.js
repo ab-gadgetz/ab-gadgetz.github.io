@@ -16,6 +16,7 @@ const state = {
   catalogBranchId: 'ALL',
   catalogData: null,
   expandedCatalogBrands: new Set(),
+  expandedRepoBrands: new Set(),
   abSupplierCatalog: null,
   activeCcView: 'compare',
   userRole: 'ADMIN',
@@ -32,6 +33,54 @@ const isFreebieAccessory = (item) => {
   if (pType !== 'Accessories') return false;
   const p = Number(item?.base_price ?? item?.basePrice ?? 0);
   return p <= 5;
+};
+
+const isRepoInventoryItem = (item) => {
+  if (!item) return false;
+  if (item.isRepo) return true;
+  const cat = String(item.category || '').trim();
+  const sku = String(item.sku || '').trim();
+  const codes = String(item.website_codes || item.websiteCodes || '').trim();
+  const name = String(item.name || '').trim();
+  const model = String(item.model || '').trim();
+  return /^REPO$/i.test(cat)
+    || /\bREPO-\d+/i.test(sku)
+    || /\bREPO-\d+/i.test(codes)
+    || /\(\s*(?:REPAIRED|REPO)\s*\)|\bREPO\b\s*$/i.test(name)
+    || /\(\s*(?:REPAIRED|REPO)\s*\)|\bREPO\b\s*$/i.test(model);
+};
+
+const DEFAULT_INSTALLMENT_RATES = [
+  { months: 4, monthly_rate: 0.09 },
+  { months: 6, monthly_rate: 0.08 },
+  { months: 9, monthly_rate: 0.067 },
+  { months: 12, monthly_rate: 0.056 },
+];
+
+const INVENTORY_BRAND_ORDER = [
+  'infinix', 'tecno', 'realme', 'itel', 'redmi', 'vivo',
+  'honor', 'samsung', 'nubia', 'zte', 'poco', 'oppo', 'apple',
+];
+
+const INVENTORY_BRAND_THEMES = {
+  infinix: { label: 'Infinix', accent: '#77e82a', bg: '#1e2c1b', style: 'font-style:italic;letter-spacing:-0.5px;' },
+  tecno:   { label: 'TECNO',   accent: '#3b82f6', bg: '#192438', style: 'letter-spacing:1.5px;' },
+  realme:  { label: 'realme',  accent: '#ffd600', bg: '#2e2917', style: 'text-transform:lowercase;letter-spacing:-0.5px;' },
+  itel:    { label: 'itel',    accent: '#ff3355', bg: '#2f1a20', style: 'text-transform:lowercase;font-style:italic;' },
+  redmi:   { label: 'Redmi',   accent: '#ff6900', bg: '#2e2018', style: 'letter-spacing:0.2px;' },
+  vivo:    { label: 'vivo',    accent: '#60a5fa', bg: '#1a2536', style: 'text-transform:lowercase;letter-spacing:1px;' },
+  honor:   { label: 'HONOR',   accent: '#38bdf8', bg: '#182834', style: 'letter-spacing:2.5px;font-weight:700;' },
+  samsung: { label: 'SAMSUNG', accent: '#3b82f6', bg: '#17233b', style: 'letter-spacing:2px;font-size:18px;' },
+  nubia:   { label: 'nubia',   accent: '#ef4444', bg: '#2f191b', style: 'text-transform:lowercase;letter-spacing:1px;' },
+  zte:     { label: 'ZTE',     accent: '#06b6d4', bg: '#172a30', style: 'letter-spacing:2px;' },
+  poco:    { label: 'POCO',    accent: '#facc15', bg: '#2c2817', style: 'letter-spacing:1.5px;background:#facc15;color:#111;padding:3px 10px;border-radius:6px;font-size:18px;' },
+  oppo:    { label: 'oppo',    accent: '#10b981', bg: '#162b24', style: 'text-transform:lowercase;letter-spacing:2px;' },
+  apple:   {
+    label: '<svg width="20" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3"/></svg> Apple',
+    accent: '#f8fafc',
+    bg: '#232830',
+    style: 'letter-spacing:0.3px;',
+  },
 };
 
 const fmtTime = (iso) => {
@@ -85,6 +134,32 @@ document.addEventListener('click', (e) => {
   }
 });
 
+function syncInventoryToolHeaderState() {
+  const tab = state.activeTab;
+  const isInv = tab === 'inventory';
+  const isRepoTool = isInv && state.activeInvTool === 'repo';
+  const isRepoView = isRepoTool || tab === 'repos';
+
+  document.getElementById('productTypeFilter')?.classList.toggle('hidden', !isInv || isRepoTool);
+  document.getElementById('inventorySummaryGrid')?.classList.toggle('hidden', !(isInv || tab === 'repos'));
+  document.getElementById('invToolsWrap')?.classList.toggle('hidden', !isInv || state.userRole !== 'ADMIN');
+  document.getElementById('cashierHeaderActions')?.classList.toggle('hidden', !isInv || state.userRole !== 'CASHIER');
+
+  // Remove Current Inventory filter bar, download logos, and brand grid when Repo & Pricing is active
+  document.getElementById('invFilterBar')?.classList.toggle('hidden', isRepoTool);
+  document.querySelector('#invFilterBar .download-actions')?.classList.toggle('hidden', isRepoTool);
+  document.getElementById('inventoryDownloadMsg')?.classList.toggle('hidden', isRepoTool);
+  document.getElementById('invMissingCostBar')?.classList.toggle('hidden', isRepoTool);
+  document.getElementById('bulkActionBar')?.classList.toggle('hidden', isRepoTool || state.selectedProducts.size === 0);
+  document.getElementById('brandGrid')?.classList.toggle('hidden', isRepoTool);
+
+  if (isRepoView) {
+    const repoDate = document.getElementById('repoReportDate');
+    const invDate = document.getElementById('inventoryReportDate');
+    if (repoDate && !repoDate.value) repoDate.value = invDate?.value || todayStr;
+  }
+}
+
 function switchTab(tab) {
   const btn = document.querySelector(`.tab[data-tab="${tab}"]`);
   document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
@@ -96,14 +171,14 @@ function switchTab(tab) {
   state.activeTab = tab;
   document.getElementById(`tab-${tab}`).classList.add('active');
   const isInv = tab === 'inventory';
-  document.getElementById('productTypeFilter').classList.toggle('hidden', !isInv);
-  document.getElementById('inventorySummaryGrid').classList.toggle('hidden', !isInv);
-  document.querySelector('.inv-tools-wrap')?.classList.toggle('hidden', !isInv || state.userRole !== 'ADMIN');
+  if (tab === 'repos') mountRepoPricingPanel('tab');
+  else if (isInv) mountRepoPricingPanel('tool');
+  syncInventoryToolHeaderState();
   document.getElementById('cashFlowHeaderActions')?.classList.toggle('hidden', tab !== 'cashflow' || state.userRole !== 'ADMIN');
   document.getElementById('salesHeaderActions')?.classList.toggle('hidden', tab !== 'sales' || state.userRole !== 'ADMIN');
   document.getElementById('quotaHeaderActions')?.classList.toggle('hidden', tab !== 'quotas');
 
-  document.querySelectorAll('.mnav-btn[data-tab]').forEach((mb) => {
+  document.querySelectorAll('.mnav-btn[data-tab], .cashier-switch-btn[data-tab]').forEach((mb) => {
     mb.classList.toggle('active', mb.dataset.tab === tab);
   });
 
@@ -115,7 +190,7 @@ document.querySelectorAll('.tab').forEach((btn) => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
 
-document.querySelectorAll('.mnav-btn[data-tab]').forEach((mb) => {
+document.querySelectorAll('.mnav-btn[data-tab], .cashier-switch-btn[data-tab]').forEach((mb) => {
   mb.addEventListener('click', () => switchTab(mb.dataset.tab));
 });
 
@@ -126,27 +201,38 @@ document.getElementById('mobileMoreBtn')?.addEventListener('click', (e) => {
 
 async function refreshActiveTab() {
   const tab = state.activeTab;
-  if (tab === 'inventory') {
-    await loadInventory();
-    if (state.activeInvTool === 'restock') await loadPlanning();
-  } else if (tab === 'sales') {
-    await loadSalesSummary();
-  } else if (tab === 'cashflow') {
-    await loadCashFlow();
-  } else if (tab === 'receivables') {
-    await loadReceivables();
-  } else if (tab === 'quotas') {
-    await loadQuotas();
-  } else if (tab === 'finance') {
-    await loadFinance();
-  } else if (tab === 'websiteStock') {
-    await loadSyncLogs();
-  } else if (tab === 'catalogs') {
-    await loadBranchCatalog();
-  } else if (tab === 'activity') {
-    await loadActivity();
-  } else if (tab === 'staffPins') {
-    await loadStaffPins();
+  try {
+    if (tab === 'inventory') {
+      await loadInventory();
+      if (state.activeInvTool === 'restock') await loadPlanning();
+      if (state.activeInvTool === 'repo') {
+        mountRepoPricingPanel('tool');
+        await renderRepoPricingTool();
+      }
+    } else if (tab === 'sales') {
+      await loadSalesSummary();
+    } else if (tab === 'cashflow') {
+      await loadCashFlow();
+    } else if (tab === 'receivables') {
+      await loadReceivables();
+    } else if (tab === 'quotas') {
+      await loadQuotas();
+    } else if (tab === 'finance') {
+      await loadFinance();
+    } else if (tab === 'websiteStock') {
+      await loadSyncLogs();
+    } else if (tab === 'catalogs') {
+      await loadBranchCatalog();
+    } else if (tab === 'activity') {
+      await loadActivity();
+    } else if (tab === 'staffPins') {
+      await loadStaffPins();
+    } else if (tab === 'repos') {
+      mountRepoPricingPanel('tab');
+      await renderRepoPricingTool();
+    }
+  } catch (err) {
+    console.error('refreshActiveTab error:', err);
   }
 }
 
@@ -184,9 +270,16 @@ document.querySelectorAll('.inv-tool-btn').forEach((btn) => {
       document.getElementById(`tool-${t}`)?.classList.toggle('hidden', t !== state.activeInvTool);
     });
     setInvToolsMenuOpen(false);
+    syncInventoryToolHeaderState();
     if (state.activeInvTool === 'restock' && !state.planning) loadPlanning();
     if (state.activeInvTool === 'stockswap') renderStockSwapTool();
-    if (state.activeInvTool === 'repo') renderRepoPricingTool();
+    if (state.activeInvTool === 'health') renderHealth();
+    if (state.activeInvTool === 'repo') {
+      mountRepoPricingPanel('tool');
+      renderRepoPricingTool();
+    } else if (state.activeTab === 'inventory' && state.inventory) {
+      renderInventory();
+    }
     if (state.activeInvTool === 'costcompare') {
       renderCostCompareTool();
       loadSupplierCatalog().then(() => {
@@ -207,48 +300,846 @@ document.querySelectorAll('.sc-tab').forEach((btn) => {
 });
 
 const IS_STATIC_GH = window.location.hostname.endsWith('github.io');
+const AB_WORKER_URL = 'https://ab-gadgetz-worker.ab-gadgetz-worker.workers.dev';
 const LOGO_SQUARE_SRC = IS_STATIC_GH ? '../ab-logo-square.png' : '/ab-logo-square.png';
 let ghBundleCache = null;
 let ghBundleFetchedAt = 0;
 let ghBundlePromise = null;
+let workerLiveCache = null;
+let workerLiveFetchedAt = 0;
+let workerLivePromise = null;
+let workerRecCache = null;
+let workerRecFetchedAt = 0;
+let workerRecPromise = null;
+let workerFollowupsCache = null;
+let workerFollowupsFetchedAt = 0;
+let workerQuotasCache = null;
+let workerQuotasFetchedAt = 0;
+let workerPhotosCache = null;
+let workerPhotosFetchedAt = 0;
+const workerKvCache = new Map();
+const workerKvPromises = new Map();
+const CLOUD_KV_TIMERS = new Map();
+const CLOUD_KV_MEM = new Map();
 
 const ghChunkCache = new Map();
 const ghChunkPromises = new Map();
+const ghJsonRevalidateTs = new Map();
 
-async function fetchJsonWithCache(pathUrl, force = false) {
-  const bucket = Math.floor(Date.now() / 300000);
+function readCachedWorkerLive() {
+  if (workerLiveCache && workerLiveCache.syncedAt) return workerLiveCache;
+  try {
+    const cached = JSON.parse(localStorage.getItem('ab_worker_live_v1') || 'null');
+    if (cached && cached.syncedAt) {
+      workerLiveCache = cached;
+      return cached;
+    }
+  } catch {}
+  return null;
+}
+
+function readCachedWorkerRec() {
+  if (workerRecCache && workerRecCache.syncedAt) return workerRecCache;
+  try {
+    const cached = JSON.parse(localStorage.getItem('ab_worker_rec_v1') || 'null');
+    if (cached && cached.syncedAt) {
+      workerRecCache = cached;
+      return cached;
+    }
+  } catch {}
+  return null;
+}
+
+function scheduleActiveTabSoftRefresh(allowedTabs = []) {
+  if (allowedTabs.length && !allowedTabs.includes(state.activeTab)) return;
+  if (state._softRefreshTimer) return;
+  state._softRefreshTimer = setTimeout(() => {
+    state._softRefreshTimer = null;
+    if (allowedTabs.length && !allowedTabs.includes(state.activeTab)) return;
+    if (typeof refreshActiveTab === 'function') refreshActiveTab();
+  }, 120);
+}
+
+async function fetchWorkerJson(path, opts = {}, timeoutMs = 12000) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(`${AB_WORKER_URL}${path}`, {
+      cache: 'no-store',
+      ...opts,
+      headers: {
+        ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(opts.headers || {}),
+      },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res.ok) throw new Error(`Worker HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchWorkerLiveCashflow(force = false) {
+  if (!force && workerLiveCache && Date.now() - workerLiveFetchedAt < 45000) return workerLiveCache;
+  if (!force && workerLivePromise) return workerLivePromise;
+  const qs = force ? `?force=1&_=${Date.now()}` : `?_=${Date.now()}`;
+  const p = fetchWorkerJson(`/api/live/cashflow${qs}`, {}, 18000)
+    .then((data) => {
+      if (data && data.syncedAt) {
+        workerLiveCache = data;
+        workerLiveFetchedAt = Date.now();
+        try { localStorage.setItem('ab_worker_live_v1', JSON.stringify(data)); } catch {}
+      }
+      return workerLiveCache || data;
+    })
+    .catch(() => {
+      if (workerLiveCache) return workerLiveCache;
+      try {
+        const cached = JSON.parse(localStorage.getItem('ab_worker_live_v1') || 'null');
+        if (cached && cached.syncedAt) return cached;
+      } catch {}
+      return null;
+    })
+    .finally(() => {
+      if (workerLivePromise === p) workerLivePromise = null;
+    });
+  if (!force) workerLivePromise = p;
+  return p;
+}
+
+async function fetchWorkerLiveReceivables(force = false) {
+  if (!force && workerRecCache && Date.now() - workerRecFetchedAt < 90000) return workerRecCache;
+  if (!force && workerRecPromise) return workerRecPromise;
+  const qs = force ? `?force=1&_=${Date.now()}` : `?_=${Date.now()}`;
+  const p = fetchWorkerJson(`/api/live/receivables${qs}`, {}, 16000)
+    .then((data) => {
+      if (data && data.syncedAt) {
+        workerRecCache = data;
+        workerRecFetchedAt = Date.now();
+        try { localStorage.setItem('ab_worker_rec_v1', JSON.stringify(data)); } catch {}
+      }
+      return workerRecCache || data;
+    })
+    .catch(() => {
+      if (workerRecCache) return workerRecCache;
+      try {
+        const cached = JSON.parse(localStorage.getItem('ab_worker_rec_v1') || 'null');
+        if (cached && cached.syncedAt) return cached;
+      } catch {}
+      return null;
+    })
+    .finally(() => {
+      if (workerRecPromise === p) workerRecPromise = null;
+    });
+  if (!force) workerRecPromise = p;
+  return p;
+}
+
+function applyWorkerReceivablesToBundle(bundle, rec) {
+  if (!bundle || !rec || !rec.syncedAt) return bundle;
+  bundle._workerRec = rec;
+  if (!bundle._basePastDues) bundle._basePastDues = Array.isArray(bundle.allPastDues) ? bundle.allPastDues : [];
+  if (!bundle._baseRepos) bundle._baseRepos = Array.isArray(bundle.allRepos) ? bundle.allRepos : [];
+  if (!bundle._baseDeposits) bundle._baseDeposits = Array.isArray(bundle.allDeposits) ? bundle.allDeposits : [];
+  const basePhonesByAcct = new Map();
+  for (const pd of bundle._basePastDues) {
+    const k = `${pd.branch_id}::${String(pd.account_no || pd.customer_name || '').trim().toUpperCase()}`;
+    if (pd.contact_no) basePhonesByAcct.set(k, pd.contact_no);
+  }
+  if (Array.isArray(rec.pastDues) && rec.pastDues.length) {
+    bundle.allPastDues = rec.pastDues.map((pd) => {
+      const k = `${pd.branch_id}::${String(pd.account_no || pd.customer_name || '').trim().toUpperCase()}`;
+      return pd.contact_no ? pd : { ...pd, contact_no: basePhonesByAcct.get(k) || '' };
+    });
+  }
+  if (Array.isArray(rec.repos) && rec.repos.length) {
+    bundle.allRepos = rec.repos;
+  }
+  if (Array.isArray(rec.deposits)) {
+    const okSet = new Set(Array.isArray(rec.depositBranchesOk) ? rec.depositBranchesOk : []);
+    if (okSet.size > 0) {
+      const preserved = (bundle.allDeposits || []).filter((d) => !okSet.has(d.branch_id));
+      bundle.allDeposits = [...preserved, ...rec.deposits];
+    } else if (rec.deposits.length > 0) {
+      bundle.allDeposits = rec.deposits;
+    }
+  }
+  if (rec.branchWebSummaries && Object.keys(rec.branchWebSummaries).length) {
+    bundle.branchWebSummaries = { ...(bundle.branchWebSummaries || {}), ...rec.branchWebSummaries };
+  }
+  bundle._recSyncedAt = rec.syncedAt;
+  bundle._workerRecApplied = true;
+  return bundle;
+}
+
+async function getOwnerSessionPin(promptIfMissing = true) {
+  let pin = '';
+  try { pin = sessionStorage.getItem('bs_gh_session_pin') || ''; } catch {}
+  if (!pin && promptIfMissing) {
+    const entered = window.prompt('Enter your 6-digit Owner PIN once to publish online:');
+    if (entered && await verifyGhOwnerPin(entered.trim())) {
+      pin = entered.trim();
+      try { sessionStorage.setItem('bs_gh_session_pin', pin); } catch {}
+    } else if (entered) {
+      throw new Error('Incorrect Owner PIN.');
+    }
+  }
+  return pin;
+}
+
+async function publishViaWorker(kind, payload = {}) {
+  const pin = await getOwnerSessionPin(true);
+  if (!pin) return null;
+  return await fetchWorkerJson(`/api/publish/${encodeURIComponent(kind)}`, {
+    method: 'POST',
+    headers: { 'X-AB-Pin': pin },
+    body: JSON.stringify(payload),
+  }, 15000);
+}
+
+async function fetchWorkerState(key, force = false) {
+  const isFollowups = key === 'branch_followups';
+  const isQuotas = key === 'branch_quotas';
+  const isPhotos = key === 'product_photos';
+  const ttlMs = 60000;
+  if (!force && isFollowups && workerFollowupsCache && Date.now() - workerFollowupsFetchedAt < ttlMs) {
+    return workerFollowupsCache;
+  }
+  if (!force && isQuotas && workerQuotasCache && Date.now() - workerQuotasFetchedAt < ttlMs) {
+    return workerQuotasCache;
+  }
+  if (!force && isPhotos && workerPhotosCache && Date.now() - workerPhotosFetchedAt < ttlMs) {
+    return workerPhotosCache;
+  }
+  const cachedKv = !force ? workerKvCache.get(key) : null;
+  if (cachedKv && Date.now() - cachedKv.ts < ttlMs) return cachedKv.data;
+  if (!force && workerKvPromises.has(key)) return workerKvPromises.get(key);
+
+  const p = fetchWorkerJson(`/api/state/${encodeURIComponent(key)}?_=${Date.now()}`, {}, 8000)
+    .then((data) => {
+      if (isFollowups && data && typeof data === 'object') {
+        workerFollowupsCache = data;
+        workerFollowupsFetchedAt = Date.now();
+      } else if (isQuotas && data && typeof data === 'object') {
+        workerQuotasCache = data;
+        workerQuotasFetchedAt = Date.now();
+      } else if (isPhotos && data && typeof data === 'object') {
+        workerPhotosCache = data;
+        workerPhotosFetchedAt = Date.now();
+      } else if (data && typeof data === 'object') {
+        workerKvCache.set(key, { data, ts: Date.now() });
+      }
+      return data;
+    })
+    .finally(() => {
+      if (workerKvPromises.get(key) === p) workerKvPromises.delete(key);
+    });
+  if (!force) workerKvPromises.set(key, p);
+  return p;
+}
+
+async function putWorkerState(key, value) {
+  const res = await fetchWorkerJson(`/api/state/${encodeURIComponent(key)}`, {
+    method: 'PUT',
+    body: JSON.stringify(value),
+  }, 10000);
+  if (key === 'branch_followups') {
+    workerFollowupsCache = value;
+    workerFollowupsFetchedAt = Date.now();
+  } else if (key === 'branch_quotas') {
+    workerQuotasCache = value;
+    workerQuotasFetchedAt = Date.now();
+  } else if (value && typeof value === 'object') {
+    workerKvCache.set(key, { data: value, ts: Date.now() });
+  }
+  return res;
+}
+
+function readLocalJson(storageKey, fallback = null) {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLocalJson(storageKey, value) {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(value));
+  } catch {}
+}
+
+async function syncCloudKvState(workerKey, storageKey, { force = false, onApplied } = {}) {
+  const localObj = readLocalJson(storageKey, null);
+  const localTs = Date.parse(localObj?.updatedAt || 0) || 0;
+  try {
+    const remote = await fetchWorkerState(workerKey, force).catch(() => null);
+    if (remote && typeof remote === 'object') {
+      const remoteTs = Date.parse(remote.updatedAt || 0) || 0;
+      const remoteHasData = remoteTs > 0 || Object.keys(remote).some((k) => k !== 'updatedAt');
+      if (remoteHasData && (remoteTs >= localTs || localTs === 0)) {
+        writeLocalJson(storageKey, remote);
+        CLOUD_KV_MEM.set(workerKey, remote);
+        if (typeof onApplied === 'function') onApplied(remote);
+        return remote;
+      }
+      if (localObj && Object.keys(localObj).length > 0 && (!remoteHasData || localTs > remoteTs)) {
+        putWorkerState(workerKey, { ...localObj, updatedAt: localObj.updatedAt || new Date().toISOString() }).catch(() => {});
+      }
+    }
+  } catch {}
+  return localObj;
+}
+
+function saveCloudKvState(workerKey, storageKey, obj, { immediate = false } = {}) {
+  if (!obj || typeof obj !== 'object') return null;
+  const payload = { ...obj, updatedAt: new Date().toISOString() };
+  writeLocalJson(storageKey, payload);
+  CLOUD_KV_MEM.set(workerKey, payload);
+  const prevTimer = CLOUD_KV_TIMERS.get(workerKey);
+  if (prevTimer) clearTimeout(prevTimer);
+  if (immediate) {
+    putWorkerState(workerKey, payload).catch(() => {});
+    return payload;
+  }
+  CLOUD_KV_TIMERS.set(
+    workerKey,
+    setTimeout(() => {
+      CLOUD_KV_TIMERS.delete(workerKey);
+      const latest = CLOUD_KV_MEM.get(workerKey) || payload;
+      putWorkerState(workerKey, latest).catch(() => {});
+    }, 650)
+  );
+  return payload;
+}
+
+function getCfOnlineAdjMap() {
+  const raw = readLocalJson('ab_cf_online_adj_v1', {});
+  return raw?.entries && typeof raw.entries === 'object' ? raw.entries : (raw && typeof raw === 'object' ? raw : {});
+}
+
+function saveCfOnlineAdjMap(entriesMap) {
+  saveCloudKvState('cf_online_adj', 'ab_cf_online_adj_v1', { entries: entriesMap }, { immediate: true });
+}
+
+function getCfRemittancesMap() {
+  const raw = readLocalJson('ab_cf_remittances_v1', {});
+  return raw?.entries && typeof raw.entries === 'object' ? raw.entries : (raw && typeof raw === 'object' ? raw : {});
+}
+
+function saveCfRemittancesMap(entriesMap) {
+  saveCloudKvState('cf_remittances', 'ab_cf_remittances_v1', { entries: entriesMap }, { immediate: true });
+}
+
+function getEquitySnapshotsMap() {
+  const raw = readLocalJson('ab_equity_snapshots_v1', {});
+  return raw?.snapshots && typeof raw.snapshots === 'object' ? raw.snapshots : {};
+}
+
+function saveEquitySnapshotsMap(snapshotsMap) {
+  return saveCloudKvState('equity_snapshots', 'ab_equity_snapshots_v1', { snapshots: snapshotsMap }, { immediate: true });
+}
+
+const AUTO_REPO_INV_START_DATE = '2026-12-01';
+
+function getRepoLifecycleKey(r) {
+  const b = String(r?.branch_id || '').trim();
+  const cleanModel = String(r?.cleanModel || String(r?.item || '').replace(/ACCT\s*#.*$/i, '').trim()).trim();
+  const id = String(r?.account_no || cleanModel || r?.item || '').trim().toUpperCase();
+  const dt = String(r?.repo_date || '').slice(0, 10);
+  return `${b}::${id}::${dt}`;
+}
+
+function getRepoLifecycleMap() {
+  const raw = readLocalJson('ab_repo_lifecycle_v1', {});
+  return raw?.entries && typeof raw.entries === 'object' ? raw.entries : {};
+}
+
+function getRepoLifecycleStatus(r, lifecycleMap = null) {
+  const m = lifecycleMap || getRepoLifecycleMap();
+  const st = String(m[getRepoLifecycleKey(r)]?.status || '').trim().toLowerCase();
+  if (st === 'in_inventory' || st === 'damaged' || st === 'sold' || st === 'untagged') return st;
+  const dt = String(r?.repo_date || '').slice(0, 10);
+  if (dt && dt >= AUTO_REPO_INV_START_DATE) return 'in_inventory';
+  return 'untagged';
+}
+
+function normalizeRepoAmortEntries(raw) {
+  const src = raw?.entries && typeof raw.entries === 'object' ? raw.entries : (raw && typeof raw === 'object' ? raw : {});
+  const out = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (k === 'updatedAt') continue;
+    if (v && typeof v === 'object') {
+      out[k] = v;
+    } else if (Number.isFinite(Number(v))) {
+      out[k] = { amount: Number(v), at: String(raw?.updatedAt || '') || '2026-01-01T00:00:00.000Z' };
+    }
+  }
+  return out;
+}
+
+function getRepoAmortOverrides() {
+  const entries = normalizeRepoAmortEntries(readLocalJson('ab_repo_amort_adj_v1', {}));
+  const flat = {};
+  for (const [k, v] of Object.entries(entries)) {
+    if (!v || v.cleared) continue;
+    const amt = Number(v.amount);
+    if (Number.isFinite(amt) && amt >= 0) flat[k] = amt;
+  }
+  return flat;
+}
+
+async function syncTimestampedCloudMap(workerKey, storageKey, { force = false, normalizeFn = null, onApplied } = {}) {
+  const localRaw = readLocalJson(storageKey, {});
+  const localEntries = normalizeFn ? normalizeFn(localRaw) : (localRaw?.entries && typeof localRaw.entries === 'object' ? localRaw.entries : {});
+  try {
+    const remote = await fetchWorkerState(workerKey, force).catch(() => null);
+    if (remote && typeof remote === 'object') {
+      const remoteEntries = normalizeFn ? normalizeFn(remote) : (remote?.entries && typeof remote.entries === 'object' ? remote.entries : {});
+      const merged = mergeTimestampedMap(remoteEntries, localEntries);
+      const localJson = JSON.stringify(localEntries);
+      const remoteJson = JSON.stringify(remoteEntries);
+      const mergedJson = JSON.stringify(merged);
+      if (mergedJson !== localJson) {
+        const nextPayload = { entries: merged, updatedAt: remote.updatedAt || localRaw?.updatedAt || new Date().toISOString() };
+        writeLocalJson(storageKey, nextPayload);
+        CLOUD_KV_MEM.set(workerKey, nextPayload);
+        if (typeof onApplied === 'function') onApplied(nextPayload);
+      }
+      if (mergedJson !== remoteJson && Object.keys(merged).length > 0) {
+        putWorkerState(workerKey, { entries: merged, updatedAt: new Date().toISOString() }).catch(() => {});
+      }
+      return merged;
+    }
+  } catch {}
+  return localEntries;
+}
+
+async function saveTimestampedCloudEntries(workerKey, storageKey, updatesObj, normalizeFn = null) {
+  const nowIso = new Date().toISOString();
+  const stamped = {};
+  for (const [k, v] of Object.entries(updatesObj || {})) {
+    if (!k || !v || typeof v !== 'object') continue;
+    stamped[k] = { ...v, at: v.at || nowIso };
+  }
+  const curRaw = readLocalJson(storageKey, {});
+  const curEntries = normalizeFn ? normalizeFn(curRaw) : (curRaw?.entries && typeof curRaw.entries === 'object' ? curRaw.entries : {});
+  const localMerged = mergeTimestampedMap(curEntries, stamped);
+  const localPayload = { entries: localMerged, updatedAt: nowIso };
+  writeLocalJson(storageKey, localPayload);
+  CLOUD_KV_MEM.set(workerKey, localPayload);
+  try {
+    const remote = await fetchWorkerState(workerKey, true).catch(() => null);
+    const remoteEntries = normalizeFn ? normalizeFn(remote) : (remote?.entries && typeof remote.entries === 'object' ? remote.entries : {});
+    const fullMerged = mergeTimestampedMap(remoteEntries, localMerged);
+    const finalPayload = { entries: fullMerged, updatedAt: nowIso };
+    writeLocalJson(storageKey, finalPayload);
+    CLOUD_KV_MEM.set(workerKey, finalPayload);
+    await putWorkerState(workerKey, finalPayload).catch(() => {});
+    return fullMerged;
+  } catch {
+    return localMerged;
+  }
+}
+
+function saveRepoLifecycleUpdates(updatesObj) {
+  return saveTimestampedCloudEntries('repo_lifecycle', 'ab_repo_lifecycle_v1', updatesObj);
+}
+
+function saveRepoAmortOverride(ovKey, numericValOrNull) {
+  const nowIso = new Date().toISOString();
+  const upd = numericValOrNull == null
+    ? { [ovKey]: { cleared: true, at: nowIso, byRole: state.userRole || 'ADMIN' } }
+    : { [ovKey]: { amount: Number(Number(numericValOrNull).toFixed(2)), at: nowIso, byRole: state.userRole || 'ADMIN' } };
+  return saveTimestampedCloudEntries('repo_amort_adj', 'ab_repo_amort_adj_v1', upd, normalizeRepoAmortEntries);
+}
+
+function getDepositLifecycleKey(d) {
+  const bid = String(d?.branch_id || '').trim();
+  const acct = String(d?.account_no || d?.item || '').trim().toUpperCase();
+  return `${bid}::${acct}`;
+}
+
+function getDepositDatesMap() {
+  const raw = readLocalJson('ab_deposit_dates_v1', {});
+  return raw?.entries && typeof raw.entries === 'object' ? raw.entries : {};
+}
+
+function saveDepositDateEntry(depKey, depositDate) {
+  const nowIso = new Date().toISOString();
+  const cleanDate = String(depositDate || '').trim().slice(0, 10);
+  return saveTimestampedCloudEntries('deposit_dates', 'ab_deposit_dates_v1', {
+    [depKey]: {
+      depositDate: /^\d{4}-\d{2}-\d{2}$/.test(cleanDate) ? cleanDate : '',
+      autoCaptured: false,
+      byRole: state.userRole || 'ADMIN',
+      at: nowIso,
+    },
+  });
+}
+
+async function syncFinancialCloudStores(force = false) {
+  const reRenderRepoIfOpen = () => {
+    if (state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) {
+      if (typeof renderRepoPricingTool === 'function') renderRepoPricingTool();
+    }
+    if (state.activeTab === 'finance' && typeof renderFinanceExecutivePanels === 'function') renderFinanceExecutivePanels();
+    if (state.activeTab === 'receivables' && typeof renderReceivables === 'function') renderReceivables();
+  };
+  await Promise.all([
+    syncCloudKvState('order_funds', 'abg_order_funds_v1', {
+      force,
+      onApplied: (remote) => {
+        state.orderFunds = remote;
+        if (state.activeTab === 'inventory' && state.activeInvTool === 'restock') renderOrderFundsPanel();
+        if (state.activeTab === 'finance' && typeof renderFinanceExecutivePanels === 'function') renderFinanceExecutivePanels();
+      },
+    }),
+    syncCloudKvState('cf_online_adj', 'ab_cf_online_adj_v1', {
+      force,
+      onApplied: () => {
+        if (state.activeTab === 'cashflow') renderCashFlow();
+      },
+    }),
+    syncCloudKvState('cf_remittances', 'ab_cf_remittances_v1', {
+      force,
+      onApplied: () => {
+        if (state.activeTab === 'cashflow') renderCashFlow();
+        if (state.activeTab === 'finance' && typeof renderFinanceExecutivePanels === 'function') renderFinanceExecutivePanels();
+      },
+    }),
+    syncCloudKvState('equity_snapshots', 'ab_equity_snapshots_v1', {
+      force,
+      onApplied: () => {
+        if (state.activeTab === 'finance' && typeof renderFinanceExecutivePanels === 'function') renderFinanceExecutivePanels();
+      },
+    }),
+    syncTimestampedCloudMap('repo_lifecycle', 'ab_repo_lifecycle_v1', {
+      force,
+      onApplied: reRenderRepoIfOpen,
+    }),
+    syncTimestampedCloudMap('repo_amort_adj', 'ab_repo_amort_adj_v1', {
+      force,
+      normalizeFn: normalizeRepoAmortEntries,
+      onApplied: reRenderRepoIfOpen,
+    }),
+    syncTimestampedCloudMap('deposit_dates', 'ab_deposit_dates_v1', {
+      force,
+      onApplied: () => {
+        reRenderRepoIfOpen();
+        if (state.activeTab === 'inventory' && typeof renderInventory === 'function') renderInventory();
+      },
+    }),
+  ]);
+}
+
+function entryTsMs(x) {
+  if (!x || typeof x !== 'object') return 0;
+  return Date.parse(x.at || x.updatedAt || x.verifiedAt || x.resolvedAt || x.createdAt || x.lockedAt || x.date || 0) || 0;
+}
+
+function mergeTimestampedMap(...maps) {
+  const out = {};
+  for (const m of maps) {
+    if (!m || typeof m !== 'object') continue;
+    for (const [k, v] of Object.entries(m)) {
+      if (v == null) continue;
+      if (!out[k] || entryTsMs(v) >= entryTsMs(out[k])) out[k] = v;
+    }
+  }
+  return out;
+}
+
+function hasPendingOfflineSync(kind) {
+  try {
+    const q = JSON.parse(localStorage.getItem('ab_pending_sync_v1') || '{}');
+    return Boolean(q && q[kind]);
+  } catch {
+    return false;
+  }
+}
+
+function mergeFollowupsState(base, gh, worker, local, hasPendingLocal = false) {
+  const workerTs = Date.parse(worker?.updatedAt || 0) || 0;
+  const ghTs = Date.parse(gh?.updatedAt || 0) || 0;
+  const pickMap = (field) => {
+    const bMap = base?.[field] || {};
+    const gMap = gh?.[field] || {};
+    const wMap = worker?.[field] || {};
+    const lMap = local?.[field] || {};
+    // When Worker D1 is newer than GitHub snapshot, respect D1 deletions and only keep strictly newer GitHub entries
+    let cloud = (worker && workerTs >= ghTs)
+      ? { ...mergeTimestampedMap(bMap), ...wMap }
+      : mergeTimestampedMap(bMap, gMap, wMap);
+    if (worker && workerTs >= ghTs) {
+      for (const [k, v] of Object.entries(gMap)) {
+        if (entryTsMs(v) > workerTs && (!cloud[k] || entryTsMs(v) >= entryTsMs(cloud[k]))) cloud[k] = v;
+      }
+    }
+    if (hasPendingLocal || !worker) {
+      return mergeTimestampedMap(cloud, lMap);
+    }
+    const merged = { ...cloud };
+    for (const [k, v] of Object.entries(lMap)) {
+      if (entryTsMs(v) > workerTs && (!merged[k] || entryTsMs(v) >= entryTsMs(merged[k]))) merged[k] = v;
+    }
+    return merged;
+  };
+  let findings = Array.isArray(worker?.auditFindings) && workerTs >= ghTs
+    ? [...worker.auditFindings]
+    : (Array.isArray(gh?.auditFindings) && gh.auditFindings.length ? [...gh.auditFindings] : (Array.isArray(base?.auditFindings) ? [...base.auditFindings] : []));
+  if ((hasPendingLocal || !worker) && Array.isArray(local?.auditFindings)) {
+    const seen = new Map(findings.map((x) => [x.id, x]));
+    for (const item of local.auditFindings) {
+      if (!item?.id) continue;
+      if (!seen.has(item.id) || entryTsMs(item) >= entryTsMs(seen.get(item.id))) seen.set(item.id, item);
+    }
+    findings = Array.from(seen.values());
+  }
+  return {
+    updatedAt: (hasPendingLocal ? local?.updatedAt : '') || worker?.updatedAt || local?.updatedAt || gh?.updatedAt || base?.updatedAt,
+    followups: pickMap('followups'),
+    repoVerified: pickMap('repoVerified'),
+    paymentAudits: pickMap('paymentAudits'),
+    followupAudits: pickMap('followupAudits'),
+    targetFulfilled: pickMap('targetFulfilled'),
+    auditFindings: findings,
+    callLogs: pickMap('callLogs'),
+  };
+}
+
+function mergeQuotaMonths(baseMonths, workerMonths, localMonths, workerUpdatedAt, hasPendingLocal) {
+  const wTs = Date.parse(workerUpdatedAt || 0) || 0;
+  const out = {};
+  const addMonths = (src, strictNewerOnly = false) => {
+    if (!src || typeof src !== 'object') return;
+    for (const [mo, brMap] of Object.entries(src)) {
+      if (!brMap || typeof brMap !== 'object') continue;
+      if (!out[mo]) out[mo] = {};
+      for (const [br, val] of Object.entries(brMap)) {
+        if (!val || typeof val !== 'object') continue;
+        const vTs = entryTsMs(val);
+        if (strictNewerOnly && vTs <= wTs) continue;
+        const prev = out[mo][br];
+        if (!prev || vTs >= entryTsMs(prev)) out[mo][br] = val;
+      }
+    }
+  };
+  addMonths(baseMonths);
+  addMonths(workerMonths);
+  addMonths(localMonths, Boolean(workerMonths) && !hasPendingLocal);
+  return out;
+}
+
+async function syncFollowupMutationWithWorker(mutatorFn, directLocalCur) {
+  try {
+    const remoteRaw = await fetchWorkerState('branch_followups', true).catch(() => null);
+    const remote = (remoteRaw && typeof remoteRaw === 'object')
+      ? {
+          updatedAt: new Date().toISOString(),
+          followups: { ...(remoteRaw.followups || {}) },
+          repoVerified: { ...(remoteRaw.repoVerified || {}) },
+          paymentAudits: { ...(remoteRaw.paymentAudits || {}) },
+          followupAudits: { ...(remoteRaw.followupAudits || {}) },
+          targetFulfilled: { ...(remoteRaw.targetFulfilled || {}) },
+          auditFindings: Array.isArray(remoteRaw.auditFindings) ? [...remoteRaw.auditFindings] : [],
+          callLogs: { ...(remoteRaw.callLogs || {}) },
+        }
+      : directLocalCur;
+    if (remote !== directLocalCur) mutatorFn(remote);
+    remote.updatedAt = new Date().toISOString();
+    await putWorkerState('branch_followups', remote);
+    saveLocalBranchFollowups(remote);
+    clearOfflineSyncPending('followups');
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(remote, token).catch(() => {});
+    return remote;
+  } catch {
+    markOfflineSyncPending('followups');
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) pushBranchFollowupsToGh(directLocalCur, token).catch(() => {});
+    return directLocalCur;
+  }
+}
+
+function applyWorkerLiveToBundle(bundle, live) {
+  if (!bundle || !live || !live.syncedAt) return bundle;
+  bundle._workerLive = live;
+  if (!bundle._baseSyncedAt) bundle._baseSyncedAt = bundle.syncedAt || '';
+  if (!bundle._basePayments) bundle._basePayments = Array.isArray(bundle.allPayments) ? bundle.allPayments : [];
+  if (!bundle._baseInstallments) bundle._baseInstallments = Array.isArray(bundle.allInstallments) ? bundle.allInstallments : [];
+  if (!bundle._baseTransactions && Array.isArray(bundle.portal_transactions) && bundle.portal_transactions.length) {
+    bundle._baseTransactions = bundle.portal_transactions;
+    bundle._baseOnlinePayments = Array.isArray(bundle.portal_online_payments) ? bundle.portal_online_payments : [];
+  }
+  if (!bundle._baseExpenses && Array.isArray(bundle.allExpenses) && bundle.allExpenses.length) {
+    bundle._baseExpenses = bundle.allExpenses;
+  }
+
+  const liveMonth = /^\d{4}-\d{2}$/.test(String(live.month || '')) ? String(live.month) : String(live.today || '').slice(0, 7);
+  const liveToday = /^\d{4}-\d{2}-\d{2}$/.test(String(live.today || '')) ? String(live.today) : '';
+
+  if (!bundle.syncedAt || String(live.syncedAt) >= String(bundle.syncedAt)) {
+    bundle.syncedAt = live.syncedAt;
+    bundle.liveSynced = true;
+    bundle._workerApplied = true;
+  }
+
+  if ((bundle._txChunkLoaded || bundle._baseTransactions) && Array.isArray(live.transactions)) {
+    const baseTx = bundle._baseTransactions || [];
+    const keptTx = liveMonth
+      ? baseTx.filter((t) => String(t.tx_date || '').slice(0, 7) < liveMonth)
+      : baseTx;
+    bundle.portal_transactions = [...keptTx, ...live.transactions];
+  }
+
+  if ((bundle._txChunkLoaded || bundle._baseOnlinePayments) && Array.isArray(live.onlinePayments)) {
+    const onlineByKey = new Map();
+    for (const o of bundle._baseOnlinePayments || []) {
+      const dt = String(o.pay_date || '').slice(0, 10);
+      if (!dt || (liveToday && dt >= liveToday)) continue;
+      onlineByKey.set(`${o.branch_id}|${dt}`, o);
+    }
+    for (const o of live.onlinePayments) {
+      const dt = String(o.pay_date || '').slice(0, 10);
+      if (!o?.branch_id || !dt) continue;
+      onlineByKey.set(`${o.branch_id}|${dt}`, {
+        branch_id: o.branch_id,
+        pay_date: dt,
+        online_amount: Number(o.online_amount) || 0,
+      });
+    }
+    bundle.portal_online_payments = Array.from(onlineByKey.values());
+  }
+
+  if ((bundle._expChunkLoaded || bundle._baseExpenses) && Array.isArray(live.expenses)) {
+    const baseExp = bundle._baseExpenses || [];
+    const keptExp = liveMonth
+      ? baseExp.filter((e) => String(e.expense_date || '').slice(0, 7) < liveMonth)
+      : baseExp;
+    bundle.allExpenses = [...keptExp, ...live.expenses];
+  }
+
+  if (Array.isArray(live.payments) && live.payments.length) {
+    const minLivePayDate = live.payments.reduce((min, p) => {
+      const d = String(p.payment_date || '').slice(0, 10);
+      return d && (!min || d < min) ? d : min;
+    }, '');
+    const basePay = bundle._basePayments || [];
+    if (minLivePayDate) {
+      const monthStart = liveMonth ? `${liveMonth}-01` : '';
+      if (!monthStart || minLivePayDate <= monthStart) {
+        bundle.allPayments = [
+          ...basePay.filter((p) => String(p.payment_date || '').slice(0, 10) < minLivePayDate),
+          ...live.payments,
+        ];
+      } else {
+        const payKey = (p) => `${p.branch_id || ''}|${String(p.payment_date || '').slice(0, 10)}|${String(p.account_no || '').trim().toUpperCase()}|${Math.round(Number(p.amount) || 0)}`;
+        const liveBoundaryKeys = new Set(
+          live.payments.filter((p) => String(p.payment_date || '').slice(0, 10) === minLivePayDate).map(payKey)
+        );
+        const keptPay = basePay.filter((p) => {
+          const d = String(p.payment_date || '').slice(0, 10);
+          return d < minLivePayDate || (d === minLivePayDate && !liveBoundaryKeys.has(payKey(p)));
+        });
+        bundle.allPayments = [...keptPay, ...live.payments];
+      }
+    }
+  }
+
+  if (Array.isArray(live.installments) && live.installments.length) {
+    const baseInst = bundle._baseInstallments || [];
+    const minLiveDate = live.installments.reduce((min, i) => {
+      const d = String(i.sale_date || '').slice(0, 10);
+      return d && (!min || d < min) ? d : min;
+    }, '');
+    const instKey = (i) => `${i.branch_id || ''}|${String(i.sale_date || '').slice(0, 10)}|${String(i.unit || '').trim().toUpperCase()}|${Math.round(Number(i.amount) || 0)}|${Math.round(Number(i.deposit) || 0)}`;
+    const baseCounts = new Map();
+    for (const bi of baseInst) {
+      const d = String(bi.sale_date || '').slice(0, 10);
+      if (!minLiveDate || d >= minLiveDate) {
+        const k = instKey(bi);
+        baseCounts.set(k, (baseCounts.get(k) || 0) + 1);
+      }
+    }
+    const extraInst = [];
+    for (const li of live.installments) {
+      const k = instKey(li);
+      const rem = baseCounts.get(k) || 0;
+      if (rem > 0) baseCounts.set(k, rem - 1);
+      else extraInst.push(li);
+    }
+    bundle.allInstallments = [...baseInst, ...extraInst];
+  }
+
+  return bundle;
+}
+
+const PORTAL_JSON_CACHE = 'ab-portal-v2';
+let oldPortalCacheCleared = false;
+
+async function fetchJsonWithCache(pathUrl, force = false, { onRevalidate = null } = {}) {
+  const bucket = Math.floor(Date.now() / 60000);
   const netUrl = `${pathUrl}?v=${force ? Date.now() : bucket}`;
   const cacheKey = new Request(pathUrl);
   const hasCaches = typeof caches !== 'undefined' && typeof caches.open === 'function';
+  let staleCachedData = null;
+
+  if (hasCaches && !oldPortalCacheCleared && typeof caches.delete === 'function') {
+    oldPortalCacheCleared = true;
+    caches.delete('ab-portal-v1').catch(() => {});
+  }
 
   if (!force && hasCaches) {
     try {
-      const cache = await caches.open('ab-portal-v1');
+      const cache = await caches.open(PORTAL_JSON_CACHE);
       const cachedRes = await cache.match(cacheKey);
       if (cachedRes) {
         const cachedData = await cachedRes.json();
         const cachedAt = Number(cachedRes.headers.get('x-ab-cached-at')) || 0;
-        if (Date.now() - cachedAt > 180000) {
-          fetch(netUrl, { cache: 'no-store' })
-            .then(async (r) => {
-              if (!r.ok) return;
-              const txt = await r.text();
-              await cache.put(cacheKey, new Response(txt, { headers: { 'Content-Type': 'application/json', 'x-ab-cached-at': String(Date.now()) } }));
+        if (Date.now() - cachedAt < 60000) {
+          return cachedData;
+        }
+        staleCachedData = cachedData;
+        // Stale-while-revalidate: return cached JSON immediately, refresh Cache Storage, and notify caller if newer build arrived
+        const lastReval = ghJsonRevalidateTs.get(pathUrl) || 0;
+        if (Date.now() - lastReval > 30000) {
+          ghJsonRevalidateTs.set(pathUrl, Date.now());
+          fetch(`${pathUrl}?v=${Date.now()}`, { cache: 'no-store' })
+            .then((r) => (r.ok ? r.text() : null))
+            .then((txt) => {
+              if (!txt) return;
+              cache.put(cacheKey, new Response(txt, { headers: { 'Content-Type': 'application/json', 'x-ab-cached-at': String(Date.now()) } })).catch(() => {});
+              if (typeof onRevalidate === 'function') {
+                try {
+                  const freshObj = JSON.parse(txt);
+                  if (!cachedData?.syncedAt || !freshObj?.syncedAt || freshObj.syncedAt !== cachedData.syncedAt) {
+                    onRevalidate(freshObj);
+                  }
+                } catch {}
+              }
             })
             .catch(() => {});
         }
-        return cachedData;
+        return staleCachedData;
       }
     } catch {}
   }
 
-  const res = await fetch(netUrl, { cache: force ? 'no-store' : 'default' });
-  if (!res.ok) throw new Error(`Failed to load cloud data (${res.status})`);
-  const txt = await res.text();
-  if (hasCaches) {
-    caches.open('ab-portal-v1').then((cache) => cache.put(cacheKey, new Response(txt, { headers: { 'Content-Type': 'application/json', 'x-ab-cached-at': String(Date.now()) } }))).catch(() => {});
+  try {
+    const res = await fetch(force ? `${pathUrl}?v=${Date.now()}` : netUrl, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`Failed to load cloud data (${res.status})`);
+    const txt = await res.text();
+    if (hasCaches) {
+      caches.open(PORTAL_JSON_CACHE).then((cache) => cache.put(cacheKey, new Response(txt, { headers: { 'Content-Type': 'application/json', 'x-ab-cached-at': String(Date.now()) } }))).catch(() => {});
+    }
+    return JSON.parse(txt);
+  } catch (err) {
+    if (staleCachedData) return staleCachedData;
+    throw err;
   }
-  return JSON.parse(txt);
 }
 
 async function getGhBundle(force = false) {
@@ -256,12 +1147,106 @@ async function getGhBundle(force = false) {
   if (!force && ghBundlePromise) return ghBundlePromise;
   const isStaffPortal = window.AB_PORTAL_MODE === 'staff' || (state.userRole && state.userRole !== 'ADMIN');
   const primaryUrl = isStaffPortal ? '../data/staff-bundle.json' : '../data/core-bundle.json';
-  ghBundlePromise = fetchJsonWithCache(primaryUrl, force)
-    .catch(() => fetchJsonWithCache('../data/admin-bundle.json', force))
+
+  const applyWorkerPreOrder = (targetBundle, workerPo) => {
+    if (!targetBundle || !workerPo?.updatedAt || !Array.isArray(workerPo.units)) return false;
+    const localTs = (() => { try { return localStorage.getItem('ab_preorder_units_ts_v1') || ''; } catch { return ''; } })();
+    if (!localTs || String(workerPo.updatedAt) >= String(localTs)) {
+      targetBundle.preOrderUnits = workerPo.units;
+      saveLocalPreOrderUnits(workerPo.units, workerPo.updatedAt);
+      return true;
+    }
+    return false;
+  };
+
+  if (force) {
+    ghBundlePromise = Promise.all([
+      fetchJsonWithCache(primaryUrl, true).catch(() => fetchJsonWithCache('../data/admin-bundle.json', true)),
+      fetchWorkerLiveCashflow(true).catch(() => null),
+      fetchWorkerState('preorder_units', true).catch(() => null),
+    ])
+      .then(([data, workerLive, workerPo]) => {
+        if (data) data._baseSyncedAt = data.inventorySyncedAt || data.syncedAt || '';
+        ghBundleCache = data;
+        ghBundleFetchedAt = Date.now();
+        ghChunkCache.clear();
+        ghJsonRevalidateTs.clear();
+        if (ghBundleCache) {
+          ghBundleCache._forceReloadChunks = true;
+          ghBundleCache._forceChunkSet = new Set(['inventory', 'movements', 'transactions', 'expenses', 'history-installments']);
+        }
+        if (workerLive) applyWorkerLiveToBundle(ghBundleCache, workerLive);
+        applyWorkerPreOrder(ghBundleCache, workerPo);
+        return ghBundleCache;
+      })
+      .finally(() => {
+        ghBundlePromise = null;
+      });
+    return ghBundlePromise;
+  }
+
+  // Non-blocking fast path: load static bundle immediately, apply cached Worker live data synchronously,
+  // and refresh both static chunks & Cloudflare Worker live data in the background if newer.
+  const handleCoreRevalidated = (freshCore) => {
+    if (!freshCore || typeof freshCore !== 'object') return;
+    const freshBaseTs = freshCore.inventorySyncedAt || freshCore.syncedAt || '';
+    const prevBaseTs = ghBundleCache?._baseSyncedAt || '';
+    if (!freshBaseTs || freshBaseTs === prevBaseTs) return;
+    freshCore._baseSyncedAt = freshBaseTs;
+    freshCore._forceReloadChunks = true;
+    freshCore._forceChunkSet = new Set(['inventory', 'movements', 'transactions', 'expenses', 'history-installments']);
+    const prevWorkerLive = ghBundleCache?._workerLive || readCachedWorkerLive();
+    const prevWorkerRec = ghBundleCache?._workerRec || readCachedWorkerRec();
+    ghBundleCache = freshCore;
+    ghBundleFetchedAt = Date.now();
+    ghChunkCache.clear();
+    if (prevWorkerLive) applyWorkerLiveToBundle(ghBundleCache, prevWorkerLive);
+    if (prevWorkerRec) applyWorkerReceivablesToBundle(ghBundleCache, prevWorkerRec);
+    state._invLoadedAt = 0;
+    state._quotasLoadedAt = 0;
+    state._recLoadedAt = 0;
+    state._catalogCache = null;
+    state.salesFullCache = null;
+    updateSyncPill({
+      running: false,
+      paused: false,
+      lastSyncAt: ghBundleCache?.syncedAt,
+      lastStatus: ghBundleCache?.liveSynced ? 'OK' : 'WARN',
+      webAbOffline: ghBundleCache?.liveSynced === false,
+      syncNote: ghBundleCache?.liveSyncNote || '',
+      adapterMode: ghBundleCache?._workerApplied ? 'ABGADGETZ_LIVE (CLOUDFLARE)' : 'ABGADGETZ_LIVE (GITHUB)',
+    });
+    if (typeof refreshActiveTab === 'function') refreshActiveTab().catch(() => {});
+  };
+
+  ghBundlePromise = fetchJsonWithCache(primaryUrl, false, { onRevalidate: handleCoreRevalidated })
+    .catch(() => fetchJsonWithCache('../data/admin-bundle.json', false, { onRevalidate: handleCoreRevalidated }))
     .then((data) => {
+      if (data && !data._baseSyncedAt) data._baseSyncedAt = data.inventorySyncedAt || data.syncedAt || '';
       ghBundleCache = data;
       ghBundleFetchedAt = Date.now();
-      if (force) ghChunkCache.clear();
+      const cachedLive = readCachedWorkerLive();
+      if (cachedLive) applyWorkerLiveToBundle(ghBundleCache, cachedLive);
+      const cachedRec = readCachedWorkerRec();
+      if (cachedRec) applyWorkerReceivablesToBundle(ghBundleCache, cachedRec);
+
+      const prevLiveTs = cachedLive?.syncedAt || '';
+      fetchWorkerLiveCashflow(false)
+        .then((workerLive) => {
+          if (workerLive?.syncedAt && workerLive.syncedAt !== prevLiveTs && ghBundleCache) {
+            applyWorkerLiveToBundle(ghBundleCache, workerLive);
+            state.salesFullCache = null;
+            state._quotasLoadedAt = 0;
+            scheduleActiveTabSoftRefresh(['sales', 'cashflow', 'finance', 'quotas', 'activity']);
+          }
+        })
+        .catch(() => {});
+      fetchWorkerState('preorder_units', false)
+        .then((workerPo) => {
+          if (ghBundleCache) applyWorkerPreOrder(ghBundleCache, workerPo);
+        })
+        .catch(() => {});
+
       return ghBundleCache;
     })
     .finally(() => {
@@ -270,10 +1255,10 @@ async function getGhBundle(force = false) {
   return ghBundlePromise;
 }
 
-async function getGhChunk(name, force = false) {
+async function getGhChunk(name, force = false, opts = {}) {
   if (!force && ghChunkCache.has(name)) return ghChunkCache.get(name);
   if (!force && ghChunkPromises.has(name)) return ghChunkPromises.get(name);
-  const p = fetchJsonWithCache(`../data/${name}.json`, force)
+  const p = fetchJsonWithCache(`../data/${name}.json`, force, opts)
     .then((data) => {
       ghChunkCache.set(name, data);
       return data;
@@ -287,25 +1272,108 @@ async function getGhChunk(name, force = false) {
 
 async function ensureGhChunk(bundle, kind) {
   if (!bundle) return;
-  if (kind === 'inventory' && !(bundle.inventory?.items?.length)) {
-    const d = await getGhChunk('inventory-bundle').catch(() => null);
+  const expectedBaseTs = bundle._baseSyncedAt || '';
+  const loadAlignedChunk = async (chunkName, opts = {}) => {
+    const forceThis = Boolean(bundle._forceChunkSet?.has(kind) || bundle._forceReloadChunks);
+    if (bundle._forceChunkSet) bundle._forceChunkSet.delete(kind);
+    if (!bundle._forceChunkSet?.size) bundle._forceReloadChunks = false;
+    let d = await getGhChunk(chunkName, forceThis, opts).catch(() => null);
+    if (!forceThis && d && expectedBaseTs && d.syncedAt !== expectedBaseTs) {
+      d = await getGhChunk(chunkName, true).catch(() => d);
+    }
+    return d;
+  };
+  if (kind === 'inventory' && (!(bundle.inventory?.items?.length) || bundle._forceChunkSet?.has('inventory') || bundle._forceReloadChunks)) {
+    const d = await loadAlignedChunk('inventory-bundle', {
+      onRevalidate: (fresh) => {
+        if (!fresh?.inventory) return;
+        const freshTs = fresh.syncedAt || '';
+        if (freshTs && freshTs === bundle._invSyncedAt) return;
+        ghChunkCache.set('inventory-bundle', fresh);
+        bundle.inventory = fresh.inventory;
+        bundle._invSyncedAt = freshTs || bundle._invSyncedAt;
+        if (fresh.catalogRules) bundle.catalogRules = fresh.catalogRules;
+        if (fresh.abSupplierCatalog) bundle.abSupplierCatalog = fresh.abSupplierCatalog;
+        if (ghBundleCache === bundle) {
+          state._invLoadedAt = 0;
+          state._catalogCache = null;
+          scheduleActiveTabSoftRefresh(['inventory', 'catalogs']);
+        }
+      },
+    });
+    if (d?.syncedAt) bundle._invSyncedAt = d.syncedAt;
     if (d?.inventory) bundle.inventory = d.inventory;
     if (d?.catalogRules) bundle.catalogRules = d.catalogRules;
-  } else if (kind === 'movements' && !(bundle.allMovements?.length)) {
-    const d = await getGhChunk('movements-bundle').catch(() => null);
+    if (d?.abSupplierCatalog) bundle.abSupplierCatalog = d.abSupplierCatalog;
+    const applyWorkerPhotos = (workerPhotos) => {
+      if (!workerPhotos?.photos) return false;
+      bundle._workerPhotos = workerPhotos.photos;
+      let changed = false;
+      if (bundle.inventory?.items?.length) {
+        for (const it of bundle.inventory.items) {
+          if (Array.isArray(workerPhotos.photos[it.id])) {
+            const nextUrl = workerPhotos.photos[it.id][0] || '';
+            if (it.imageUrl !== nextUrl) changed = true;
+            it.imageUrls = workerPhotos.photos[it.id];
+            it.imageUrl = nextUrl;
+          }
+        }
+      }
+      return changed;
+    };
+    if (workerPhotosCache?.photos) {
+      applyWorkerPhotos(workerPhotosCache);
+    } else {
+      fetchWorkerState('product_photos', false)
+        .then((wp) => {
+          if (applyWorkerPhotos(wp)) {
+            state._catalogCache = null;
+            scheduleActiveTabSoftRefresh(['inventory', 'catalogs']);
+          }
+        })
+        .catch(() => {});
+    }
+  } else if (kind === 'movements' && (!(bundle.allMovements?.length) || bundle._forceChunkSet?.has('movements'))) {
+    const d = await loadAlignedChunk('movements-bundle');
     if (d?.allMovements) bundle.allMovements = d.allMovements;
-  } else if (kind === 'transactions' && !(bundle.portal_transactions?.length)) {
-    const d = await getGhChunk('transactions-bundle').catch(() => null);
-    if (d?.portal_transactions) bundle.portal_transactions = d.portal_transactions;
-    if (d?.portal_online_payments) bundle.portal_online_payments = d.portal_online_payments;
-  } else if (kind === 'expenses' && !(bundle.allExpenses?.length)) {
-    const d = await getGhChunk('expenses-bundle').catch(() => null);
-    if (d?.allExpenses) bundle.allExpenses = d.allExpenses;
-  } else if (kind === 'history-installments' && !bundle._historyInstLoaded) {
+  } else if (kind === 'transactions' && (!bundle._txChunkLoaded || bundle._forceChunkSet?.has('transactions'))) {
+    bundle._txChunkLoaded = true;
+    if (!(bundle.portal_transactions?.length) || bundle._forceChunkSet?.has('transactions')) {
+      const d = await loadAlignedChunk('transactions-bundle');
+      if (d?.portal_transactions) {
+        bundle._baseTransactions = d.portal_transactions;
+        bundle.portal_transactions = d.portal_transactions;
+      }
+      if (d?.portal_online_payments) {
+        bundle._baseOnlinePayments = d.portal_online_payments;
+        bundle.portal_online_payments = d.portal_online_payments;
+      }
+    } else {
+      bundle._baseTransactions = bundle.portal_transactions;
+      bundle._baseOnlinePayments = bundle.portal_online_payments || [];
+    }
+    if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
+  } else if (kind === 'expenses' && (!bundle._expChunkLoaded || bundle._forceChunkSet?.has('expenses'))) {
+    bundle._expChunkLoaded = true;
+    if (!(bundle.allExpenses?.length) || bundle._forceChunkSet?.has('expenses')) {
+      const d = await loadAlignedChunk('expenses-bundle');
+      if (d?.allExpenses) {
+        bundle._baseExpenses = d.allExpenses;
+        bundle.allExpenses = d.allExpenses;
+      }
+    } else {
+      bundle._baseExpenses = bundle.allExpenses;
+    }
+    if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
+  } else if (kind === 'history-installments' && (!bundle._historyInstLoaded || bundle._forceChunkSet?.has('history-installments'))) {
     bundle._historyInstLoaded = true;
-    const d = await getGhChunk('history-installments').catch(() => null);
+    const d = await loadAlignedChunk('history-installments');
     if (d?.historyInstallments?.length) {
-      bundle.allInstallments = [...(bundle.allInstallments || []), ...d.historyInstallments];
+      const seenInst = new Set((bundle._baseInstallments || bundle.allInstallments || []).map((x) => `${x.branch_id || ''}::${x.account_no || x.sale_date}::${x.unit || ''}`));
+      const extraHist = d.historyInstallments.filter((x) => !seenInst.has(`${x.branch_id || ''}::${x.account_no || x.sale_date}::${x.unit || ''}`));
+      bundle._baseInstallments = [...(bundle._baseInstallments || bundle.allInstallments || []), ...extraHist];
+      bundle.allInstallments = [...(bundle.allInstallments || []), ...extraHist];
+      if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
     }
   }
 }
@@ -395,6 +1463,621 @@ async function verifyGhStaffPin(role, branchId, pin) {
   return pin === DEFAULT_GH_STAFF_PINS[key];
 }
 
+function isInstCanceled(st) {
+  return /^(canceled|cancelled|void)$/i.test(String(st || '').trim());
+}
+
+function isInstSettled(st) {
+  return /^(paid|fully paid|closed|canceled|cancelled|void|repo)$/i.test(String(st || '').trim());
+}
+
+function computeCurrentArMetrics(installments = [], pastDues = [], branchFilter = '') {
+  const branches = [
+    { id: 'br-molave', name: 'Molave' },
+    { id: 'br-tambulig', name: 'Tambulig' },
+    { id: 'br-bonifacio', name: 'Bonifacio' },
+  ];
+  const hasLiveBalances = (installments || []).some((i) => Number(i.balance) > 0);
+  const nowMs = new Date(`${typeof todayStr !== 'undefined' ? todayStr : new Date().toISOString().slice(0, 10)}T00:00:00Z`).getTime();
+
+  const branchMap = new Map(
+    branches.map((b) => [
+      b.id,
+      {
+        branchId: b.id,
+        branchName: b.name,
+        installmentCount: 0,
+        activeCount: 0,
+        openBal: 0,
+        olderPastDueBal: 0,
+        portfolio: 0,
+        allTimeOriginated: 0,
+        principal: 0,
+        monthlyExpected: 0,
+        dueAccounts: 0,
+      },
+    ])
+  );
+  const openAcctSet = new Set();
+  let totalPortfolio = 0;
+  let allTimeOriginated = 0;
+  let totalPrincipal = 0;
+  let totalDeposits = 0;
+  let totalMonthlyExpected = 0;
+  let activeCount = 0;
+  let installmentCount = 0;
+
+  for (const i of installments || []) {
+    if (branchFilter && i.branch_id !== branchFilter) continue;
+    if (isInstCanceled(i.status)) continue;
+    const amt = Number(i.amount) || 0;
+    const prin = Number(i.principal_amount) || 0;
+    const dep = Number(i.deposit) || 0;
+    const mo = Number(i.monthly) || 0;
+    const bal = Number(i.balance) || 0;
+
+    installmentCount++;
+    allTimeOriginated += amt;
+    totalPrincipal += prin;
+    totalDeposits += dep;
+
+    const bs = branchMap.get(i.branch_id);
+    if (bs) {
+      bs.installmentCount++;
+      bs.allTimeOriginated += amt;
+      bs.principal += prin;
+    }
+
+    let isOpen = false;
+    let contribBal = 0;
+    if (hasLiveBalances) {
+      isOpen = bal > 0 && !isInstSettled(i.status);
+      contribBal = bal;
+    } else if (!isInstSettled(i.status)) {
+      const sd = String(i.sale_date || '').slice(0, 10);
+      const term = Math.max(1, Number(i.term) || 6);
+      const elapsedMo = /^\d{4}-\d{2}-\d{2}$/.test(sd)
+        ? (nowMs - new Date(`${sd}T00:00:00Z`).getTime()) / (86400000 * 30)
+        : 0;
+      isOpen = elapsedMo <= term + 0.5;
+      contribBal = amt;
+    }
+
+    if (isOpen) {
+      activeCount++;
+      totalPortfolio += contribBal;
+      totalMonthlyExpected += mo;
+      if (bs) {
+        bs.activeCount++;
+        bs.openBal += contribBal;
+        bs.monthlyExpected += mo;
+      }
+      if (i.account_no) openAcctSet.add(`${i.branch_id}::${String(i.account_no).trim().toUpperCase()}`);
+      else if (i.customer_name) openAcctSet.add(`${i.branch_id}::NM::${String(i.customer_name).trim().toUpperCase()}`);
+    }
+  }
+
+  let dueAccountsCount = 0;
+  let olderPastDueBal = 0;
+  const scopedPds = [];
+  for (const d of pastDues || []) {
+    if (branchFilter && d.branch_id !== branchFilter) continue;
+    scopedPds.push(d);
+    dueAccountsCount++;
+    const bs = branchMap.get(d.branch_id);
+    if (bs) bs.dueAccounts++;
+
+    const pdBal = Number(d.balance) || 0;
+    const ak = d.account_no ? `${d.branch_id}::${String(d.account_no).trim().toUpperCase()}` : '';
+    const nk = d.customer_name ? `${d.branch_id}::NM::${String(d.customer_name).trim().toUpperCase()}` : '';
+    const alreadyInOpen = (ak && openAcctSet.has(ak)) || (nk && openAcctSet.has(nk));
+    if (hasLiveBalances && !alreadyInOpen && pdBal > 0) {
+      olderPastDueBal += pdBal;
+      totalPortfolio += pdBal;
+      if (bs) bs.olderPastDueBal += pdBal;
+    }
+  }
+
+  for (const bs of branchMap.values()) {
+    bs.portfolio = bs.openBal + bs.olderPastDueBal;
+  }
+
+  const aging = typeof computeAgingAllowance === 'function' ? computeAgingAllowance(scopedPds) : { totalPastDue: 0, requiredAllowance: 0, buckets: [] };
+  const netRealizable = Math.max(0, totalPortfolio - aging.requiredAllowance);
+
+  return {
+    totals: {
+      installmentCount,
+      activeCount,
+      totalPortfolio,
+      openInstBal: totalPortfolio - olderPastDueBal,
+      olderPastDueBal,
+      netRealizable,
+      allTimeOriginated,
+      totalPrincipal,
+      totalDeposits,
+      totalMonthlyExpected,
+      dueAccountsCount,
+    },
+    byBranch: Array.from(branchMap.values()),
+    aging,
+    hasLiveBalances,
+  };
+}
+
+function buildSettledEndDateMap(payments = [], repos = []) {
+  const m = new Map();
+  for (const p of payments || []) {
+    const dt = String(p.payment_date || '').slice(0, 10);
+    if (!p.account_no || !/^\d{4}-\d{2}-\d{2}$/.test(dt)) continue;
+    const k = `${p.branch_id || ''}::${String(p.account_no).trim().toUpperCase()}`;
+    const prev = m.get(k);
+    if (!prev || dt > prev) m.set(k, dt);
+  }
+  for (const r of repos || []) {
+    const dt = String(r.repo_date || '').slice(0, 10);
+    if (!r.account_no || !/^\d{4}-\d{2}-\d{2}$/.test(dt)) continue;
+    const k = `${r.branch_id || ''}::${String(r.account_no).trim().toUpperCase()}`;
+    const prev = m.get(k);
+    if (!prev || dt < prev) m.set(k, dt);
+  }
+  return m;
+}
+
+function computeAccruedInterestOverlap(inst, startMs, endNextMs, settledEndMap = null) {
+  if (!inst || isInstCanceled(inst.status)) return 0;
+  const saleDate = String(inst.sale_date || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(saleDate)) return 0;
+  const saleMs = new Date(`${saleDate}T00:00:00Z`).getTime();
+  const term = Math.max(1, Number(inst.term) || 6);
+  const monthly = Number(inst.monthly) || 0;
+  const principal = Number(inst.principal_amount) || 0;
+  const fc = Math.max(0, monthly * term - principal);
+  if (fc <= 0) return 0;
+  const contractEndMs = saleMs + term * 30 * 86400000;
+  let effectiveEndMs = contractEndMs;
+  if (settledEndMap && /^(paid|fully paid|closed|repo)$/i.test(String(inst.status || '').trim())) {
+    const k = `${inst.branch_id || ''}::${String(inst.account_no || '').trim().toUpperCase()}`;
+    const closedDate = settledEndMap.get(k);
+    if (closedDate && closedDate >= saleDate) {
+      effectiveEndMs = Math.min(effectiveEndMs, new Date(`${closedDate}T00:00:00Z`).getTime() + 86400000);
+    }
+  }
+  const overlapStart = Math.max(startMs, saleMs);
+  const overlapEnd = Math.min(endNextMs, effectiveEndMs);
+  if (overlapEnd <= overlapStart) return 0;
+  const monthsEarned = Math.min(term, (overlapEnd - overlapStart) / (86400000 * 30));
+  return (fc / term) * monthsEarned;
+}
+
+const APP_REPO_BRAND_CANON = {
+  INFINIX: 'Infinix', TECNO: 'Tecno', REALME: 'Realme', ITEL: 'Itel',
+  REDMI: 'Redmi', VIVO: 'Vivo', HONOR: 'Honor', SAMSUNG: 'Samsung',
+  NUBIA: 'Nubia', ZTE: 'ZTE', POCO: 'Poco', OPPO: 'Oppo', APPLE: 'Apple',
+};
+
+function canonAppRepoBrand(raw, fallbackText = '') {
+  const up = String(raw || '').trim().toUpperCase();
+  if (up && APP_REPO_BRAND_CANON[up]) return APP_REPO_BRAND_CANON[up];
+  if (up && up !== 'OTHER') return String(raw).trim();
+  const u = String(fallbackText || '').toUpperCase();
+  if (/\b(IPHONE|IPAD|APPLE)\b/.test(u)) return 'Apple';
+  if (/\bGALAXY\b|\bSAMSUNG\b/.test(u)) return 'Samsung';
+  if (/\b(XIAOMI|REDMI)\b/.test(u)) return 'Redmi';
+  for (const [k, label] of Object.entries(APP_REPO_BRAND_CANON)) {
+    if (u.includes(k)) return label;
+  }
+  return 'Other';
+}
+
+function renderAppRepoBrandThumb(brandName, compact = false) {
+  const bKey = String(brandName || '').toLowerCase();
+  const accentMap = {
+    infinix: '#77e82a', tecno: '#3b82f6', realme: '#ffd600', itel: '#ff3355',
+    redmi: '#ff6900', vivo: '#60a5fa', honor: '#38bdf8', samsung: '#3b82f6',
+    nubia: '#ef4444', zte: '#06b6d4', poco: '#facc15', oppo: '#10b981', apple: '#f8fafc',
+  };
+  const labelMap = {
+    infinix: 'Infinix', tecno: 'TECNO', realme: 'realme', itel: 'itel',
+    redmi: 'Redmi', vivo: 'vivo', honor: 'HONOR', samsung: 'SAMSUNG',
+    nubia: 'nubia', zte: 'ZTE', poco: 'POCO', oppo: 'oppo', apple: 'Apple',
+  };
+  const accent = accentMap[bKey] || '#e7c55f';
+  const wordmark = bKey === 'apple'
+    ? `<svg width="${compact ? 18 : 28}" height="${compact ? 20 : 30}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3"/></svg>`
+    : `<span style="font-weight:900;font-size:${compact ? '11px' : '21px'};letter-spacing:0.5px;">${labelMap[bKey] || brandName || 'PHONE'}</span>`;
+  return `<div style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:${compact ? 2 : 4}px;background:radial-gradient(circle at 50% 35%, ${accent}22 0%, #141922 78%);color:${accent};padding:${compact ? 3 : 8}px;text-align:center;">${wordmark}<span style="font-size:${compact ? '7px' : '10px'};font-weight:800;letter-spacing:0.8px;color:#fed7aa;background:rgba(124,45,18,0.85);padding:${compact ? '1px 4px' : '2px 7px'};border-radius:999px;border:1px solid #f97316;">REPO</span></div>`;
+}
+
+const REPO_MODEL_FALLBACK_PHOTOS = [
+  [/\bREDMI\s*15C\s*5G\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-15c.jpg'],
+  [/\bREDMI\s*15C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-15c-4g.jpg'],
+  [/\bREDMI\s*14C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-14c.jpg'],
+  [/\bREDMI\s*NOTE\s*14\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/xiaomi-redmi-note-14-4g-gl.jpg'],
+  [/\bHONOR\s*X6C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/honor-x6c.jpg'],
+  [/\bHONOR\s*X7D\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/honor-x7d-4g.jpg'],
+  [/\bINFINIX\s*HOT\s*60I\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/infinix-hot-60i.jpg'],
+  [/\bINFINIX\s*SMART\s*10\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/infinix-smart-10.jpg'],
+  [/\bVIVO\s*Y04\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/vivo-y04.jpg'],
+  [/\bITEL\s*A100C\b/i, 'https://fdn2.gsmarena.com/vv/bigpic/itel-a100c.jpg'],
+  [/\b(?:BRUDO|BRODU)\b.*\b1908\b|\bBTS\s*-?\s*1908\b/i, '/img/cat-speaker.png'],
+];
+
+function resolveCategoryFallbackPhoto(item) {
+  const text = `${item?.name || ''} ${item?.model || ''} ${item?.category || ''} ${item?.brand || ''}`.toUpperCase();
+  const pType = item?.product_type || item?.productType || '';
+  if (/BLUETOOTH\s*SPEAKER|\bSPEAKER\b|\bBRUDO\b|\bBRODU\b|\bBTS\s*-?\s*\d/i.test(text)) return '/img/cat-speaker.png';
+  if (/MICROPHONE|\bMIC\b|KTS\s*M10|JBL\s*30S/i.test(text)) return '/img/cat-mic.png';
+  if (/POWERBANK|POWER\s*BANK|\b(?:10|20)K\s*MAH\b/i.test(text)) return '/img/cat-powerbank.png';
+  if (/EARPHONE|HEADSET|HEADPHONE|EARBUD|AIRPOD|\bBUDS\b/i.test(text)) return '/img/cat-headset.png';
+  if (/CHARGER|ADAPTER|ADAPTOR|BAVIN\s*PC|QNET\s*HEAD/i.test(text)) return '/img/cat-charger.png';
+  if (/CABLE|\bCORD\b|TYPE\s*C|MICRO\s*USB|BAVIN\s*CB|HOCO\s*X/i.test(text)) return '/img/cat-cable.png';
+  if (/TEMPERED/i.test(text)) return '/img/cat-tempered.png';
+  if (/\bCASE\b|ARMOR|XUNDD|SILICON/i.test(text)) return '/img/cat-case.png';
+  if (/MEMORY\s*CARD|SD\s*CARD/i.test(text)) return '/img/cat-memory.png';
+  if (/FLASHDRIVE|FLASH\s*DRIVE|\bUSB\s*\//i.test(text)) return '/img/cat-flashdrive.png';
+  if (/\bSIM\b|SIM\s*CARD/i.test(text)) return '/img/cat-sim.png';
+  if (/BATTERY|BATTERIES/i.test(text)) return '/img/cat-battery.png';
+  if (/KEYPAD|ITEL\s*POWER\s*120|ITEL\s*(?:9020|9310|2210)|\bI16\s*PRO\b/i.test(text)) return '/img/cat-keypad.png';
+  if (pType === 'Cellphones' || item?.isRepo) return '/img/cat-phone.png';
+  return '/img/cat-accessory.png';
+}
+
+function findSameBrandPhonePhotoApp(targetItem, items = [], targetRefPrice = 0) {
+  const brand = canonAppRepoBrand(targetItem?.brand, targetItem?.name || targetItem?.model || '');
+  const text = `${targetItem?.name || ''} ${targetItem?.model || ''} ${targetItem?.category || ''}`.toUpperCase();
+  if (/KEYPAD|SPEAKER|\bBRUDO\b|\bBRODU\b|\bBTS\s*\d|POWER\s*120|WASHING|SINGLE\s*TUB/i.test(text)) return '';
+  const stripCore = (s) => String(s || '')
+    .replace(/\b\d{1,2}\s*\/\s*\d{2,4}\s*(?:GB)?\b/gi, '')
+    .replace(/\b(?:32|64|128|256|512|1024)\s*GB\b/gi, '')
+    .replace(/\b(?:5G|4G)\b/gi, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const targetCore = stripCore(`${brand} ${targetItem?.model || targetItem?.name || ''}`);
+  const refPrice = Number(targetRefPrice || targetItem?.base_price || targetItem?.basePrice || 0) || 0;
+  let coreMatchUrl = '';
+  let closestUrl = '';
+  let bestDiff = Infinity;
+  for (const p of items || []) {
+    if ((p.product_type || p.productType || 'Cellphones') !== 'Cellphones') continue;
+    const url = (Array.isArray(p.imageUrls) && p.imageUrls.find(Boolean)) || p.imageUrl || '';
+    if (!url || /^\/img\/cat-/i.test(url)) continue;
+    const pBrand = canonAppRepoBrand(p.brand, p.name || p.model || '');
+    if (pBrand !== brand) continue;
+    const pCore = stripCore(`${pBrand} ${p.model || p.name || ''}`);
+    if (targetCore && pCore === targetCore) {
+      coreMatchUrl = url;
+      break;
+    }
+    const diff = refPrice > 0 && Number(p.base_price) > 0 ? Math.abs(Number(p.base_price) - refPrice) : 0;
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      closestUrl = url;
+    }
+  }
+  return coreMatchUrl || closestUrl;
+}
+
+function getItemThumbUrl(item, itemsList = null) {
+  if (!item) return '/img/cat-accessory.png';
+  const direct = item.imageUrl || (Array.isArray(item.imageUrls) && item.imageUrls.find(Boolean)) || '';
+  if (direct) return direct;
+  const srcItems = itemsList || state.inventory?.items || [];
+  const pType = item.product_type || item.productType || 'Cellphones';
+  if (pType === 'Cellphones') {
+    const label = `${item.brand || ''} ${item.model || item.name || ''}`;
+    for (const [rx, url] of REPO_MODEL_FALLBACK_PHOTOS) {
+      if (rx.test(label)) return url;
+    }
+    const brandPhoto = findSameBrandPhonePhotoApp(item, srcItems, Number(item.base_price || item.basePrice || 0));
+    if (brandPhoto) return brandPhoto;
+  }
+  return resolveCategoryFallbackPhoto(item);
+}
+
+function resolveRepoCatalogAssets(itemText, items = [], photoMap = null) {
+  const clean = String(itemText || '')
+    .replace(/ACCT\s*#.*$/i, '')
+    .replace(/\(REPO\)|\bREPO\b|REPAIRED\s*UNIT/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const stripSpecs = (s) => String(s || '')
+    .replace(/\b\d{1,2}\s*\/\s*\d{2,4}\s*(?:GB)?\b/gi, '')
+    .replace(/\b(32|64|128|256|512|1024)\s*GB\b/gi, '')
+    .replace(/\b(5G|4G)\b/gi, '');
+  const normToks = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const target = normToks(clean);
+  const targetCore = normToks(stripSpecs(clean));
+  const tTokens = target.split(' ').filter(Boolean);
+  const cTokens = targetCore.split(' ').filter(Boolean);
+
+  const getProdUrls = (p) => {
+    if (!p) return [];
+    if (photoMap && Array.isArray(photoMap[p.id]) && photoMap[p.id].length) return photoMap[p.id].filter(Boolean);
+    if (Array.isArray(p.imageUrls) && p.imageUrls.length) return p.imageUrls.filter(Boolean);
+    if (p.imageUrl) return [p.imageUrl];
+    return [];
+  };
+
+  let srpProd = null, srpScore = 0;
+  let anyProd = null, anyScore = 0;
+  let photoProd = null, photoScore = 0;
+
+  for (const p of items || []) {
+    const pn = String(p.name || p.model || '').toUpperCase();
+    if (/LDU|FREEBIE|FREE\b|DEMO\b/i.test(pn)) continue;
+    const isRepoProd = /REPO|REPAIRED/i.test(pn);
+    const fullLabel = pn.startsWith(String(p.brand || '').toUpperCase()) ? pn : `${p.brand || ''} ${pn}`.trim();
+    const pNorm = normToks(fullLabel);
+    const pCore = normToks(stripSpecs(fullLabel));
+
+    let curScore = 0;
+    if (pNorm === target || normToks(pn) === target) curScore = 2;
+    else {
+      let hits = 0;
+      for (const tok of tTokens) if (pNorm.includes(tok)) hits++;
+      const candScore = hits / Math.max(tTokens.length || 1, normToks(pn).split(' ').filter(Boolean).length || 1);
+      if (hits >= Math.min(2, tTokens.length) && candScore >= 0.5) curScore = candScore;
+    }
+    if (!isRepoProd && curScore > anyScore) {
+      anyScore = curScore;
+      anyProd = p;
+    }
+    if (!isRepoProd && (Number(p.base_price) || 0) > 0 && curScore > srpScore) {
+      srpScore = curScore;
+      srpProd = p;
+    }
+
+    const urls = getProdUrls(p);
+    if (urls.length > 0 && (p.product_type || 'Cellphones') === 'Cellphones') {
+      let pScore = 0;
+      if (pNorm === target || normToks(pn) === target) pScore = 10;
+      else if (targetCore && pCore === targetCore) pScore = 8;
+      else {
+        const coreWords = pCore.split(' ').filter(Boolean);
+        let cHits = 0;
+        for (const tok of cTokens) if (coreWords.includes(tok)) cHits++;
+        const ratio = cHits / Math.max(cTokens.length || 1, coreWords.length || 1);
+        if (cHits >= Math.min(2, cTokens.length) && ratio >= 0.78) pScore = ratio;
+      }
+      if (pScore > photoScore) {
+        photoScore = pScore;
+        photoProd = p;
+      }
+    }
+  }
+
+  const brand = canonAppRepoBrand((srpProd || anyProd || photoProd)?.brand, clean);
+  const customRepoUrls = (photoMap && Array.isArray(photoMap[`repo::${target}`])) ? photoMap[`repo::${target}`].filter(Boolean) : [];
+  const srpUrls = getProdUrls(srpProd || anyProd);
+  const matchedPhotoUrls = (photoProd && canonAppRepoBrand(photoProd.brand, photoProd.name) === brand) ? getProdUrls(photoProd) : [];
+  let imageUrls = customRepoUrls.length ? customRepoUrls : (srpUrls.length ? srpUrls : matchedPhotoUrls);
+  if (!imageUrls.length) {
+    const fullRepoLabel = `${brand} ${clean}`.trim();
+    let fbUrl = '';
+    for (const [rx, url] of REPO_MODEL_FALLBACK_PHOTOS) {
+      if (rx.test(fullRepoLabel)) {
+        fbUrl = url;
+        break;
+      }
+    }
+    if (!fbUrl) {
+      fbUrl = findSameBrandPhonePhotoApp({ brand, model: clean, name: fullRepoLabel }, items, Number((srpProd || anyProd)?.base_price) || 0);
+    }
+    if (!fbUrl) {
+      fbUrl = resolveCategoryFallbackPhoto({ name: fullRepoLabel, model: clean, category: brand, product_type: 'Cellphones', isRepo: true });
+    }
+    if (fbUrl) imageUrls = [fbUrl];
+  }
+  const stripBrandPrefix = (text, bName) => {
+    const escaped = String(bName || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const stripped = escaped ? String(text || '').replace(new RegExp(`^${escaped}\\s+`, 'i'), '').trim() : String(text || '').trim();
+    return stripped || String(text || '').trim();
+  };
+  const modelNoBrand = stripBrandPrefix(clean, brand);
+
+  return {
+    cleanModel: clean,
+    displayModel: `${modelNoBrand} (Repo)`,
+    brand,
+    srpProd,
+    photoTargetId: (srpProd || anyProd)?.id || '',
+    imageUrls,
+    imageUrl: imageUrls[0] || '',
+  };
+}
+
+function cleanRepoDisplayModel(modelNoBrand) {
+  return String(modelNoBrand || '')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeRepoCatalogGroupKey(brand, modelNoBrand) {
+  const b = String(brand || '').trim().toUpperCase();
+  const m = String(modelNoBrand || '')
+    .toUpperCase()
+    .replace(/\(REPO\)|\bREPO\b/g, ' ')
+    .replace(/\(?\s*(\d{1,2})\s*\/\s*(\d{2,4})\s*(?:GB)?\s*\)?/g, ' $1/$2 ')
+    .replace(/[^A-Z0-9/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${b}::${m}`;
+}
+
+function buildRepoCatalogItems(targetBranchId, repos = [], lifecycleEntries = {}, items = [], photoMap = null, curDateStr = '') {
+  const isAll = !targetBranchId || targetBranchId === 'ALL';
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const refDate = curDateStr || new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+  const dNow = new Date(`${refDate}T00:00:00Z`);
+  const round50 = (v) => Math.max(0, Math.round((Number(v) || 0) / 50) * 50);
+  const grouped = new Map();
+  const out = [];
+
+  for (const r of repos || []) {
+    const bid = String(r.branch_id || '').trim();
+    if (!isAll && bid !== targetBranchId) continue;
+    const rDate = String(r.repo_date || '').slice(0, 10);
+    const repoKey = getRepoLifecycleKey(r);
+    if (getRepoLifecycleStatus(r, lifecycleEntries) !== 'in_inventory') continue;
+
+    const assets = resolveRepoCatalogAssets(r.item, items, photoMap);
+    const matchedSrp = Number(assets.srpProd?.base_price) || 0;
+    const refSrp = matchedSrp > 0 ? matchedSrp : (Number(r.amount) || 0);
+    if (refSrp <= 0) continue;
+
+    const exactCost = Number(assets.srpProd?.cost_price || assets.srpProd?.cost_ab || assets.srpProd?.cost_ak || assets.srpProd?.cost_online || 0) || 0;
+    const dRepo = rDate ? new Date(`${rDate}T00:00:00Z`) : dNow;
+    const daysOnDisplay = Math.max(0, Math.round((dNow - dRepo) / 86400000));
+    const cappedMonths = Math.min(3, Math.floor(daysOnDisplay / 30));
+    const baseRepoSrp = round50(Math.max(500, refSrp - Math.max(500, refSrp * 0.20)));
+    const monthlyStep = round50(Math.min(1000, Math.max(250, baseRepoSrp * 0.05)));
+    const floorSrp = round50(Math.max(refSrp * 0.50, exactCost > 0 ? exactCost * 0.65 : 0));
+    const suggestedSrp = Math.max(floorSrp, baseRepoSrp - monthlyStep * cappedMonths);
+    const discountRate = bid === 'br-bonifacio' ? 0.03 : 0.05;
+    const cashPrice = round50(suggestedSrp * (1 - discountRate));
+
+    const cleanBaseModel = cleanRepoDisplayModel(String(assets.displayModel || '').replace(/\s*\(Repo\)\s*$/i, ''));
+    const groupKey = normalizeRepoCatalogGroupKey(assets.brand, cleanBaseModel);
+    const isCatFallback = (urls) => !urls?.length || String(urls[0] || '').startsWith('/img/cat-');
+
+    let grp = grouped.get(groupKey);
+    if (!grp) {
+      grp = {
+        groupKey,
+        brand: assets.brand,
+        displayModel: cleanBaseModel,
+        photoTargetId: assets.photoTargetId || '',
+        imageUrls: (assets.imageUrls || []).slice(),
+        newSrp: matchedSrp > 0 ? matchedSrp : 0,
+        origSrp: refSrp,
+        units: [],
+      };
+      grouped.set(groupKey, grp);
+    } else {
+      if (!/\(\d+\/\d+\)/.test(grp.displayModel) && /\(\d+\/\d+\)/.test(cleanBaseModel)) {
+        grp.displayModel = cleanBaseModel;
+      }
+      if (isCatFallback(grp.imageUrls) && !isCatFallback(assets.imageUrls)) {
+        grp.imageUrls = (assets.imageUrls || []).slice();
+      }
+      if (!grp.photoTargetId && assets.photoTargetId) grp.photoTargetId = assets.photoTargetId;
+      if (matchedSrp > grp.newSrp) grp.newSrp = matchedSrp;
+      if (refSrp > grp.origSrp) grp.origSrp = refSrp;
+    }
+
+    grp.units.push({
+      repoKey,
+      repoBranchId: bid,
+      repoBranchName: branchNames[bid] || bid,
+      repoDate: rDate,
+      accountNo: r.account_no || '',
+      basePrice: suggestedSrp,
+      cashPrice,
+      newSrp: matchedSrp > 0 ? matchedSrp : 0,
+      origSrp: refSrp,
+    });
+  }
+
+  for (const g of grouped.values()) {
+    const sortedUnits = g.units.slice().sort((a, b) => (a.basePrice - b.basePrice) || String(a.repoDate || '').localeCompare(String(b.repoDate || '')));
+    const primary = sortedUnits[0];
+    const minBasePrice = Math.min(...sortedUnits.map((u) => u.basePrice));
+    const maxBasePrice = Math.max(...sortedUnits.map((u) => u.basePrice));
+    const minCashPrice = Math.min(...sortedUnits.map((u) => u.cashPrice));
+    const maxCashPrice = Math.max(...sortedUnits.map((u) => u.cashPrice));
+    const repoBranchCounts = {};
+    for (const u of sortedUnits) {
+      repoBranchCounts[u.repoBranchName] = (repoBranchCounts[u.repoBranchName] || 0) + 1;
+    }
+    const repoBranchNames = Object.keys(repoBranchCounts);
+    const groupSlug = g.groupKey.replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase() || `grp-${out.length + 1}`;
+    const fullModel = `${g.displayModel} (Repo)`;
+
+    out.push({
+      productId: `repo-grp-${targetBranchId || 'ALL'}-${groupSlug}`,
+      repoGroupKey: g.groupKey,
+      repoKey: primary.repoKey,
+      repoKeys: sortedUnits.map((u) => u.repoKey),
+      repoUnits: sortedUnits,
+      repoUnitCount: sortedUnits.length,
+      repoBranchId: primary.repoBranchId,
+      repoBranchName: repoBranchNames[0] || primary.repoBranchName,
+      repoBranchNames,
+      repoBranchCounts,
+      repoDate: primary.repoDate,
+      accountNo: sortedUnits.length === 1 ? primary.accountNo : `${sortedUnits.length} units`,
+      sku: sortedUnits.length === 1 ? (primary.accountNo || 'REPO') : 'REPO',
+      brand: g.brand,
+      model: fullModel,
+      name: `${g.brand} ${fullModel}`,
+      productType: 'Cellphones',
+      lifecycleStatus: 'Active',
+      basePrice: minBasePrice,
+      maxBasePrice,
+      cashPrice: minCashPrice,
+      maxCashPrice,
+      newSrp: g.newSrp,
+      origSrp: g.origSrp,
+      imageUrl: g.imageUrls[0] || '',
+      imageUrls: g.imageUrls,
+      photoTargetId: g.photoTargetId,
+      isVisible: true,
+      branchAvailable: sortedUnits.length,
+      otherBranches: [],
+      isRepo: true,
+    });
+  }
+  return out;
+}
+
+async function consumePayrollSsoHash(isStaffPath, prefix) {
+  try {
+    const rawHash = String(window.location.hash || '');
+    if (!rawHash.startsWith('#sso=')) return false;
+    const token = rawHash.slice(5);
+    const parts = token.split('.');
+    if (parts.length !== 2) return false;
+    const [payloadB64, sigB64] = parts;
+    const fromB64Url = (s) => {
+      const pad = s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4);
+      const bin = atob(pad);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    };
+    const enc = new TextEncoder();
+    const subtle = window.crypto && window.crypto.subtle;
+    if (!subtle) return false;
+    const key = await subtle.importKey(
+      'raw',
+      enc.encode('ABG_SSO_2026_Molave_Tambulig_Bonifacio_v1'),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const valid = await subtle.verify('HMAC', key, fromB64Url(sigB64), enc.encode(payloadB64));
+    if (!valid) return false;
+    const payload = JSON.parse(new TextDecoder().decode(fromB64Url(payloadB64)));
+    if (!payload || !payload.exp || Date.now() > Number(payload.exp)) return false;
+    const role = String(payload.role || '').toUpperCase();
+    if (!role || (isStaffPath && role === 'ADMIN')) return false;
+    const effBranch = (role === 'ADMIN' || role === 'AUDITOR') ? '' : String(payload.branchId || '');
+    localStorage.setItem(`${prefix}auth`, '1');
+    localStorage.setItem(`${prefix}role`, role);
+    localStorage.setItem(`${prefix}branch`, effBranch);
+    try { localStorage.setItem(`${prefix}sso_user`, JSON.stringify({ employeeId: payload.employeeId || '', name: payload.name || '', role, branchId: effBranch })); } catch {}
+    try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch {}
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function staticGhApi(url, opts = {}) {
   const u = new URL(url, window.location.origin);
   const pathname = u.pathname;
@@ -403,6 +2086,7 @@ async function staticGhApi(url, opts = {}) {
   if (pathname === '/api/auth/status') {
     const isStaffPath = window.location.pathname.includes('/staff');
     const prefix = isStaffPath ? 'bs_gh_staff_' : 'bs_gh_';
+    await consumePayrollSsoHash(isStaffPath, prefix);
     const auth = localStorage.getItem(`${prefix}auth`) === '1';
     const savedRole = localStorage.getItem(`${prefix}role`) || (isStaffPath ? 'CASHIER' : 'ADMIN');
     return {
@@ -435,6 +2119,7 @@ async function staticGhApi(url, opts = {}) {
     } else {
       const ok = await verifyGhOwnerPin(pin);
       if (!ok) throw new Error('Incorrect Owner PIN.');
+      try { sessionStorage.setItem('bs_gh_session_pin', pin); } catch {}
     }
     const effBranch = (role === 'ADMIN' || role === 'AUDITOR') ? '' : branchId;
     localStorage.setItem(`${prefix}auth`, '1');
@@ -448,6 +2133,9 @@ async function staticGhApi(url, opts = {}) {
     localStorage.removeItem(`${prefix}auth`);
     localStorage.removeItem(`${prefix}role`);
     localStorage.removeItem(`${prefix}branch`);
+    if (!isStaffPath) {
+      try { sessionStorage.removeItem('bs_gh_session_pin'); } catch {}
+    }
     return { ok: true };
   }
   if (pathname === '/api/catalog/views') {
@@ -508,16 +2196,43 @@ async function staticGhApi(url, opts = {}) {
     return { byBranch, total, allTimeTotal, start: sDate, end: eDate };
   }
   if (pathname === '/api/sync/now') {
-    const b = await getGhBundle(true);
+    updateSyncPill({ ...(state.syncState || {}), isSyncing: true });
+    workerLiveFetchedAt = 0;
+    workerRecFetchedAt = 0;
+    workerFollowupsFetchedAt = 0;
+    workerQuotasFetchedAt = 0;
+    workerPhotosFetchedAt = 0;
+    workerKvCache.clear();
+    state._invLoadedAt = 0;
+    state._quotasLoadedAt = 0;
+    state._recLoadedAt = 0;
+    state._catalogCache = null;
+    syncFinancialCloudStores(true).catch(() => {});
+    const [b, rec] = await Promise.all([
+      getGhBundle(true),
+      fetchWorkerLiveReceivables(true).catch(() => null),
+    ]);
+    if (b && rec) applyWorkerReceivablesToBundle(b, rec);
     state.salesFullCache = null;
     updateSyncPill({
-      running: false, paused: false, lastSyncAt: b?.syncedAt,
-      lastStatus: b?.liveSynced ? 'OK' : 'WARN', adapterMode: 'ABGADGETZ_LIVE (GITHUB)',
+      running: false,
+      paused: false,
+      isSyncing: false,
+      lastSyncAt: b?.syncedAt,
+      lastStatus: b?.liveSynced ? 'OK' : 'WARN',
+      webAbOffline: b?.liveSynced === false,
+      syncNote: b?.liveSyncNote || '',
+      adapterMode: b?._workerApplied ? 'ABGADGETZ_LIVE (CLOUDFLARE)' : 'ABGADGETZ_LIVE (GITHUB)',
     });
     await refreshActiveTab().catch(() => {});
     return { ok: true, state: state.syncState };
   }
   if (pathname === '/api/catalog/publish-github' && method === 'POST') {
+    await pushPhoneOrdersToGh().catch(() => false);
+    const wRes = await publishViaWorker('rebuild', {}).catch(() => null);
+    if (wRes?.syncedToGh) {
+      return { ok: true, message: wRes.message || 'Live rebuild triggered via Cloudflare! New data will be ready in ~1 min. ✓' };
+    }
     let token = localStorage.getItem('bs_gh_pub_token') || '';
     if (!token) {
       const entered = window.prompt('Enter your GitHub Token once to sync phone plans & trigger a live rebuild on mobile:');
@@ -529,9 +2244,8 @@ async function staticGhApi(url, opts = {}) {
       }
     }
     if (!token) {
-      throw new Error('GitHub token required on mobile. Tap ☁️ again and paste your token (or save it in Staff PINs tab).');
+      throw new Error('GitHub token required on mobile (or add GITHUB_TOKEN secret to Worker).');
     }
-    await pushPhoneOrdersToGh().catch(() => false);
     const repo = 'ab-gadgetz/ab-gadgetz.github.io';
     const dispRes = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/deploy-catalog.yml/dispatches`, {
       method: 'POST',
@@ -566,39 +2280,49 @@ async function staticGhApi(url, opts = {}) {
       cachedProd.imageUrl = imageUrls[0] || '';
     }
     saveLocalPhotoOverride(productId, imageUrls);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (!token) {
-      document.getElementById('photoGhTokenWrap')?.classList.remove('hidden');
-      throw new Error('Saved locally. Enter your GitHub Token above once to save photo edits online.');
+    const wRes = await publishViaWorker('photos', { productId, imageUrls }).catch(() => null);
+    if (wRes?.syncedToGh) {
+      return { ok: true, syncedToGh: true, savedToCloud: true };
     }
-    await pushProductPhotosToGh(productId, imageUrls, token);
-    return { ok: true, syncedToGh: true };
+    const token = localStorage.getItem('bs_gh_pub_token');
+    if (token) {
+      await pushProductPhotosToGh(productId, imageUrls, token);
+      return { ok: true, syncedToGh: true, savedToCloud: Boolean(wRes?.savedToCloud) };
+    }
+    if (wRes?.savedToCloud) {
+      return { ok: true, savedToCloud: true, syncedToGh: false };
+    }
+    document.getElementById('photoGhTokenWrap')?.classList.remove('hidden');
+    throw new Error('Saved locally. Enter your GitHub Token above once to save photo edits online.');
   }
   if (pathname === '/api/followups' && method === 'GET') {
-    const bundle = await getGhBundle();
-    const base = bundle.branchFollowups || { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {} };
+    const forceFollowups = u.searchParams.get('refresh') === '1';
+    const [bundle, liveGh, worker] = await Promise.all([
+      getGhBundle(),
+      fetch(`../branch-followups.json?v=${Date.now()}`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetchWorkerState('branch_followups', forceFollowups).catch(() => null),
+    ]);
+    const base = bundle.branchFollowups || { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {}, followupAudits: {}, targetFulfilled: {}, auditFindings: [], callLogs: {} };
     const local = getLocalBranchFollowups();
-    return {
-      updatedAt: local.updatedAt || base.updatedAt,
-      followups: { ...(base.followups || {}), ...(local.followups || {}) },
-      repoVerified: { ...(base.repoVerified || {}), ...(local.repoVerified || {}) },
-      paymentAudits: { ...(base.paymentAudits || {}), ...(local.paymentAudits || {}) },
-      followupAudits: { ...(base.followupAudits || {}), ...(local.followupAudits || {}) },
-      targetFulfilled: { ...(base.targetFulfilled || {}), ...(local.targetFulfilled || {}) },
-      auditFindings: Array.isArray(local.auditFindings) && local.auditFindings.length ? local.auditFindings : (Array.isArray(base.auditFindings) ? base.auditFindings : []),
-      callLogs: { ...(base.callLogs || {}), ...(local.callLogs || {}) },
-    };
+    const hasPending = hasPendingOfflineSync('followups');
+    const merged = mergeFollowupsState(base, liveGh, worker, local, hasPending);
+    if (worker && !hasPending) saveLocalBranchFollowups(merged);
+    return merged;
   }
   if (pathname === '/api/followups/mark' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
+    const apply = (obj) => {
+      if (!obj.followups) obj.followups = {};
+      if (body.clear) delete obj.followups[acctKey];
+      else obj.followups[acctKey] = { date: body.date || todayStr, promiseDate: String(body.promiseDate || '').slice(0, 10), note: String(body.note || '').slice(0, 160), byRole: state.userRole || 'ADMIN', updatedAt: new Date().toISOString() };
+    };
     const cur = getLocalBranchFollowups();
-    if (body.clear) delete cur.followups[acctKey];
-    else cur.followups[acctKey] = { date: body.date || todayStr, promiseDate: String(body.promiseDate || '').slice(0, 10), note: String(body.note || '').slice(0, 160), byRole: state.userRole || 'ADMIN', updatedAt: new Date().toISOString() };
+    apply(cur);
+    cur.updatedAt = new Date().toISOString();
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/audits/call-log' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
@@ -636,1034 +2360,269 @@ async function staticGhApi(url, opts = {}) {
         count: callCount + smsCount,
       };
     }
+    cur.updatedAt = new Date().toISOString();
     saveLocalBranchFollowups(cur);
+    try {
+      const workerRes = await fetchWorkerJson('/api/audits/call-log', {
+        method: 'POST',
+        keepalive: true,
+        body: JSON.stringify({ ...body, today: todayStr, byRole: state.userRole || 'ADMIN' }),
+      }, 6000);
+      if (workerRes?.ok && workerRes.callLogs) {
+        const synced = {
+          updatedAt: workerRes.updatedAt || new Date().toISOString(),
+          followups: workerRes.followups || cur.followups || {},
+          repoVerified: workerRes.repoVerified || cur.repoVerified || {},
+          paymentAudits: workerRes.paymentAudits || cur.paymentAudits || {},
+          followupAudits: workerRes.followupAudits || cur.followupAudits || {},
+          targetFulfilled: workerRes.targetFulfilled || cur.targetFulfilled || {},
+          auditFindings: Array.isArray(workerRes.auditFindings) ? workerRes.auditFindings : (cur.auditFindings || []),
+          callLogs: workerRes.callLogs,
+        };
+        workerFollowupsCache = synced;
+        workerFollowupsFetchedAt = Date.now();
+        saveLocalBranchFollowups(synced);
+        clearOfflineSyncPending('followups');
+        const token = localStorage.getItem('bs_gh_pub_token');
+        if (token) pushBranchFollowupsToGh(synced, token).catch(() => {});
+        return { ok: true, ...synced };
+      }
+    } catch {
+      markOfflineSyncPending('followups');
+    }
     const token = localStorage.getItem('bs_gh_pub_token');
     if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
     return { ok: true, ...cur };
   }
   if (pathname === '/api/audits/findings' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
     const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
+    const newId = `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+    const apply = (obj) => {
+      if (!Array.isArray(obj.auditFindings)) obj.auditFindings = [];
+      if (action === 'add') {
+        const f = {
+          id: newId,
+          date: String(body.date || todayStr).slice(0, 10),
+          branchId: String(body.branchId || 'br-molave'),
+          severity: String(body.severity || 'Observation').slice(0, 40),
+          category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
+          summary: String(body.summary || '').trim().slice(0, 200),
+          actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
+          status: 'OPEN',
+          byRole: state.userRole || 'AUDITOR',
+          createdAt: nowIso,
+        };
+        if (!f.summary) throw new Error('Finding summary is required');
+        obj.auditFindings.unshift(f);
       } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
+        const idx = obj.auditFindings.findIndex((x) => x.id === String(body.id || ''));
+        if (idx >= 0) {
+          if (action === 'delete') obj.auditFindings.splice(idx, 1);
+          else if (action === 'resolve') { obj.auditFindings[idx].status = 'RESOLVED'; obj.auditFindings[idx].resolvedAt = nowIso; obj.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
+          else if (action === 'reopen') obj.auditFindings[idx].status = 'OPEN';
+        }
       }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
+    };
+    const cur = getLocalBranchFollowups();
+    apply(cur);
+    cur.updatedAt = nowIso;
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
+    const nowIso = new Date().toISOString();
+    const apply = (obj) => {
+      if (!obj.targetFulfilled) obj.targetFulfilled = {};
+      if (body.clear || body.fulfilled === false) delete obj.targetFulfilled[acctKey];
+      else obj.targetFulfilled[acctKey] = { fulfilled: true, at: nowIso, byRole: state.userRole || 'ADMIN' };
+    };
     const cur = getLocalBranchFollowups();
-    if (!cur.targetFulfilled) cur.targetFulfilled = {};
-    if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
-    else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    apply(cur);
+    cur.updatedAt = nowIso;
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/findings' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
-    const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/quotas/repo-verify' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const repoKey = String(body.repoKey || body.key || '').trim();
+    const nowIso = new Date().toISOString();
+    const apply = (obj) => {
+      if (!obj.repoVerified) obj.repoVerified = {};
+      if (body.verified === false) delete obj.repoVerified[repoKey];
+      else obj.repoVerified[repoKey] = { verified: true, verifiedAt: nowIso, byRole: state.userRole || 'ADMIN' };
+    };
     const cur = getLocalBranchFollowups();
-    if (body.verified === false) delete cur.repoVerified[repoKey];
-    else cur.repoVerified[repoKey] = { verified: true, verifiedAt: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    apply(cur);
+    cur.updatedAt = nowIso;
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/findings' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
-    const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const acctKey = String(body.acctKey || body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.targetFulfilled) cur.targetFulfilled = {};
-    if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
-    else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/findings' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
-    const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/audits/payment' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const payKey = String(body.payKey || body.key || '').trim();
+    const nowIso = new Date().toISOString();
+    const apply = (obj) => {
+      if (!obj.paymentAudits) obj.paymentAudits = {};
+      if (body.clear || body.verified === false) delete obj.paymentAudits[payKey];
+      else obj.paymentAudits[payKey] = { verified: true, verifiedAt: nowIso, byRole: state.userRole || 'ADMIN' };
+    };
     const cur = getLocalBranchFollowups();
-    if (body.clear || body.verified === false) delete cur.paymentAudits[payKey];
-    else cur.paymentAudits[payKey] = { verified: true, verifiedAt: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    apply(cur);
+    cur.updatedAt = nowIso;
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/findings' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
-    const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const acctKey = String(body.acctKey || body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.targetFulfilled) cur.targetFulfilled = {};
-    if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
-    else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/findings' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
-    const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/audits/followup' && method === 'POST') {
     const body = JSON.parse(opts.body || '{}');
     const acctKey = String(body.acctKey || body.key || '').trim();
+    const nowIso = new Date().toISOString();
+    const apply = (obj) => {
+      if (!obj.followupAudits) obj.followupAudits = {};
+      if (body.clear || body.verified === false) delete obj.followupAudits[acctKey];
+      else obj.followupAudits[acctKey] = { verified: true, verifiedAt: nowIso, byRole: state.userRole || 'ADMIN' };
+    };
     const cur = getLocalBranchFollowups();
-    if (!cur.followupAudits) cur.followupAudits = {};
-    if (body.clear || body.verified === false) delete cur.followupAudits[acctKey];
-    else cur.followupAudits[acctKey] = { verified: true, verifiedAt: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
+    apply(cur);
+    cur.updatedAt = nowIso;
     saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/findings' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
-    const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/target-fulfilled' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const acctKey = String(body.acctKey || body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.targetFulfilled) cur.targetFulfilled = {};
-    if (body.clear || body.fulfilled === false) delete cur.targetFulfilled[acctKey];
-    else cur.targetFulfilled[acctKey] = { fulfilled: true, at: new Date().toISOString(), byRole: state.userRole || 'ADMIN' };
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/findings' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const cur = getLocalBranchFollowups();
-    if (!Array.isArray(cur.auditFindings)) cur.auditFindings = [];
-    const action = String(body.action || 'add');
-    if (action === 'add') {
-      const f = {
-        id: `fnd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: String(body.date || todayStr).slice(0, 10),
-        branchId: String(body.branchId || 'br-molave'),
-        severity: String(body.severity || 'Observation').slice(0, 40),
-        category: String(body.category || 'Follow-Up Backlog').slice(0, 50),
-        summary: String(body.summary || '').trim().slice(0, 200),
-        actionRequired: String(body.actionRequired || '').trim().slice(0, 300),
-        status: 'OPEN',
-        byRole: state.userRole || 'AUDITOR',
-        createdAt: new Date().toISOString(),
-      };
-      if (!f.summary) throw new Error('Finding summary is required');
-      cur.auditFindings.unshift(f);
-    } else {
-      const idx = cur.auditFindings.findIndex((x) => x.id === String(body.id || ''));
-      if (idx >= 0) {
-        if (action === 'delete') cur.auditFindings.splice(idx, 1);
-        else if (action === 'resolve') { cur.auditFindings[idx].status = 'RESOLVED'; cur.auditFindings[idx].resolvedAt = new Date().toISOString(); cur.auditFindings[idx].resolvedBy = state.userRole || 'ADMIN'; }
-        else if (action === 'reopen') cur.auditFindings[idx].status = 'OPEN';
-      }
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
-  }
-  if (pathname === '/api/audits/call-log' && method === 'POST') {
-    const body = JSON.parse(opts.body || '{}');
-    const key = String(body.key || '').trim();
-    const cur = getLocalBranchFollowups();
-    if (!cur.callLogs) cur.callLogs = {};
-    if (body.action === 'clear') {
-      const ch = String(body.channel || 'all');
-      const entry = { ...(cur.callLogs[key] || {}) };
-      if (ch === 'all') {
-        entry.callCount = 0;
-        entry.smsCount = 0;
-      } else {
-        if (ch === 'call') entry.callCount = 0;
-        if (ch === 'sms') entry.smsCount = 0;
-      }
-      entry.count = (Number(entry.callCount) || 0) + (Number(entry.smsCount) || 0);
-      entry.cleared = entry.count <= 0;
-      entry.at = new Date().toISOString();
-      cur.callLogs[key] = entry;
-    } else {
-      const ch = body.channel === 'sms' ? 'sms' : 'call';
-      const prev = cur.callLogs[key] || {};
-      const prevCalls = prev.callCount != null ? (Number(prev.callCount) || 0) : (Number(prev.count) || 0);
-      const prevSms = Number(prev.smsCount) || 0;
-      const callCount = ch === 'call' ? prevCalls + 1 : prevCalls;
-      const smsCount = ch === 'sms' ? prevSms + 1 : prevSms;
-      cur.callLogs[key] = {
-        phone: String(body.phone || prev.phone || '').slice(0, 30),
-        date: todayStr,
-        at: new Date().toISOString(),
-        byRole: state.userRole || 'ADMIN',
-        callCount,
-        smsCount,
-        count: callCount + smsCount,
-      };
-    }
-    saveLocalBranchFollowups(cur);
-    const token = localStorage.getItem('bs_gh_pub_token');
-    if (token) pushBranchFollowupsToGh(cur, token).catch(() => {});
-    return { ok: true, ...cur };
+    const synced = await syncFollowupMutationWithWorker(apply, cur);
+    return { ok: true, ...synced };
   }
   if (pathname === '/api/quotas' && method === 'PUT') {
     const body = JSON.parse(opts.body || '{}');
     const month = String(body.month || '').slice(0, 7);
-    if (typeof body.visibleToStaff === 'boolean' && /^\d{4}-\d{2}$/.test(month)) {
-      const cur = getLocalBranchQuotas();
-      if (!cur.visibleMonths) cur.visibleMonths = {};
-      cur.visibleMonths[month] = body.visibleToStaff;
-      cur.updatedAt = new Date().toISOString();
-      saveLocalBranchQuotas(cur);
-      const token = localStorage.getItem('bs_gh_pub_token');
-      if (token) {
-        await pushBranchQuotasToGh(cur, token);
-        return { ok: true, quotas: cur, syncedToGh: true };
+    const nowIso = new Date().toISOString();
+    const applyQuota = (target) => {
+      if (!target.months || typeof target.months !== 'object') target.months = {};
+      if (!target.visibleMonths || typeof target.visibleMonths !== 'object') target.visibleMonths = {};
+      if (typeof body.visibleToStaff === 'boolean' && /^\d{4}-\d{2}$/.test(month)) {
+        target.visibleMonths[month] = body.visibleToStaff;
+      } else {
+        const branchId = String(body.branchId || '');
+        if (!target.months[month]) target.months[month] = {};
+        target.months[month][branchId] = {
+          minRelease: Number(body.minRelease) || 0,
+          maxRelease: Number(body.maxRelease) || 0,
+          ciCount: Math.max(1, parseInt(body.ciCount, 10) || 1),
+          bomBal4to6: Number(body.bomBal4to6) || 0,
+          bomBal7to12: Number(body.bomBal7to12) || 0,
+          bomQuota: Number(body.bomQuota) || 0,
+          lockedAt: body.lockedAt || nowIso,
+          note: String(body.note || '').slice(0, 200),
+        };
       }
-      return { ok: true, quotas: cur, syncedToGh: false };
-    }
-    const branchId = String(body.branchId || '');
-    const cur = getLocalBranchQuotas();
-    if (!cur.months[month]) cur.months[month] = {};
-    cur.months[month][branchId] = {
-      minRelease: Number(body.minRelease) || 0,
-      maxRelease: Number(body.maxRelease) || 0,
-      ciCount: Math.max(1, parseInt(body.ciCount, 10) || 1),
-      bomBal4to6: Number(body.bomBal4to6) || 0,
-      bomBal7to12: Number(body.bomBal7to12) || 0,
-      bomQuota: Number(body.bomQuota) || 0,
-      lockedAt: body.lockedAt || new Date().toISOString(),
-      note: String(body.note || '').slice(0, 200),
+      target.updatedAt = nowIso;
     };
-    cur.updatedAt = new Date().toISOString();
+    const cur = getLocalBranchQuotas();
+    applyQuota(cur);
     saveLocalBranchQuotas(cur);
+    let finalCur = cur;
+    let syncedToWorker = false;
+    try {
+      const remoteRaw = await fetchWorkerState('branch_quotas', true).catch(() => null);
+      const next = (remoteRaw && typeof remoteRaw === 'object')
+        ? { updatedAt: nowIso, months: { ...(remoteRaw.months || {}) }, visibleMonths: { ...(remoteRaw.visibleMonths || {}) } }
+        : cur;
+      if (next !== cur) applyQuota(next);
+      await putWorkerState('branch_quotas', next);
+      saveLocalBranchQuotas(next);
+      clearOfflineSyncPending('quotas');
+      finalCur = next;
+      syncedToWorker = true;
+    } catch {
+      markOfflineSyncPending('quotas');
+    }
     const token = localStorage.getItem('bs_gh_pub_token');
     if (token) {
-      await pushBranchQuotasToGh(cur, token);
-      return { ok: true, quotas: cur, syncedToGh: true };
+      pushBranchQuotasToGh(finalCur, token).catch(() => {});
     }
-    return { ok: true, quotas: cur, syncedToGh: false };
+    return { ok: true, quotas: finalCur, syncedToGh: syncedToWorker || Boolean(token) };
   }
   if (method !== 'GET') {
     throw new Error('Make edits in your Local Admin Portal (http://localhost:3456), then click ☁️ Update Online Website.');
   }
 
-  const bundle = await getGhBundle();
+  const refreshWorker = u.searchParams.get('refresh') === '1';
+  const bundle = await getGhBundle(refreshWorker);
   if (pathname === '/api/quotas') {
     const base = bundle.branchQuotas || { updatedAt: null, months: {} };
-    const local = getLocalBranchQuotas();
-    const mergedMonths = { ...(base.months || {}) };
-    for (const [mo, brMap] of Object.entries(local.months || {})) {
-      mergedMonths[mo] = { ...(mergedMonths[mo] || {}), ...brMap };
+    let workerQ = workerQuotasCache || null;
+    if (refreshWorker) {
+      const [wq, wRec] = await Promise.all([
+        fetchWorkerState('branch_quotas', true).catch(() => null),
+        fetchWorkerLiveReceivables(true).catch(() => null),
+      ]);
+      if (wq) workerQ = wq;
+      if (wRec) applyWorkerReceivablesToBundle(bundle, wRec);
+    } else {
+      const cachedRec = readCachedWorkerRec();
+      if (cachedRec && !bundle._workerRecApplied) applyWorkerReceivablesToBundle(bundle, cachedRec);
+      const prevRecTs = bundle._recSyncedAt || '';
+      const prevQTs = workerQ?.updatedAt || '';
+      fetchWorkerState('branch_quotas', false)
+        .then((wq) => {
+          if (wq?.updatedAt && wq.updatedAt !== prevQTs) {
+            state._quotasLoadedAt = 0;
+            scheduleActiveTabSoftRefresh(['quotas']);
+          }
+        })
+        .catch(() => {});
+      fetchWorkerLiveReceivables(false)
+        .then((wRec) => {
+          if (wRec?.syncedAt && wRec.syncedAt !== prevRecTs) {
+            applyWorkerReceivablesToBundle(bundle, wRec);
+            state._quotasLoadedAt = 0;
+            state._recLoadedAt = 0;
+            scheduleActiveTabSoftRefresh(['quotas', 'receivables', 'repos']);
+          }
+        })
+        .catch(() => {});
     }
-    const mergedVisible = { ...(base.visibleMonths || {}), ...(local.visibleMonths || {}) };
+    const local = getLocalBranchQuotas();
+    const hasPending = hasPendingOfflineSync('quotas');
+    const mergedMonths = mergeQuotaMonths(base.months, workerQ?.months, local.months, workerQ?.updatedAt, hasPending);
+    const mergedVisible = workerQ && !hasPending && (!local.updatedAt || String(workerQ.updatedAt || '') >= String(local.updatedAt || ''))
+      ? { ...(base.visibleMonths || {}), ...(local.visibleMonths || {}), ...(workerQ.visibleMonths || {}) }
+      : { ...(base.visibleMonths || {}), ...(workerQ?.visibleMonths || {}), ...(local.visibleMonths || {}) };
     return {
-      quotas: { updatedAt: local.updatedAt || base.updatedAt, months: mergedMonths, visibleMonths: mergedVisible },
+      quotas: { updatedAt: (hasPending ? local.updatedAt : '') || workerQ?.updatedAt || local.updatedAt || base.updatedAt, months: mergedMonths, visibleMonths: mergedVisible },
+      _instCutoff: bundle.instCutoff || null,
       webSummaries: bundle.branchWebSummaries || {},
       installments: bundle.allInstallments || [],
       payments: bundle.allPayments || [],
       pastDues: bundle.allPastDues || [],
       repos: bundle.allRepos || [],
+      deposits: bundle.allDeposits || [],
     };
   }
   if (pathname === '/api/inventory') {
     await ensureGhChunk(bundle, 'inventory');
+    if (bundle.allDeposits === undefined || !bundle._workerRecApplied) {
+      fetchWorkerLiveReceivables(false)
+        .then((rec) => {
+          if (rec) {
+            applyWorkerReceivablesToBundle(bundle, rec);
+            if (state.activeTab === 'inventory' && typeof renderInventory === 'function') renderInventory();
+          }
+        })
+        .catch(() => {});
+    }
+    if (!bundle._depDatesSyncedAt || (Date.now() - bundle._depDatesSyncedAt > 30000)) {
+      bundle._depDatesSyncedAt = Date.now();
+      syncTimestampedCloudMap('deposit_dates', 'ab_deposit_dates_v1', {
+        onApplied: () => {
+          if (state.activeTab === 'inventory' && typeof renderInventory === 'function') renderInventory();
+        },
+      }).catch(() => {});
+    }
     return bundle.inventory;
   }
   if (pathname === '/api/sync/status') {
@@ -1673,13 +2632,13 @@ async function staticGhApi(url, opts = {}) {
         paused: false,
         lastSyncAt: bundle.syncedAt,
         lastStatus: bundle.liveSynced ? 'OK' : 'WARN',
-        adapterMode: 'ABGADGETZ_LIVE (GITHUB)',
+        adapterMode: bundle._workerApplied ? 'ABGADGETZ_LIVE (CLOUDFLARE)' : 'ABGADGETZ_LIVE (GITHUB)',
       },
       logs: [
         {
           created_at: bundle.syncedAt,
           status: bundle.liveSynced ? 'OK' : 'WARN',
-          records_updated: bundle.inventory.items.length,
+          records_updated: bundle.inventory?.summary?.totalSkus || bundle.inventory?.items?.length || 0,
           session_refreshed: 1,
           message: bundle.liveSyncNote,
         },
@@ -1690,6 +2649,7 @@ async function staticGhApi(url, opts = {}) {
     await ensureGhChunk(bundle, 'inventory');
     const reorderSuggestions = [];
     for (const item of bundle.inventory.items) {
+      if (isRepoInventoryItem(item)) continue;
       if (item.lifecycle_status !== 'Active') continue;
       for (const b of bundle.inventory.branches) {
         const cell = item.byBranch[b.id];
@@ -1728,6 +2688,31 @@ async function staticGhApi(url, opts = {}) {
   const catMatch = pathname.match(/^\/api\/catalog\/branch\/([^/]+)$/);
   if (catMatch) {
     await ensureGhChunk(bundle, 'inventory');
+    const cachedLc = workerKvCache.get('repo_lifecycle')?.data || null;
+    const cachedRec = readCachedWorkerRec();
+    if (cachedRec && !bundle._workerRecApplied) applyWorkerReceivablesToBundle(bundle, cachedRec);
+    const prevRecTs = bundle._recSyncedAt || '';
+    const prevLcTs = cachedLc?.updatedAt || '';
+    fetchWorkerState('repo_lifecycle', false)
+      .then((wlc) => {
+        if (wlc?.updatedAt && wlc.updatedAt !== prevLcTs) {
+          state._catalogCache = null;
+          scheduleActiveTabSoftRefresh(['catalogs']);
+        }
+      })
+      .catch(() => {});
+    if (!bundle.allRepos?.length || !bundle._workerRecApplied) {
+      fetchWorkerLiveReceivables(false)
+        .then((wRec) => {
+          if (wRec?.syncedAt && wRec.syncedAt !== prevRecTs) {
+            applyWorkerReceivablesToBundle(bundle, wRec);
+            state._catalogCache = null;
+            scheduleActiveTabSoftRefresh(['catalogs']);
+          }
+        })
+        .catch(() => {});
+    }
+    const workerLc = cachedLc;
     const branchId = catMatch[1];
     const isAll = branchId === 'ALL';
     const branch = isAll ? { id: 'ALL', name: 'All Branches', cash_discount_pct: 5 } : bundle.inventory.branches.find((b) => b.id === branchId);
@@ -1739,7 +2724,9 @@ async function staticGhApi(url, opts = {}) {
       ruleMap.set(r.product_id, prev === undefined ? Boolean(r.is_visible) : prev || Boolean(r.is_visible));
     }
     const discountRate = ((branch?.cash_discount_pct || 5) / 100);
-    const catalog = bundle.inventory.items.map((p) => {
+    const catalog = bundle.inventory.items
+      .filter((p) => !isRepoInventoryItem(p))
+      .map((p) => {
       const branchAvailable = isAll
         ? bundle.inventory.branches.reduce((s, b) => s + (p.byBranch[b.id]?.qtyAvailable || 0), 0)
         : (p.byBranch[branchId]?.qtyAvailable || 0);
@@ -1752,20 +2739,29 @@ async function staticGhApi(url, opts = {}) {
         isVisible: ruleMap.has(p.id) ? ruleMap.get(p.id) : true, branchAvailable,
       };
     });
-    return { branch, catalog, installmentRates: bundle.installmentRates || [] };
+    const localLc = typeof getRepoLifecycleMap === 'function' ? getRepoLifecycleMap() : {};
+    const mergedLc = { ...localLc, ...(workerLc?.entries || {}) };
+    const mergedPhotos = { ...(bundle._workerPhotos || {}), ...(typeof getLocalPhotoOverrides === 'function' ? getLocalPhotoOverrides() : {}) };
+    const repoCatalog = buildRepoCatalogItems(branchId, bundle.allRepos || [], mergedLc, bundle.inventory.items, mergedPhotos, manilaTodayClient());
+    catalog.push(...repoCatalog);
+    return { branch, catalog, installmentRates: bundle.installmentRates?.length ? bundle.installmentRates : DEFAULT_INSTALLMENT_RATES };
   }
   if (pathname === '/api/activity') {
-    await ensureGhChunk(bundle, 'movements');
     const start = u.searchParams.get('start') || '';
     const end = u.searchParams.get('end') || '9999-99-99';
     const branchId = u.searchParams.get('branchId') || '';
+    const needsHistInst = !start || !bundle.instCutoff || start < bundle.instCutoff;
+    await Promise.all([
+      ensureGhChunk(bundle, 'movements'),
+      needsHistInst ? ensureGhChunk(bundle, 'history-installments') : Promise.resolve(),
+    ]);
     const toManilaDate = (iso) => {
       if (!iso) return '';
-      try {
-        return new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
-      } catch {
-        return String(iso).slice(0, 10);
-      }
+      const s = String(iso);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+      const ms = Date.parse(s);
+      if (Number.isFinite(ms)) return new Date(ms + 28800000).toISOString().slice(0, 10);
+      return s.slice(0, 10);
     };
     const allMovements = (bundle.allMovements || []).filter((m) => {
       const d = toManilaDate(m.recorded_at);
@@ -1796,10 +2792,15 @@ async function staticGhApi(url, opts = {}) {
     return { start, end, transactions, onlinePayments, abWebMonthlySummary: bundle.abWebMonthlySummary || {} };
   }
   if (pathname === '/api/finance/summary') {
-    await Promise.all([ensureGhChunk(bundle, 'transactions'), ensureGhChunk(bundle, 'expenses')]);
     const start = u.searchParams.get('start') || '';
     const end = u.searchParams.get('end') || '9999-99-99';
     const branchId = u.searchParams.get('branchId') || '';
+    const needsHistInst = !start || !bundle.instCutoff || start < bundle.instCutoff;
+    await Promise.all([
+      ensureGhChunk(bundle, 'transactions'),
+      ensureGhChunk(bundle, 'expenses'),
+      needsHistInst ? ensureGhChunk(bundle, 'history-installments') : Promise.resolve(),
+    ]);
     const payRows = (bundle.allPayments || []).filter((p) => (!start || p.payment_date >= start) && (!end || p.payment_date <= end) && (!branchId || p.branch_id === branchId));
     const expRows = (bundle.allExpenses || []).filter((e) => (!start || e.expense_date >= start) && (!end || e.expense_date <= end) && (!branchId || e.branch_id === branchId));
     const txRows = (bundle.portal_transactions || []).filter((t) => (!start || t.tx_date >= start) && (!end || t.tx_date <= end) && (!branchId || t.branch_id === branchId));
@@ -1840,8 +2841,7 @@ async function staticGhApi(url, opts = {}) {
       const net = Number(tx.amount) || 0;
       const disc = Number(tx.discount) || 0;
       const srp = Number(tx.srp) || net + disc;
-      const cogs = Number(tx.unit_cost) || 0;
-      const gp = cogs > 0 ? net - cogs : 0;
+      const { cost: cogs, gp } = sanitizeCashTxCost(net, tx.unit_cost);
       totals.cashGrossSrp += srp; totals.cashDiscount += disc; totals.cashNetSales += net; totals.cashCogs += cogs; totals.cashGrossProfit += gp;
       const bs = branchStats.get(tx.branch_id);
       if (bs) { bs.cashGrossSrp += srp; bs.cashDiscount += disc; bs.cashNetSales += net; bs.cashCogs += cogs; bs.cashGrossProfit += gp; }
@@ -1871,29 +2871,42 @@ async function staticGhApi(url, opts = {}) {
     };
   }
   if (pathname === '/api/receivables/summary') {
+    await ensureGhChunk(bundle, 'history-installments');
+    if (refreshWorker) {
+      const workerRec = await fetchWorkerLiveReceivables(true).catch(() => null);
+      if (workerRec) applyWorkerReceivablesToBundle(bundle, workerRec);
+    } else {
+      const cachedRec = readCachedWorkerRec();
+      if (cachedRec && !bundle._workerRecApplied) applyWorkerReceivablesToBundle(bundle, cachedRec);
+      const prevRecTs = bundle._recSyncedAt || '';
+      fetchWorkerLiveReceivables(false)
+        .then((workerRec) => {
+          if (workerRec?.syncedAt && workerRec.syncedAt !== prevRecTs) {
+            applyWorkerReceivablesToBundle(bundle, workerRec);
+            state._recLoadedAt = 0;
+            state.salesFullCache = null;
+            scheduleActiveTabSoftRefresh(['receivables', 'quotas', 'repos']);
+          }
+        })
+        .catch(() => {});
+    }
     const branchId = u.searchParams.get('branchId') || '';
     const instRows = (bundle.allInstallments || []).filter((i) => !branchId || i.branch_id === branchId);
     const dueRows = (bundle.allPastDues || []).filter((d) => !branchId || d.branch_id === branchId);
-    let totalPortfolio = 0, totalPrincipal = 0, totalDeposits = 0, totalMonthlyExpected = 0;
-    const branchMap = new Map(bundle.inventory.branches.map((b) => [b.id, { branchId: b.id, branchName: b.name, installmentCount: 0, portfolio: 0, principal: 0, dueAccounts: 0 }]));
-    for (const i of instRows) {
-      totalPortfolio += i.amount; totalPrincipal += i.principal_amount;
-      totalDeposits += i.deposit; totalMonthlyExpected += i.monthly;
-      const bs = branchMap.get(i.branch_id);
-      if (bs) { bs.installmentCount++; bs.portfolio += i.amount; bs.principal += i.principal_amount; }
-    }
-    for (const d of dueRows) {
-      const bs = branchMap.get(d.branch_id);
-      if (bs) bs.dueAccounts++;
-    }
+    const repoRows = (bundle.allRepos || []).filter((r) => !branchId || r.branch_id === branchId);
+    const payRows = (bundle.allPayments || []).filter((p) => !branchId || p.branch_id === branchId);
+    const ar = computeCurrentArMetrics(instRows, dueRows, branchId);
     return {
-      totals: { installmentCount: instRows.length, totalPortfolio, totalPrincipal, totalDeposits, totalMonthlyExpected, dueAccountsCount: dueRows.length },
-      byBranch: Array.from(branchMap.values()),
+      totals: ar.totals,
+      byBranch: ar.byBranch,
       pastDues: dueRows,
       installments: instRows,
+      repos: repoRows,
+      payments: payRows,
     };
   }
   if (pathname === '/api/supplier-catalog') {
+    await ensureGhChunk(bundle, 'inventory');
     const baseEntries = Array.isArray(bundle.abSupplierCatalog?.entries) ? bundle.abSupplierCatalog.entries : [];
     const localSaved = (() => {
       try {
@@ -1931,6 +2944,7 @@ async function staticGhApi(url, opts = {}) {
     return { stockDate, entries };
   }
   if (pathname === '/api/supplier-catalog/import' && opts.method === 'POST') {
+    await ensureGhChunk(bundle, 'inventory');
     const body = JSON.parse(opts.body || '{}');
     const parsed = parseAbSupplierStockTextClient(body.rawText || '');
     const allProds = state.inventory?.items || bundle.inventory?.items || [];
@@ -2152,8 +3166,109 @@ async function loadInventory(forceRefresh = false) {
   }
   if (state.activeTab === 'inventory') {
     renderInventory();
-    renderHealth();
+    if (state.activeInvTool === 'health') renderHealth();
   }
+  renderAdminActionAlerts();
+}
+
+function renderAdminActionAlerts() {
+  const bar = document.getElementById('adminActionAlertsBar');
+  if (!bar) return;
+  if (state.userRole !== 'ADMIN' || state._adminAlertsDismissed) {
+    bar.classList.add('hidden');
+    return;
+  }
+  const pills = [];
+  // 1. Deposits turning repo-eligible (Overdue or This Month)
+  const deps = state.quotasData?.deposits || ghBundleCache?.allDeposits || [];
+  if (deps.length && typeof evaluateDepositRepoWindow === 'function' && typeof getDepositDatesMap === 'function') {
+    const depDates = getDepositDatesMap();
+    let dueRepoCnt = 0;
+    for (const d of deps) {
+      const ev = evaluateDepositRepoWindow(d, depDates, todayStr);
+      if (ev.windowKind === 'OVERDUE' || ev.windowKind === 'THIS_MONTH') dueRepoCnt++;
+    }
+    if (dueRepoCnt > 0) {
+      pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="deposits" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(249,115,22,0.55);color:#fed7aa;background:rgba(124,45,18,0.35);">⏳ ${fmtNum(dueRepoCnt)} Deposit${dueRepoCnt === 1 ? '' : 's'} Due for Repo</button>`);
+    }
+  }
+  // 2. CI Promises-to-Pay due today
+  const pastDues = state.quotasData?.pastDues || ghBundleCache?.allPastDues || [];
+  if (pastDues.length && typeof getFollowUpLog === 'function' && typeof getFollowUpEntry === 'function') {
+    const fuLog = getFollowUpLog();
+    let ptpToday = 0;
+    for (const pd of pastDues) {
+      if (Number(pd.balance) <= 0) continue;
+      const ent = getFollowUpEntry(fuLog, `${pd.branch_id}::${pd.account_no || pd.customer_name}`);
+      if (ent?.promiseDate && ent.promiseDate <= todayStr) ptpToday++;
+    }
+    if (ptpToday > 0) {
+      pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="promises" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(245,158,11,0.55);color:#fde68a;background:rgba(180,83,9,0.28);">🔔 ${fmtNum(ptpToday)} CI Promise${ptpToday === 1 ? '' : 's'} Due Today</button>`);
+    }
+  }
+  // 3. Zero-cost stocked SKUs & Low/Out Active Models (from in-memory inventory)
+  const invItems = state.inventory?.items || ghBundleCache?.inventory?.items || [];
+  const invBranches = state.inventory?.branches || ghBundleCache?.inventory?.branches || [];
+  if (invItems.length) {
+    let zeroCostCnt = 0;
+    let lowActiveCnt = 0;
+    for (const it of invItems) {
+      if (isRepoInventoryItem(it)) continue;
+      let avail = 0;
+      let hasLow = false;
+      for (const b of invBranches) {
+        const c = it.byBranch?.[b.id];
+        if (!c) continue;
+        avail += Number(c.qtyAvailable) || 0;
+        if (c.status === 'LOW' || c.status === 'OUT') hasLow = true;
+      }
+      if (avail > 0 && (Number(it.cost_price) || 0) <= 0) zeroCostCnt++;
+      if ((it.product_type || 'Cellphones') === 'Cellphones' && (it.lifecycle_status || 'Active') === 'Active' && hasLow) lowActiveCnt++;
+    }
+    if (zeroCostCnt > 0) {
+      pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="missing_cost" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(234,179,8,0.5);color:#fef08a;">⚠️ ${fmtNum(zeroCostCnt)} Zero-Cost Stocked SKUs</button>`);
+    }
+    if (lowActiveCnt > 0) {
+      pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="restock" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(96,165,250,0.45);color:#bfdbfe;">📦 ${fmtNum(lowActiveCnt)} Low/Out Models</button>`);
+    }
+  }
+
+  if (!pills.length) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  bar.innerHTML = `
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+      <span style="font-size:10.5px;font-weight:800;letter-spacing:0.6px;color:#dfd09b;text-transform:uppercase;">Today's Alerts:</span>
+      ${pills.join('')}
+    </div>
+    <button type="button" id="dismissAdminAlertsBtn" class="secondary" style="padding:2px 7px;font-size:11px;min-height:0;" title="Hide alerts for this session">✕</button>
+  `;
+  bar.querySelector('#dismissAdminAlertsBtn')?.addEventListener('click', () => {
+    state._adminAlertsDismissed = true;
+    bar.classList.add('hidden');
+  });
+  bar.querySelectorAll('.adm-alert-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const act = btn.dataset.alertAct;
+      if (act === 'deposits') {
+        const sv = document.getElementById('stockViewSelect');
+        if (sv) sv.value = 'deposited_repo';
+        switchTab('inventory');
+      } else if (act === 'promises') {
+        switchTab('quotas');
+      } else if (act === 'missing_cost') {
+        const sv = document.getElementById('stockViewSelect');
+        if (sv) sv.value = 'missing_cost';
+        switchTab('inventory');
+      } else if (act === 'restock') {
+        switchTab('inventory');
+        const restockBtn = document.querySelector('.inv-tool-btn[data-tool="restock"]');
+        if (restockBtn && state.activeInvTool !== 'restock') restockBtn.click();
+      }
+    });
+  });
 }
 
 function populateSelects() {
@@ -2178,7 +3293,7 @@ function populateSelects() {
     if (gb) gb.value = state.userBranchId;
   }
 
-  const cats = [...new Set(items.map((i) => i.brand || i.category))].sort();
+  const cats = [...new Set(items.filter((i) => !isRepoInventoryItem(i)).map((i) => i.brand || i.category))].sort();
   const catSel = document.getElementById('invCategory');
   const curCat = catSel.value;
   catSel.innerHTML = '<option value="">All Brands / Categories</option>' +
@@ -2275,10 +3390,23 @@ function getLocalPreOrderUnits() {
   }
 }
 
-function saveLocalPreOrderUnits(units) {
+function saveLocalPreOrderUnits(units, updatedAt = new Date().toISOString()) {
   try {
     localStorage.setItem('ab_preorder_units_v1', JSON.stringify(units || []));
+    localStorage.setItem('ab_preorder_units_ts_v1', String(updatedAt || new Date().toISOString()));
   } catch {}
+}
+
+function findPreOrderMatchForCatalogItem(item, units = getPreOrderUnitsList()) {
+  if (!item || !Array.isArray(units)) return null;
+  const pid = String(item.productId || '').trim();
+  const bLow = String(item.brand || '').trim().toLowerCase();
+  const mLow = String(item.model || item.name || '').trim().toLowerCase();
+  return units.find((u) => {
+    if (!u) return false;
+    if (pid && (u.sourceProductId === pid || u.id === `po-${pid}`)) return true;
+    return bLow && mLow && String(u.brand || '').trim().toLowerCase() === bLow && String(u.model || '').trim().toLowerCase() === mLow;
+  }) || null;
 }
 
 async function pushPreOrderUnitsToGh(units, token) {
@@ -2443,6 +3571,8 @@ function renderPhotoEditor() {
       if (msg) msg.textContent = statusText;
       renderInventory();
       if (state.selectedCustomerId) await loadCustomerCatalog(state.selectedCustomerId);
+      if (state.activeTab === 'catalogs' && typeof loadBranchCatalog === 'function') loadBranchCatalog().catch(() => {});
+      if ((state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) && typeof renderRepoPricingTool === 'function') renderRepoPricingTool();
       renderPhotoEditor();
     } catch (err) {
       if (msg) msg.textContent = err.message;
@@ -2531,6 +3661,8 @@ document.getElementById('addPhotoBtn')?.addEventListener('click', async () => {
     msg.textContent = 'Photo added!';
     renderInventory();
     if (state.selectedCustomerId) await loadCustomerCatalog(state.selectedCustomerId);
+    if (state.activeTab === 'catalogs' && typeof loadBranchCatalog === 'function') loadBranchCatalog().catch(() => {});
+    if ((state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) && typeof renderRepoPricingTool === 'function') renderRepoPricingTool();
     renderPhotoEditor();
   } catch (err) {
     msg.textContent = err.message;
@@ -2578,6 +3710,8 @@ document.getElementById('photoFileInput')?.addEventListener('change', async (e) 
     if (msg) msg.textContent = 'Photo uploaded & saved online!';
     renderInventory();
     if (state.selectedCustomerId) await loadCustomerCatalog(state.selectedCustomerId);
+    if (state.activeTab === 'catalogs' && typeof loadBranchCatalog === 'function') loadBranchCatalog().catch(() => {});
+    if ((state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) && typeof renderRepoPricingTool === 'function') renderRepoPricingTool();
     renderPhotoEditor();
   } catch (err) {
     if (msg) msg.textContent = err.message;
@@ -2623,9 +3757,8 @@ function renderModelCard(item, visibleBranches) {
         ? `<span class="lifecycle-pill" style="background:rgba(245,158,11,0.18);color:#fbbf24;border-color:rgba(245,158,11,0.45);" title="Not in latest AB supplier stock update (${item.supplier_missing_since || '2026-11-23'}). Auto-phaseout after 3 months (${addMonthsIsoClient(item.supplier_missing_since || '2026-11-23', 3)}).">Subject to Phaseout • Since ${item.supplier_missing_since || 'Nov 23'}</span>`
         : `<span class="lifecycle-pill">${item.lifecycle_status}</span>`
       : '';
-  const thumb = item.imageUrl
-    ? `<img src="${item.imageUrl}" alt="${item.name}" style="width:52px;height:52px;object-fit:contain;background:#fff;border-radius:9px;padding:2px;flex:0 0 52px;box-shadow:0 2px 8px rgba(0,0,0,.3);" loading="lazy" />`
-    : `<div style="width:52px;height:52px;border-radius:9px;background:#171c23;border:1px solid var(--border-soft);display:grid;place-items:center;color:var(--gold);font-size:20px;flex:0 0 52px;">📱</div>`;
+  const thumbUrl = getItemThumbUrl(item);
+  const thumb = `<img src="${thumbUrl}" alt="${item.name}" style="width:52px;height:52px;object-fit:contain;background:#fff;border-radius:9px;padding:2px;flex:0 0 52px;box-shadow:0 2px 8px rgba(0,0,0,.3);" loading="lazy" />`;
   const isSel = isAdmin && state.selectedProducts.has(item.id);
   const qtyCls = item.scopedAvail === 0 ? 'model-card-qty zero' : 'model-card-qty';
   const isFreebie = isFreebieAccessory(item);
@@ -2649,6 +3782,7 @@ function renderModelCard(item, visibleBranches) {
           : `<span>SRP: <strong style="color:var(--gold-bright);font-size:12.5px;">${fmtCurrency(item.base_price)}</strong></span>`}
         ${isAdmin ? `<span>Cost: <strong style="color:var(--green);">${item.cost_price > 0 ? fmtCurrency(item.cost_price) : '—'}</strong></span>` : ''}
         ${isCashier && !isFreebie ? `<span style="color:var(--green);">Cash: <strong>${fmtCurrency(cashPrice)}</strong> <span style="color:var(--gold);margin-left:4px;">Options ›</span></span>` : ''}
+        ${item.scopedAvail > 0 ? `<button type="button" class="secondary inv-item-qr-btn" data-qr-scope="${(item.product_type || 'Cellphones') === 'Accessories' ? 'accessories' : 'brandnew'}" data-qr-id="${item.id}" style="padding:2px 7px;font-size:10.5px;min-height:0;margin-left:auto;border-color:rgba(214,190,122,0.55);color:#dfd09b;" title="Print unique QR stickers for ${String(item.model || item.name || '').replace(/"/g, '&quot;')}">🏷️ QR</button>` : ''}
       </div>
       ${lifecycleBadge}
     </div>
@@ -2680,6 +3814,7 @@ function renderInventory() {
 
   const scopedItems = [];
   for (const item of items) {
+    if (isRepoInventoryItem(item)) continue;
     const itemType = item.product_type || 'Cellphones';
     if (!selectedTypes.includes(itemType)) continue;
 
@@ -2712,6 +3847,7 @@ function renderInventory() {
 
     let matchView = true;
     if (stockView === 'available') matchView = itemAvail > 0;
+    else if (stockView === 'missing_cost') matchView = itemAvail > 0 && (Number(item.cost_price) || 0) <= 0;
     else if (stockView === 'subject_phaseout') matchView = item.lifecycle_status === 'Subject to Phaseout';
     else if (stockView === 'phaseout') matchView = item.lifecycle_status !== 'Active';
     else if (stockView === 'unavailable') matchView = itemAvail === 0;
@@ -2722,9 +3858,65 @@ function renderInventory() {
     }
   }
 
+  const showDepsInInv = selectedTypes.includes('Cellphones') && (stockView === 'available' || stockView === 'all' || stockView === 'deposited_repo');
+  const subjectDeps = showDepsInInv && typeof getSubjectDepositedInventoryItems === 'function'
+    ? getSubjectDepositedInventoryItems(visibleBranches, search, cat)
+    : [];
+
   const isAdmin = state.userRole === 'ADMIN';
   const isCashier = state.userRole === 'CASHIER';
   const isCellphonesView = selectedTypes.includes('Cellphones') && !selectedTypes.includes('Accessories');
+
+  // Missing-Cost SKU Quick-Fill Bar (Admin only when viewing missing_cost)
+  let missingCostBar = document.getElementById('invMissingCostBar');
+  if (!missingCostBar) {
+    const filterBar = document.getElementById('invFilterBar');
+    if (filterBar?.parentNode) {
+      missingCostBar = document.createElement('div');
+      missingCostBar.id = 'invMissingCostBar';
+      missingCostBar.className = 'hidden';
+      missingCostBar.style.cssText = 'margin:0 0 10px;padding:8px 11px;border-radius:9px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;';
+      filterBar.parentNode.insertBefore(missingCostBar, filterBar.nextSibling);
+    }
+  }
+  if (missingCostBar) {
+    if (isAdmin && stockView === 'missing_cost') {
+      const supEntries = state.supplierCatalog?.entries || [];
+      const supByProdId = new Map();
+      for (const e of supEntries) {
+        if (e.matchedProductId && Number(e.dpCost) > 0 && !supByProdId.has(e.matchedProductId)) {
+          supByProdId.set(e.matchedProductId, Number(e.dpCost));
+        }
+      }
+      const matchable = scopedItems.filter((it) => supByProdId.has(it.id));
+      missingCostBar.classList.remove('hidden');
+      missingCostBar.innerHTML = `
+        <span style="color:#fde68a;font-weight:700;">⚠️ ${fmtNum(scopedItems.length)} stocked SKU${scopedItems.length === 1 ? '' : 's'} with ₱0 cost${matchable.length ? ` • <strong>${fmtNum(matchable.length)}</strong> matched in Supplier DP Catalog` : ''}</span>
+        ${matchable.length ? `<button type="button" id="invAutoFillCostsBtn" class="secondary" style="padding:4px 10px;font-size:11.5px;min-height:0;border-color:rgba(52,211,153,0.55);color:#86efac;">✨ Auto-Fill ${fmtNum(matchable.length)} Matched Costs</button>` : ''}
+      `;
+      missingCostBar.querySelector('#invAutoFillCostsBtn')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        btn.textContent = 'Applying...';
+        let filled = 0;
+        for (const it of matchable) {
+          const dp = supByProdId.get(it.id);
+          if (dp > 0) {
+            await saveProductSupplierCosts(it.id, { costAb: dp }).catch(() => {});
+            it.cost_ab = dp;
+            it.cost_price = dp;
+            filled++;
+          }
+        }
+        renderInventory();
+        renderAdminActionAlerts();
+        if (filled > 0) alert(`Filled supplier cost for ${filled} stocked SKU(s).`);
+      });
+    } else {
+      missingCostBar.classList.add('hidden');
+      missingCostBar.innerHTML = '';
+    }
+  }
 
   // Cashier integrated catalog filters (Price Range & RAM/ROM only when Cellphones is selected)
   let filteredScoped = scopedItems;
@@ -2791,7 +3983,7 @@ function renderInventory() {
         <span class="mini-kpi-label">TOTAL</span>
         <span class="mini-kpi-val">${totalUnits.toLocaleString()} units</span>
       </div>
-      <div class="mini-kpi-sub">${fmtNum(availableModels)} models available${isAdmin ? ` • Cost: ${fmtCurrency(totalCostVal)}` : ''}</div>
+      <div class="mini-kpi-sub">${fmtNum(availableModels)} models available${isAdmin ? ` • Cost: ${fmtCurrency(totalCostVal)}` : ''}${subjectDeps.length > 0 ? ` • <span style="color:#fbbf24;">+${fmtNum(subjectDeps.length)} deposited (for repo)</span>` : ''}</div>
     </div>
     ${isAdmin ? `
     <div class="mini-kpi">
@@ -2802,9 +3994,17 @@ function renderInventory() {
       <div class="mini-kpi-sub">Net of cash discount (5% / 3%)</div>
     </div>` : ''}
   `;
+  if (state.activeTab === 'inventory' && state.activeInvTool === 'repo') {
+    syncInventoryToolHeaderState();
+    return;
+  }
 
   const grid = document.getElementById('brandGrid');
-  if (filteredScoped.length === 0) {
+  if (stockView === 'deposited_repo') {
+    filteredScoped.length = 0;
+  }
+  const hasAnyRendered = filteredScoped.length > 0 || subjectDeps.length > 0;
+  if (!hasAnyRendered) {
     grid.innerHTML = '<div class="muted small">No products match the current filters.</div>';
     updateBulkBar();
     return;
@@ -2813,12 +4013,7 @@ function renderInventory() {
   const branchObj = visibleBranches[0] || { id: 'br-molave', name: 'Molave', cash_discount_pct: 5 };
   const cashPct = Number(branchObj.cash_discount_pct) || 5;
   const discountRate = cashPct / 100;
-  const rates = state.installmentRates || [
-    { months: 4, monthly_rate: 0.09 },
-    { months: 6, monthly_rate: 0.08 },
-    { months: 9, monthly_rate: 0.07 },
-    { months: 12, monthly_rate: 0.06 },
-  ];
+  const rates = state.installmentRates?.length ? state.installmentRates : DEFAULT_INSTALLMENT_RATES;
 
   const renderCashierShopeeCard = (item) => {
     const brandKey = String(item.brand || '').toLowerCase();
@@ -2832,9 +4027,8 @@ function renderInventory() {
     const cashPrice = Math.round((Number(item.base_price) || 0) * (1 - discountRate));
     const isPhone = (item.product_type || 'Cellphones') === 'Cellphones';
     const mo4 = isPhone ? calc4MoAmortization(item.base_price, rates) : 0;
-    const imgHtml = item.imageUrl
-      ? `<img src="${item.imageUrl}" alt="${item.name}" loading="lazy" />`
-      : `<div style="font-size:40px;color:var(--gold);">${isPhone ? '📱' : '🎧'}</div>`;
+    const cardImg = getItemThumbUrl(item);
+    const imgHtml = `<img src="${cardImg}" alt="${item.name}" loading="lazy" />`;
     const installBanner = mo4 > 0
       ? `<div class="shopee-badge-installment"><span>4-Mo Est</span><span>${fmtCurrency(mo4)}/mo</span></div>`
       : '';
@@ -2853,14 +4047,17 @@ function renderInventory() {
           <div class="shopee-title"><img src="${LOGO_SQUARE_SRC}" alt="Logo" class="shopee-mall-logo" />${item.model || item.name}</div>
           <div>
             ${isFreebie
-              ? `<div class="shopee-price-row"><span class="shopee-price-main" style="color:var(--green);">FREEBIE</span></div>`
+              ? `<div class="shopee-price-row"><span class="shopee-price-main" style="color:var(--green);">FREEBIE</span>${item.scopedAvail > 0 ? `<button type="button" class="secondary inv-item-qr-btn" data-qr-scope="${isPhone ? 'brandnew' : 'accessories'}" data-qr-id="${item.id}" style="padding:1px 6px;font-size:10px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;">🏷️ QR</button>` : ''}</div>`
               : `<div class="shopee-price-row">
                   <span class="shopee-price-main">${fmtCurrency(cashPrice)}</span>
                   <span class="shopee-discount-pill">-${cashPct}% Cash</span>
                 </div>
                 <div class="shopee-srp-sub">
                   <span>SRP ${fmtCurrency(item.base_price)}</span>
-                  <span style="color:var(--gold);">Installment ›</span>
+                  <span style="display:inline-flex;align-items:center;gap:5px;">
+                    ${item.scopedAvail > 0 ? `<button type="button" class="secondary inv-item-qr-btn" data-qr-scope="${isPhone ? 'brandnew' : 'accessories'}" data-qr-id="${item.id}" style="padding:1px 6px;font-size:10px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;" title="Print QR stickers for this model">🏷️ QR</button>` : ''}
+                    <span style="color:var(--gold);">Terms ›</span>
+                  </span>
                 </div>`}
           </div>
         </div>
@@ -2869,21 +4066,37 @@ function renderInventory() {
   };
 
   if (groupingMode === 'flat') {
-    grid.innerHTML = `
-      <div class="brand-group expanded">
-        <div class="brand-tile" style="cursor:default;">
-          <span class="brand-tile-name">${productTypeLabel} (${filteredScoped.length})</span>
-          ${isAdmin ? `
-          <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--gold-bright);cursor:pointer;font-size:12px;">
-            <input type="checkbox" id="flatSelectAll" ${filteredScoped.every((x) => state.selectedProducts.has(x.id)) ? 'checked' : ''} style="width:16px;height:16px;margin:0;" />
-            Select All Shown
-          </label>` : ''}
+    const depFlatHtml = subjectDeps.length ? renderDepositedInvCardsHtml(subjectDeps) : '';
+    grid.innerHTML = stockView === 'deposited_repo'
+      ? `
+        <div class="brand-group expanded">
+          <div class="brand-tile" style="cursor:default;--brand-accent:#f59e0b;--brand-bg:#2d1f0e;">
+            <span class="brand-tile-name" style="color:#fbbf24;">⏳ DEPOSITED — SUBJECT FOR REPO (${subjectDeps.length})</span>
+          </div>
+          ${depFlatHtml || '<div class="muted small" style="padding:8px;">No deposited units subject for repo match this filter.</div>'}
+        </div>`
+      : `
+        <div class="brand-group expanded">
+          <div class="brand-tile" style="cursor:default;">
+            <span class="brand-tile-name">${productTypeLabel} (${filteredScoped.length})</span>
+            ${isAdmin ? `
+            <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--gold-bright);cursor:pointer;font-size:12px;">
+              <input type="checkbox" id="flatSelectAll" ${filteredScoped.every((x) => state.selectedProducts.has(x.id)) ? 'checked' : ''} style="width:16px;height:16px;margin:0;" />
+              Select All Shown
+            </label>` : ''}
+          </div>
+          ${isCashier
+            ? `<div class="shopee-grid inv-shopee-grid">${filteredScoped.map(renderCashierShopeeCard).join('')}</div>`
+            : filteredScoped.map((item) => renderModelCard(item, visibleBranches)).join('')}
         </div>
-        ${isCashier
-          ? `<div class="shopee-grid inv-shopee-grid">${filteredScoped.map(renderCashierShopeeCard).join('')}</div>`
-          : filteredScoped.map((item) => renderModelCard(item, visibleBranches)).join('')}
-      </div>
-    `;
+        ${subjectDeps.length ? `
+        <div class="brand-group expanded" style="margin-top:10px;">
+          <div class="brand-tile" style="cursor:default;--brand-accent:#f59e0b;--brand-bg:#2d1f0e;">
+            <span class="brand-tile-name" style="color:#fbbf24;">⏳ DEPOSITED — SUBJECT FOR REPO (${subjectDeps.length})</span>
+          </div>
+          ${depFlatHtml}
+        </div>` : ''}
+      `;
     if (isAdmin) {
       document.getElementById('flatSelectAll')?.addEventListener('change', (e) => {
         for (const x of filteredScoped) {
@@ -2901,30 +4114,8 @@ function renderInventory() {
       groups.get(brand).push(item);
     }
 
-    const BRAND_ORDER = [
-      'infinix', 'tecno', 'realme', 'itel', 'redmi', 'vivo',
-      'honor', 'samsung', 'nubia', 'zte', 'poco', 'oppo', 'apple',
-    ];
-    const BRAND_THEMES = {
-      infinix: { label: 'Infinix', accent: '#77e82a', bg: '#1e2c1b', style: 'font-style:italic;letter-spacing:-0.5px;' },
-      tecno:   { label: 'TECNO',   accent: '#3b82f6', bg: '#192438', style: 'letter-spacing:1.5px;' },
-      realme:  { label: 'realme',  accent: '#ffd600', bg: '#2e2917', style: 'text-transform:lowercase;letter-spacing:-0.5px;' },
-      itel:    { label: 'itel',    accent: '#ff3355', bg: '#2f1a20', style: 'text-transform:lowercase;font-style:italic;' },
-      redmi:   { label: 'Redmi',   accent: '#ff6900', bg: '#2e2018', style: 'letter-spacing:0.2px;' },
-      vivo:    { label: 'vivo',    accent: '#60a5fa', bg: '#1a2536', style: 'text-transform:lowercase;letter-spacing:1px;' },
-      honor:   { label: 'HONOR',   accent: '#38bdf8', bg: '#182834', style: 'letter-spacing:2.5px;font-weight:700;' },
-      samsung: { label: 'SAMSUNG', accent: '#3b82f6', bg: '#17233b', style: 'letter-spacing:2px;font-size:18px;' },
-      nubia:   { label: 'nubia',   accent: '#ef4444', bg: '#2f191b', style: 'text-transform:lowercase;letter-spacing:1px;' },
-      zte:     { label: 'ZTE',     accent: '#06b6d4', bg: '#172a30', style: 'letter-spacing:2px;' },
-      poco:    { label: 'POCO',    accent: '#facc15', bg: '#2c2817', style: 'letter-spacing:1.5px;background:#facc15;color:#111;padding:3px 10px;border-radius:6px;font-size:18px;' },
-      oppo:    { label: 'oppo',    accent: '#10b981', bg: '#162b24', style: 'text-transform:lowercase;letter-spacing:2px;' },
-      apple:   {
-        label: `<svg width="20" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3"/></svg> Apple`,
-        accent: '#f8fafc',
-        bg: '#232830',
-        style: 'letter-spacing:0.3px;',
-      },
-    };
+    const BRAND_ORDER = INVENTORY_BRAND_ORDER;
+    const BRAND_THEMES = INVENTORY_BRAND_THEMES;
     grid.innerHTML = Array.from(groups.entries())
       .sort((a, b) => {
         if (a[0] === 'FREEBIES') return -1;
@@ -2954,12 +4145,17 @@ function renderInventory() {
             : list.map((item) => renderModelCard(item, visibleBranches)).join('')
           : '';
 
+        const brandQrControl = units > 0 && brand !== 'FREEBIES'
+          ? `<button type="button" class="secondary brand-qr-btn" data-qr-brand="${brand}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;" onclick="event.stopPropagation()" title="Print QR stickers for all ${brand} models">🏷️ QR</button>`
+          : '';
+
         return `
           <div class="brand-group ${isExpanded ? 'expanded' : ''}">
             <button type="button" class="brand-tile" data-brand="${brand}" style="--brand-accent:${theme.accent};--brand-bg:${theme.bg};">
               <span class="brand-tile-name" style="${theme.style}">${theme.label}</span>
-              <span style="display:flex;align-items:center;gap:12px;">
+              <span style="display:flex;align-items:center;gap:10px;">
                 ${selectAllControl}
+                ${brandQrControl}
                 <span class="brand-tile-meta">${fmtNum(list.length)} models • ${fmtNum(units)} units ${isExpanded ? '▲' : '▼'}</span>
               </span>
             </button>
@@ -2967,7 +4163,21 @@ function renderInventory() {
           </div>
         `;
       })
-      .join('');
+      .join('') +
+      (subjectDeps.length
+        ? (() => {
+            const depExpanded = state.expandedBrands.has('__DEPOSITED_REPO__') || Boolean(search) || stockView === 'deposited_repo';
+            return `
+              <div class="brand-group ${depExpanded ? 'expanded' : ''}" style="border-color:rgba(245,158,11,0.45);">
+                <button type="button" class="brand-tile" data-brand="__DEPOSITED_REPO__" style="--brand-accent:#f59e0b;--brand-bg:#2a1d0d;">
+                  <span class="brand-tile-name" style="color:#fbbf24;">⏳ DEPOSITED — SUBJECT FOR REPO</span>
+                  <span class="brand-tile-meta" style="color:#fde68a;">${fmtNum(subjectDeps.length)} unit(s) (1-mo repo window) ${depExpanded ? '▲' : '▼'}</span>
+                </button>
+                ${depExpanded ? renderDepositedInvCardsHtml(subjectDeps) : ''}
+              </div>
+            `;
+          })()
+        : '');
 
     grid.querySelectorAll('.brand-tile').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2999,10 +4209,28 @@ function renderInventory() {
     });
   });
 
+  grid.querySelectorAll('.inv-item-qr-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const scope = btn.dataset.qrScope || 'brandnew';
+      const id = btn.dataset.qrId || '';
+      window.ABQrInventory?.openQrStickerModal(scope, { focusId: id });
+    });
+  });
+
+  grid.querySelectorAll('.brand-qr-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const br = btn.dataset.qrBrand || '';
+      const scope = selectedTypes.includes('Accessories') && !selectedTypes.includes('Cellphones') ? 'accessories' : 'brandnew';
+      window.ABQrInventory?.openQrStickerModal(scope, { focusBrand: br });
+    });
+  });
+
   if (isAdmin) {
     grid.querySelectorAll('.model-card[data-admin-photo-id]').forEach((card) => {
       card.addEventListener('click', (e) => {
-        if (e.target.closest('.model-select-chk')) return;
+        if (e.target.closest('.model-select-chk') || e.target.closest('.inv-item-qr-btn')) return;
         openAdminPhotoModal(card.dataset.adminPhotoId);
       });
     });
@@ -3010,21 +4238,17 @@ function renderInventory() {
 
   if (isCashier) {
     grid.querySelectorAll('[data-inv-calc-id]').forEach((card) => {
-      card.addEventListener('click', async () => {
+      card.addEventListener('click', async (e) => {
+        if (e.target.closest('.inv-item-qr-btn')) return;
         const item = filteredScoped.find((x) => x.id === card.dataset.invCalcId);
         if (!item) return;
         const branchObj = visibleBranches[0] || { id: 'br-molave', name: 'Molave', cash_discount_pct: 5 };
-        if (!state.installmentRates) {
+        if (!state.installmentRates?.length) {
           try {
             const catRes = await api(`/api/catalog/branch/${branchObj.id}`);
-            state.installmentRates = catRes?.installmentRates || [];
+            state.installmentRates = catRes?.installmentRates?.length ? catRes.installmentRates : DEFAULT_INSTALLMENT_RATES;
           } catch {
-            state.installmentRates = [
-              { months: 4, monthly_rate: 0.09 },
-              { months: 6, monthly_rate: 0.08 },
-              { months: 9, monthly_rate: 0.07 },
-              { months: 12, monthly_rate: 0.06 },
-            ];
+            state.installmentRates = DEFAULT_INSTALLMENT_RATES;
           }
         }
         const discountRate = (Number(branchObj.cash_discount_pct) || 5) / 100;
@@ -3045,6 +4269,38 @@ function renderInventory() {
     });
   }
 
+  grid.querySelectorAll('.dep-inv-date-btn').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const dk = btn.dataset.depKey;
+      const curDate = btn.dataset.depDate || todayStr;
+      const label = btn.dataset.label || 'Deposited Unit';
+      const entered = window.prompt(`Enter exact Deposit Date (YYYY-MM-DD) for "${label}".\nRepo starts 1 month after Deposit Date. Leave blank to clear:`, curDate);
+      if (entered === null) return;
+      const clean = entered.trim();
+      if (clean && !/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+        alert('Please enter date as YYYY-MM-DD (e.g. 2026-11-20).');
+        return;
+      }
+      await saveDepositDateEntry(dk, clean);
+      renderInventory();
+    });
+  });
+
+  grid.querySelectorAll('.dep-inv-open-repo').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('.dep-inv-date-btn') || e.target.closest('.inv-item-qr-btn')) return;
+      if (state.userRole === 'CASHIER') {
+        switchTab('repos');
+      } else {
+        document.querySelector('.inv-tool-btn[data-tool="repo"]')?.click();
+      }
+      setTimeout(() => {
+        document.getElementById('repoDepositedSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 250);
+    });
+  });
+
   updateBulkBar();
 }
 
@@ -3057,6 +4313,7 @@ function renderHealth() {
 
   const alerts = [];
   for (const item of state.inventory.items) {
+    if (isRepoInventoryItem(item)) continue;
     if (item.lifecycle_status !== 'Active') continue;
     for (const b of branches) {
       const cell = item.byBranch[b.id];
@@ -3100,6 +4357,7 @@ function computeStockSwapSuggestions({ typeFilter = 'Cellphones', targetBranchId
   const suggestions = [];
 
   for (const item of items) {
+    if (isRepoInventoryItem(item)) continue;
     if ((item.lifecycle_status || 'Active') !== 'Active') continue;
     const pType = item.product_type || 'Cellphones';
     if (typeFilter !== 'ALL' && pType !== typeFilter) continue;
@@ -3835,6 +5093,7 @@ function buildRestockDraftPlan() {
   const candidates = [];
   const obsoleteList = [];
   for (const item of items) {
+    if (isRepoInventoryItem(item)) continue;
     if ((item.lifecycle_status || 'Active') !== 'Active') continue;
     const pType = item.product_type || 'Cellphones';
     if (typeFilter !== 'ALL' && pType !== typeFilter) continue;
@@ -6812,21 +8071,25 @@ async function downloadReorderPlanExcel(overrideOrder = null) {
 }
 
 async function loadPlanning() {
-  try {
-    const [planning, budget, act] = await Promise.all([
-      api('/api/planning'),
-      api('/api/budget'),
-      state.planningActivity ? Promise.resolve(state.planningActivity) : api('/api/activity?start=2024-01-01&end=2099-12-31').catch(() => null),
-      loadSavedPurchaseOrders(),
-      loadAbDeliveries(),
-      loadSupplierCatalog(),
-    ]);
-    state.planning = planning;
-    state.budget = budget;
-    if (act) state.planningActivity = act;
-  } catch {
-    await Promise.all([loadSavedPurchaseOrders(), loadAbDeliveries()]);
-  }
+  await Promise.all([
+    syncCloudKvState('order_funds', 'abg_order_funds_v1', {
+      onApplied: (remote) => { state.orderFunds = remote; },
+    }),
+    ...(() => {
+      try {
+        return [
+          api('/api/planning').then((v) => { state.planning = v; }).catch(() => {}),
+          api('/api/budget').then((v) => { state.budget = v; }).catch(() => {}),
+          (state.planningActivity ? Promise.resolve(state.planningActivity) : api('/api/activity?start=2024-01-01&end=2099-12-31').catch(() => null)).then((act) => { if (act) state.planningActivity = act; }),
+          loadSavedPurchaseOrders(),
+          loadAbDeliveries(),
+          loadSupplierCatalog(),
+        ];
+      } catch {
+        return [loadSavedPurchaseOrders(), loadAbDeliveries()];
+      }
+    })(),
+  ]);
   if (IS_STATIC_GH && reconcileStaticOrdersWithDeliveries() > 0) {
     await loadSavedPurchaseOrders();
   }
@@ -6867,12 +8130,9 @@ function getOrderFundsState() {
   return state.orderFunds;
 }
 
-function saveOrderFundsState() {
-  try {
-    localStorage.setItem('abg_order_funds_v1', JSON.stringify(getOrderFundsState()));
-  } catch {
-    // ignore
-  }
+function saveOrderFundsState(immediate = false) {
+  const cur = getOrderFundsState();
+  state.orderFunds = saveCloudKvState('order_funds', 'abg_order_funds_v1', cur, { immediate }) || cur;
 }
 
 function parseMoneyInput(val) {
@@ -7035,14 +8295,14 @@ function renderOrderFundsPanel() {
           row.deposited = false;
           f.metrobank = Math.max(0, Number(((Number(f.metrobank) || 0) - amt).toFixed(2)));
         }
-        saveOrderFundsState();
+        saveOrderFundsState(true);
         renderOrderFundsPanel();
       });
     });
     uList.querySelectorAll('.fund-undep-del').forEach((el) => {
       el.addEventListener('click', (e) => {
         f.undeposited.splice(Number(e.target.dataset.idx), 1);
-        saveOrderFundsState();
+        saveOrderFundsState(true);
         renderOrderFundsPanel();
       });
     });
@@ -7431,7 +8691,7 @@ function renderCostCompareTool() {
   if (abBadge) {
     abBadge.textContent = abCatCount > 0 ? `(${abCatCount} • ${state.abSupplierCatalog?.stockDate || 'Nov 23'})` : '';
   }
-  const abSubjCount = (state.inventory?.items || []).filter((it) => it.lifecycle_status === 'Subject to Phaseout').length;
+  const abSubjCount = (state.inventory?.items || []).filter((it) => !isRepoInventoryItem(it) && it.lifecycle_status === 'Subject to Phaseout').length;
   const abPhasedBadge = document.getElementById('abPhaseoutTrackerBadge');
   if (abPhasedBadge) {
     abPhasedBadge.textContent = abSubjCount > 0 ? `(${abSubjCount})` : '';
@@ -7457,6 +8717,7 @@ function renderCostCompareTool() {
   const supplierWins = { 'AB Main Supplier': 0, 'A&K': 0, 'Online Purchase': 0 };
 
   for (const item of items) {
+    if (isRepoInventoryItem(item)) continue;
     if (!['Active', 'Subject to Phaseout'].includes(item.lifecycle_status || 'Active')) continue;
     const pType = item.product_type || 'Cellphones';
     if (typeFilter !== 'ALL' && pType !== typeFilter) continue;
@@ -8127,8 +9388,17 @@ async function loadCustomerCatalog() {
   return loadBranchCatalog();
 }
 
-async function loadBranchCatalog() {
-  state.catalogData = await api(`/api/catalog/branch/${state.catalogBranchId}`);
+async function loadBranchCatalog(forceRefresh = false) {
+  const bid = state.catalogBranchId;
+  const cached = state._catalogCache;
+  if (!forceRefresh && cached && cached.branchId === bid && Date.now() - cached.ts < 60000) {
+    state.catalogData = cached.data;
+    renderBranchCatalog();
+    return;
+  }
+  const data = await api(`/api/catalog/branch/${bid}`);
+  state._catalogCache = { branchId: bid, ts: Date.now(), data };
+  state.catalogData = data;
   renderBranchCatalog();
 }
 
@@ -8289,22 +9559,32 @@ function renderPreOrderUnitsPanel() {
     btn.addEventListener('click', async () => {
       if (!confirm('Remove this Pre-Order unit from customer catalogs?')) return;
       const next = getPreOrderUnitsList().filter((x) => x.id !== btn.dataset.id);
-      saveLocalPreOrderUnits(next);
+      const nowIso = new Date().toISOString();
+      saveLocalPreOrderUnits(next, nowIso);
       if (ghBundleCache) ghBundleCache.preOrderUnits = next;
+      putWorkerState('preorder_units', { updatedAt: nowIso, units: next }).catch(() => {});
       renderPreOrderUnitsPanel();
+      renderBranchCatalog();
+      const pubMsg = document.getElementById('publishCatalogMsg');
+      const wPub = IS_STATIC_GH ? await publishViaWorker('preorder', { units: next }).catch(() => null) : null;
+      if (wPub?.syncedToGh) {
+        if (pubMsg) pubMsg.textContent = 'Pre-Order unit removed & catalog rebuild triggered ✓';
+        return;
+      }
       let token = localStorage.getItem('bs_gh_pub_token') || '';
-      if (!token && IS_STATIC_GH) {
+      if (!token && IS_STATIC_GH && wPub?.needsGhSecret) {
         const entered = window.prompt('Enter your GitHub Token once to remove this pre-order unit online:');
         if (entered && entered.trim()) { token = entered.trim(); localStorage.setItem('bs_gh_pub_token', token); }
       }
       if (token) {
         try {
           await pushPreOrderUnitsToGh(next, token);
-          const msg = document.getElementById('publishCatalogMsg');
-          if (msg) msg.textContent = 'Pre-Order unit removed & catalog rebuild triggered ✓';
+          if (pubMsg) pubMsg.textContent = 'Pre-Order unit removed & catalog rebuild triggered ✓';
         } catch (err) {
           alert(err.message);
         }
+      } else if (wPub?.savedToCloud && pubMsg) {
+        pubMsg.textContent = 'Pre-Order removed in cloud ✓ (add GITHUB_TOKEN in Worker to auto-rebuild public pages).';
       }
     });
   });
@@ -8358,12 +9638,22 @@ document.getElementById('savePreOrderBtn')?.addEventListener('click', async () =
   const idx = units.findIndex((u) => u.id === entry.id);
   if (idx >= 0) units[idx] = entry;
   else units.unshift(entry);
-  saveLocalPreOrderUnits(units);
+  const nowIso = new Date().toISOString();
+  saveLocalPreOrderUnits(units, nowIso);
   if (ghBundleCache) ghBundleCache.preOrderUnits = units;
+  putWorkerState('preorder_units', { updatedAt: nowIso, units }).catch(() => {});
   renderPreOrderUnitsPanel();
+  renderBranchCatalog();
 
+  const wPub = IS_STATIC_GH ? await publishViaWorker('preorder', { units }).catch(() => null) : null;
+  if (wPub?.syncedToGh) {
+    document.getElementById('preOrderModal')?.classList.add('hidden');
+    const pubMsg = document.getElementById('publishCatalogMsg');
+    if (pubMsg) pubMsg.textContent = `Pre-Order "${brand} ${model}" published via Cloudflare! Customer catalogs will update in ~1 min. ✓`;
+    return;
+  }
   let token = localStorage.getItem('bs_gh_pub_token') || '';
-  if (!token) {
+  if (!token && (!wPub?.savedToCloud || wPub?.needsGhSecret)) {
     const entered = window.prompt('Enter your GitHub Token once to publish this Pre-Order unit to your online catalogs:');
     if (entered && entered.trim()) {
       token = entered.trim();
@@ -8371,7 +9661,12 @@ document.getElementById('savePreOrderBtn')?.addEventListener('click', async () =
     }
   }
   if (!token) {
-    if (msg) { msg.textContent = 'Saved locally. Add GitHub Token to publish online.'; msg.style.color = '#fbbf24'; }
+    if (msg) {
+      msg.textContent = wPub?.savedToCloud
+        ? 'Saved in Cloudflare D1 ✓. Add GITHUB_TOKEN in Worker (or paste GitHub Token) to rebuild customer catalogs.'
+        : 'Saved locally. Add GitHub Token to publish online.';
+      msg.style.color = '#fbbf24';
+    }
     return;
   }
   const btn = document.getElementById('savePreOrderBtn');
@@ -8404,6 +9699,7 @@ function renderBranchCatalog() {
   const priceRangeEl = document.getElementById('catPriceRange');
   const ramRomEl = document.getElementById('catRamRom');
 
+  const isRepoType = pType === 'REPO';
   if (ramRomEl) {
     ramRomEl.classList.toggle('hidden', pType === 'Accessories');
     if (pType === 'Accessories') {
@@ -8412,7 +9708,8 @@ function renderBranchCatalog() {
       const prevVal = ramRomEl.value || 'ALL';
       const specsSet = new Set();
       catalog.forEach((item) => {
-        if (item.productType !== 'Cellphones') return;
+        if (isRepoType && !item.isRepo) return;
+        if (!isRepoType && item.productType !== 'Cellphones') return;
         if (!includeUnavail && item.branchAvailable <= 0) return;
         if (!showHidden && !item.isVisible) return;
         const spec = extractRamRom(item.model, item.brand);
@@ -8454,7 +9751,12 @@ function renderBranchCatalog() {
 
   const filtered = catalog
     .filter((item) => {
-      if (pType !== 'ALL' && item.productType !== pType) return false;
+      if (isEditMode && item.isRepo) return false;
+      if (isRepoType) {
+        if (!item.isRepo) return false;
+      } else if (pType !== 'ALL' && item.productType !== pType) {
+        return false;
+      }
       if (!includeUnavail && item.branchAvailable <= 0) return false;
       if (!showHidden && !item.isVisible) return false;
       const price = Number(item.basePrice) || 0;
@@ -8463,11 +9765,17 @@ function renderBranchCatalog() {
       return true;
     })
     .sort((a, b) => {
+      const rankDiff = (a.isRepo ? 1 : 0) - (b.isRepo ? 1 : 0);
+      if (!isEditMode && rankDiff !== 0) return rankDiff;
       const diff = (Number(a.basePrice) || 0) - (Number(b.basePrice) || 0);
       return (priceSortAsc ? diff : -diff) || a.model.localeCompare(b.model);
     });
 
   const visibleCount = filtered.filter((i) => i.isVisible).length;
+  const repoCount = filtered.filter((i) => i.isRepo).length;
+  const repoUnitsTotal = filtered
+    .filter((i) => i.isRepo)
+    .reduce((s, i) => s + Math.max(1, Number(i.repoUnitCount) || Number(i.branchAvailable) || 1), 0);
   const selectAllEl = document.getElementById('catSelectAllVisible');
   if (selectAllEl) {
     selectAllEl.checked = filtered.length > 0 && visibleCount === filtered.length;
@@ -8476,7 +9784,7 @@ function renderBranchCatalog() {
   state.lastFilteredCatalogIds = filtered.map((i) => i.productId);
   document.getElementById('catalogBranchMeta').textContent = isEditMode
     ? `${branch.name} Catalog (Edit Mode) • ${fmtNum(filtered.length)} model(s) shown • ${fmtNum(visibleCount)} visible to customers`
-    : `${branch.name} Customer Catalog • ${fmtNum(filtered.length)} available model(s)`;
+    : `${branch.name} Customer Catalog • ${fmtNum(filtered.length)} available model(s)${repoCount > 0 ? ` • ${fmtNum(repoCount)} repo${repoUnitsTotal > repoCount ? ` (${fmtNum(repoUnitsTotal)} units)` : ''}` : ''}`;
 
   const BRAND_ORDER = [
     'infinix', 'tecno', 'realme', 'itel', 'redmi', 'vivo',
@@ -8503,8 +9811,11 @@ function renderBranchCatalog() {
     },
   };
 
+  const brandNewItems = filtered.filter((x) => !x.isRepo);
+  const repoItems = filtered.filter((x) => x.isRepo);
+
   const groups = new Map();
-  for (const item of filtered) {
+  for (const item of brandNewItems) {
     const brand = item.brand || 'Other';
     if (!groups.has(brand)) groups.set(brand, []);
     groups.get(brand).push(item);
@@ -8520,7 +9831,7 @@ function renderBranchCatalog() {
     return oa - ob || a[0].localeCompare(b[0]);
   });
 
-  if (!groups.size) {
+  if (!filtered.length) {
     if (brandStrip) brandStrip.classList.add('hidden');
     grid.className = 'brand-grid';
     grid.innerHTML = '<div class="muted small">No available units match this filter in this branch.</div>';
@@ -8528,22 +9839,33 @@ function renderBranchCatalog() {
   }
 
   if (!isEditMode) {
-    const selectedBrand = state.catalogSelectedBrand || 'ALL';
-    if (selectedBrand !== 'ALL' && !groups.has(selectedBrand)) {
-      state.catalogSelectedBrand = 'ALL';
+    if (isRepoType) {
+      state.catalogSelectedBrand = 'REPO';
+    } else {
+      const selectedBrand = state.catalogSelectedBrand || 'ALL';
+      if (selectedBrand === 'REPO' && repoItems.length === 0) {
+        state.catalogSelectedBrand = 'ALL';
+      } else if (selectedBrand !== 'ALL' && selectedBrand !== 'REPO' && !groups.has(selectedBrand)) {
+        state.catalogSelectedBrand = 'ALL';
+      }
     }
     const activeBrand = state.catalogSelectedBrand || 'ALL';
 
     if (brandStrip) {
       brandStrip.classList.remove('hidden');
-      brandStrip.innerHTML = [
-        `<button type="button" class="shopee-brand-chip ${activeBrand === 'ALL' ? 'active' : ''}" data-brand="ALL">All (${filtered.length})</button>`,
-        ...sortedGroups.map(([b, list]) => {
-          const t = BRAND_THEMES[b.toLowerCase()] || { label: b };
-          const labelText = b.toLowerCase() === 'apple' ? 'Apple' : t.label;
-          return `<button type="button" class="shopee-brand-chip ${activeBrand === b ? 'active' : ''}" data-brand="${b}">${labelText} (${list.length})</button>`;
-        }),
-      ].join('');
+      brandStrip.innerHTML = isRepoType
+        ? `<button type="button" class="shopee-brand-chip active" data-brand="REPO" style="border-color:#f97316;color:#fff;background:#c2410c;">🟠 Repo Units (${repoItems.length})</button>`
+        : [
+            `<button type="button" class="shopee-brand-chip ${activeBrand === 'ALL' ? 'active' : ''}" data-brand="ALL">All (${filtered.length})</button>`,
+            ...(repoItems.length > 0
+              ? [`<button type="button" class="shopee-brand-chip ${activeBrand === 'REPO' ? 'active' : ''}" data-brand="REPO" style="border-color:#f97316;color:${activeBrand === 'REPO' ? '#fff' : '#fdba74'};background:${activeBrand === 'REPO' ? '#c2410c' : 'rgba(124,45,18,0.45)'};">🟠 Repo Units (${repoItems.length})</button>`]
+              : []),
+            ...sortedGroups.map(([b, list]) => {
+              const t = BRAND_THEMES[b.toLowerCase()] || { label: b };
+              const labelText = b.toLowerCase() === 'apple' ? 'Apple' : t.label;
+              return `<button type="button" class="shopee-brand-chip ${activeBrand === b ? 'active' : ''}" data-brand="${b}">${labelText} (${list.length})</button>`;
+            }),
+          ].join('');
       brandStrip.querySelectorAll('.shopee-brand-chip').forEach((chip) => {
         chip.addEventListener('click', () => {
           state.catalogSelectedBrand = chip.dataset.brand;
@@ -8552,45 +9874,102 @@ function renderBranchCatalog() {
       });
     }
 
-    const displayItems = activeBrand === 'ALL' ? filtered : (groups.get(activeBrand) || []);
-    const cashPct = branch && /bonifacio/i.test(branch.name) ? 3 : 5;
-    grid.className = 'shopee-grid';
-    grid.innerHTML = displayItems
-      .map((item) => {
-        const theme = BRAND_THEMES[(item.brand || '').toLowerCase()] || { label: item.brand || '', accent: '#e7c55f' };
-        const brandLabel = (item.brand || '').toLowerCase() === 'apple' ? 'Apple' : theme.label;
-        const mo4 = calc4MoAmortization(item.basePrice, installmentRates);
-        const imgHtml = item.imageUrl
-          ? `<img src="${item.imageUrl}" alt="${item.name}" loading="lazy" />`
-          : `<div style="font-size:40px;color:var(--gold);">📱</div>`;
-        const installBanner = mo4 > 0
-          ? `<div class="shopee-badge-installment"><span>4-Mo Est</span><span>${fmtCurrency(mo4)}/mo</span></div>`
-          : '';
-        return `
-          <div class="shopee-card" data-calc-id="${item.productId}">
-            <div class="shopee-thumb">
-              ${imgHtml}
-              <span class="shopee-badge-brand" style="color:${theme.accent};">${brandLabel}</span>
-              <span class="shopee-badge-avail">Available</span>
-              ${installBanner}
-            </div>
-            <div class="shopee-body">
-              <div class="shopee-title"><img src="${LOGO_SQUARE_SRC}" alt="Logo" class="shopee-mall-logo" />${item.model}</div>
-              <div>
-                <div class="shopee-price-row">
-                  <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
-                  <span class="shopee-discount-pill">-${cashPct}% Cash</span>
-                </div>
-                <div class="shopee-srp-sub">
-                  <span>SRP ${fmtCurrency(item.basePrice)}</span>
-                  <span style="color:var(--gold);">Installment ›</span>
-                </div>
-              </div>
+    const fallbackCashPct = branch && /bonifacio/i.test(branch.name) ? 3 : 5;
+    const renderPortalShopeeCard = (item) => {
+      const theme = BRAND_THEMES[(item.brand || '').toLowerCase()] || { label: item.brand || '', accent: '#e7c55f' };
+      const brandLabel = (item.brand || '').toLowerCase() === 'apple' ? 'Apple' : theme.label;
+      const itemCashPct = item.isRepo && item.repoBranchId === 'br-bonifacio' ? 3 : fallbackCashPct;
+      const mo4 = calc4MoAmortization(item.basePrice, installmentRates);
+      const cardImg = getItemThumbUrl(item);
+      const imgHtml = `<img src="${cardImg}" alt="${item.name}" loading="lazy" />`;
+      const installBanner = mo4 > 0
+        ? `<div class="shopee-badge-installment"><span>4-Mo Est</span><span>${fmtCurrency(mo4)}/mo</span></div>`
+        : '';
+      const repoQty = Math.max(1, Number(item.branchAvailable) || Number(item.repoUnitCount) || 1);
+      const repoBranchNames = Array.isArray(item.repoBranchNames) && item.repoBranchNames.length
+        ? item.repoBranchNames
+        : (item.repoBranchName ? [item.repoBranchName] : []);
+      const repoBadgeText = branch?.id === 'ALL'
+        ? (repoBranchNames.length === 1
+            ? (repoQty > 1 ? `Repo • ${repoQty} (${repoBranchNames[0]})` : `Repo • ${repoBranchNames[0]}`)
+            : `Repo • ${repoQty} Avail`)
+        : (repoQty > 1 ? `Repo • ${repoQty} Avail` : 'Repo • 1 Left');
+      const availBadge = item.isRepo
+        ? `<span class="shopee-badge-avail" style="background:#7c2d12;color:#fed7aa;border-color:#f97316;">${repoBadgeText}</span>`
+        : `<span class="shopee-badge-avail">Available</span>`;
+      let cardPriceHtml;
+      if (item.isRepo) {
+        const anchorNewSrp = Number(item.newSrp) || 0;
+        const anchorRefSrp = anchorNewSrp > 0 ? anchorNewSrp : (Number(item.origSrp) || 0);
+        const hasAnchor = anchorRefSrp > (Number(item.cashPrice) || 0);
+        const anchorLabel = anchorNewSrp > 0 ? 'Brand New SRP' : 'Orig. SRP';
+        const cashSavings = hasAnchor ? Math.max(0, Math.round(anchorRefSrp - (Number(item.cashPrice) || 0))) : 0;
+        const minDp = suggestedDownPayment(item.basePrice);
+        const hasRange = Number(item.maxCashPrice) > Number(item.cashPrice) || Number(item.maxBasePrice) > Number(item.basePrice);
+        const hasSrpRange = Number(item.maxBasePrice) > Number(item.basePrice);
+        cardPriceHtml = `
+          ${hasAnchor ? `<div class="repo-new-srp-row"><span>${anchorLabel}</span><s>₱${fmtNum(Math.round(anchorRefSrp))}</s></div>` : ''}
+          <div class="shopee-price-row">
+            <span class="shopee-price-main">${hasRange ? '<span style="font-size:10px;font-weight:700;color:var(--muted);margin-right:3px;">From</span>' : ''}${fmtCurrency(item.cashPrice)}</span>
+            ${cashSavings > 0
+              ? `<span class="shopee-save-pill">SAVE ₱${fmtNum(cashSavings)}</span>`
+              : `<span class="shopee-discount-pill">-${itemCashPct}% Cash</span>`}
+          </div>
+          <div class="shopee-srp-sub">
+            <span>Repo SRP ₱${fmtNum(Math.round(item.basePrice))}${hasSrpRange ? `–₱${fmtNum(Math.round(item.maxBasePrice))}` : ''}${minDp > 0 ? ` • DP ₱${fmtNum(minDp)}` : ''}</span>
+            <span style="color:var(--gold);">Installment ›</span>
+          </div>
+          <div class="repo-trust-line">✓ Checked &amp; Tested</div>`;
+      } else {
+        cardPriceHtml = `
+          <div class="shopee-price-row">
+            <span class="shopee-price-main">${fmtCurrency(item.cashPrice)}</span>
+            <span class="shopee-discount-pill">-${itemCashPct}% Cash</span>
+          </div>
+          <div class="shopee-srp-sub">
+            <span>SRP ${fmtCurrency(item.basePrice)}</span>
+            <span style="color:var(--gold);">Installment ›</span>
+          </div>`;
+      }
+      return `
+        <div class="shopee-card" data-calc-id="${item.productId}">
+          <div class="shopee-thumb">
+            ${imgHtml}
+            <span class="shopee-badge-brand" style="color:${theme.accent};">${brandLabel}</span>
+            ${availBadge}
+            ${installBanner}
+          </div>
+          <div class="shopee-body">
+            <div class="shopee-title"><img src="${LOGO_SQUARE_SRC}" alt="Logo" class="shopee-mall-logo" />${item.model}</div>
+            <div>
+              ${cardPriceHtml}
             </div>
           </div>
-        `;
-      })
-      .join('');
+        </div>
+      `;
+    };
+
+    if (activeBrand === 'ALL' && brandNewItems.length > 0 && repoItems.length > 0) {
+      grid.className = 'catalog-split-sections';
+      grid.innerHTML = `
+        <div>
+          <div class="catalog-section-head"><span>🆕 BRAND NEW</span><span>${fmtNum(brandNewItems.length)} model(s)</span></div>
+          <div class="shopee-grid">${brandNewItems.map(renderPortalShopeeCard).join('')}</div>
+        </div>
+        <div>
+          <div class="catalog-section-head repo"><span>🟠 REPO UNITS</span><span>${(() => { const repoSectionUnits = repoItems.reduce((s, i) => s + Math.max(1, Number(i.repoUnitCount) || Number(i.branchAvailable) || 1), 0); return `${fmtNum(repoItems.length)} model(s)${repoSectionUnits > repoItems.length ? ` • ${fmtNum(repoSectionUnits)} unit(s)` : ''}`; })()}</span></div>
+          <div class="shopee-grid">${repoItems.map(renderPortalShopeeCard).join('')}</div>
+        </div>
+      `;
+    } else {
+      const displayItems = (activeBrand === 'REPO' || isRepoType)
+        ? repoItems
+        : activeBrand === 'ALL'
+          ? brandNewItems
+          : (groups.get(activeBrand) || []);
+      grid.className = 'shopee-grid';
+      grid.innerHTML = displayItems.map(renderPortalShopeeCard).join('');
+    }
 
     grid.querySelectorAll('.shopee-card[data-calc-id]').forEach((card) => {
       card.addEventListener('click', () => {
@@ -8620,16 +9999,22 @@ function renderBranchCatalog() {
       const cardsHtml = isExpanded
         ? list
             .map((item) => {
-              const thumb = item.imageUrl
-                ? `<img src="${item.imageUrl}" alt="${item.name}" style="width:52px;height:52px;object-fit:contain;background:#fff;border-radius:9px;padding:2px;flex:0 0 52px;box-shadow:0 2px 8px rgba(0,0,0,.3);" loading="lazy" />`
-                : `<div style="width:52px;height:52px;border-radius:9px;background:#171c23;border:1px solid var(--border-soft);display:grid;place-items:center;color:var(--gold);font-size:20px;flex:0 0 52px;">📱</div>`;
+              const editThumbUrl = getItemThumbUrl(item);
+              const thumb = `<img src="${editThumbUrl}" alt="${item.name}" style="width:52px;height:52px;object-fit:contain;background:#fff;border-radius:9px;padding:2px;flex:0 0 52px;box-shadow:0 2px 8px rgba(0,0,0,.3);" loading="lazy" />`;
               const mo4 = calc4MoAmortization(item.basePrice, installmentRates);
               const qtyCls = item.branchAvailable === 0 ? 'model-card-qty zero' : 'model-card-qty';
+              const poMatch = (isEditMode && item.branchAvailable <= 0) ? findPreOrderMatchForCatalogItem(item) : null;
+              const preOrderBtnHtml = (isEditMode && item.branchAvailable <= 0)
+                ? `<button type="button" class="secondary cat-preorder-btn" data-id="${item.productId}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:${poMatch ? '#a855f7' : 'rgba(168,85,247,0.45)'};background:${poMatch ? '#3b0764' : 'transparent'};color:${poMatch ? '#f3e8ff' : '#d8b4fe'};">${poMatch ? '🟣 Pre-Order ✓' : '🟣 + Pre-Order'}</button>`
+                : '';
               const unitVisHtml = isEditMode
-                ? `<label style="display:flex;align-items:center;gap:5px;margin:0;color:var(--text);font-size:11px;cursor:pointer;">
-                     <input type="checkbox" class="cat-unit-vis" data-id="${item.productId}" ${item.isVisible ? 'checked' : ''} style="width:15px;height:15px;margin:0;accent-color:var(--gold);" />
-                     Visible
-                   </label>`
+                ? `<span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+                     ${preOrderBtnHtml}
+                     <label style="display:flex;align-items:center;gap:5px;margin:0;color:var(--text);font-size:11px;cursor:pointer;">
+                       <input type="checkbox" class="cat-unit-vis" data-id="${item.productId}" ${item.isVisible ? 'checked' : ''} style="width:15px;height:15px;margin:0;accent-color:var(--gold);" />
+                       Visible
+                     </label>
+                   </span>`
                 : `<span class="badge badge-ok">In Stock</span>`;
               const subCodeHtml = isEditMode ? `<div class="model-card-code">${item.websiteCodes}</div>` : '';
               const cardStyle = `${isEditMode && !item.isVisible ? 'opacity:0.55;' : ''}${!isEditMode ? 'cursor:pointer;' : ''}`;
@@ -8728,6 +10113,60 @@ function renderBranchCatalog() {
     });
   });
 
+  grid.querySelectorAll('.cat-preorder-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const item = catalog.find((c) => c.productId === btn.dataset.id);
+      if (!item) return;
+      const units = [...getPreOrderUnitsList()];
+      const existing = findPreOrderMatchForCatalogItem(item, units);
+      const nowIso = new Date().toISOString();
+      let actionLabel = 'added';
+      if (existing) {
+        const rmIdx = units.findIndex((u) => u.id === existing.id);
+        if (rmIdx >= 0) units.splice(rmIdx, 1);
+        actionLabel = 'removed';
+      } else {
+        const imgs = Array.isArray(item.imageUrls) && item.imageUrls.length
+          ? [...item.imageUrls]
+          : (item.imageUrl ? [item.imageUrl] : []);
+        units.unshift({
+          id: `po-${item.productId}`,
+          sourceProductId: item.productId,
+          brand: item.brand || '',
+          model: item.model || item.name || '',
+          productType: item.productType || 'Cellphones',
+          basePrice: Math.max(0, Number(item.basePrice) || 0),
+          imageUrls: imgs,
+        });
+      }
+      saveLocalPreOrderUnits(units, nowIso);
+      if (ghBundleCache) ghBundleCache.preOrderUnits = units;
+      renderPreOrderUnitsPanel();
+      renderBranchCatalog();
+      const pubMsg = document.getElementById('publishCatalogMsg');
+      const wPub = IS_STATIC_GH ? await publishViaWorker('preorder', { units }).catch(() => null) : null;
+      if (wPub?.syncedToGh) {
+        if (pubMsg) pubMsg.textContent = `Pre-Order "${item.brand} ${item.model}" ${actionLabel} & customer catalog rebuild triggered ✓`;
+        return;
+      }
+      const token = localStorage.getItem('bs_gh_pub_token') || '';
+      if (token) {
+        if (pubMsg) pubMsg.textContent = `Syncing "${item.brand} ${item.model}" pre-order...`;
+        pushPreOrderUnitsToGh(units, token)
+          .then(() => {
+            if (pubMsg) pubMsg.textContent = `Pre-Order "${item.brand} ${item.model}" ${actionLabel} & customer catalog rebuild triggered ✓`;
+          })
+          .catch((err) => {
+            if (pubMsg) pubMsg.textContent = `Saved locally/cloud; GitHub publish failed: ${err.message}`;
+          });
+      } else if (pubMsg) {
+        pubMsg.textContent = actionLabel === 'added'
+          ? `Marked "${item.brand} ${item.model}" as Pre-Order in cloud!${wPub?.needsGhSecret ? ' Add GITHUB_TOKEN in Worker to auto-rebuild customer catalogs.' : ''}`
+          : `Removed "${item.brand} ${item.model}" from Pre-Order.`;
+      }
+    });
+  });
+
   if (!isEditMode) {
     grid.querySelectorAll('.model-card[data-calc-id]').forEach((card) => {
       card.addEventListener('click', () => {
@@ -8783,6 +10222,9 @@ function renderCalcModalPhoto() {
   if (!photos.length) {
     img.classList.add('hidden');
     img.removeAttribute('src');
+    noImg.innerHTML = calcModalState.item?.isRepo
+      ? renderAppRepoBrandThumb(calcModalState.item.brand, false)
+      : '📱';
     noImg.classList.remove('hidden');
     zoomBtn.classList.add('hidden');
     nav.classList.add('hidden');
@@ -8898,23 +10340,106 @@ function openCustomerCalcModal(item, branch, installmentRates) {
   const minDp = suggestedDownPayment(srp);
   const cashDiscountPct = branch && /bonifacio/i.test(branch.name) ? 3 : 5;
 
-  calcModalState.item = item;
+  calcModalState.item = { ...item };
   calcModalState.branch = branch;
-  calcModalState.rates = installmentRates || [];
-  calcModalState.photos = Array.isArray(item.imageUrls) && item.imageUrls.length
+  calcModalState.rates = (Array.isArray(installmentRates) && installmentRates.length)
+    ? installmentRates
+    : (state.installmentRates?.length ? state.installmentRates : DEFAULT_INSTALLMENT_RATES);
+  const modalPhotos = Array.isArray(item.imageUrls) && item.imageUrls.length
     ? item.imageUrls
-    : (item.imageUrl ? [item.imageUrl] : []);
+    : [getItemThumbUrl(item)].filter(Boolean);
+  calcModalState.photos = modalPhotos;
   calcModalState.photoIdx = 0;
   calcModalState.selectedMonths = 4;
 
   document.getElementById('calcModalTitle').textContent = `${item.brand ? item.brand + ' ' : ''}${item.model}`;
-  document.getElementById('calcModalSub').textContent = `${branch ? branch.name : ''} • ${item.branchAvailable > 0 ? 'Available' : 'Out of stock'}`;
-  document.getElementById('calcSrpText').textContent = fmtCurrency(srp);
-  document.getElementById('calcCashText').textContent = `${fmtCurrency(item.cashPrice)} (${cashDiscountPct}% off)`;
-  document.getElementById('calcMinDpText').textContent = `Min DP: ${fmtCurrency(minDp)}`;
+  const subEl = document.getElementById('calcModalSub');
+  if (item.isRepo) {
+    const repoQty = Math.max(1, Number(item.repoUnitCount) || Number(item.branchAvailable) || 1);
+    const branchBreakdown = item.repoBranchCounts && Object.keys(item.repoBranchCounts).length
+      ? Object.entries(item.repoBranchCounts).map(([bName, cnt]) => `${cnt} ${bName}`).join(' + ')
+      : '';
+    subEl.textContent = repoQty > 1
+      ? `${repoQty} Repo Units • ${branchBreakdown || (branch ? branch.name : (item.repoBranchName || ''))} • Available`
+      : `${branch ? branch.name : (item.repoBranchName || '')} • Repo Unit • Available`;
+    subEl.style.color = '#fdba74';
+  } else {
+    subEl.textContent = `${branch ? branch.name : ''} • ${item.branchAvailable > 0 ? 'Available' : 'Out of stock'}`;
+    subEl.style.color = '';
+  }
 
+  const calcSrpEl = document.getElementById('calcSrpText');
+  const calcCashEl = document.getElementById('calcCashText');
+  const calcMinDpEl = document.getElementById('calcMinDpText');
   const dpInput = document.getElementById('calcDpInput');
-  dpInput.value = fmtNum(minDp);
+
+  const applyCalcItemPricing = (activeSrp, activeCashPrice) => {
+    const activeMinDp = suggestedDownPayment(activeSrp);
+    calcModalState.item = { ...item, basePrice: activeSrp, cashPrice: activeCashPrice };
+    if (item.isRepo && activeSrp > 0) {
+      const anchorNewSrp = Number(item.newSrp) || 0;
+      const anchorRefSrp = anchorNewSrp > 0 ? anchorNewSrp : (Number(item.origSrp) || 0);
+      const anchorLabel = anchorNewSrp > 0 ? 'Brand New SRP' : 'Orig. SRP';
+      const cashSavings = anchorRefSrp > (Number(activeCashPrice) || 0) ? Math.round(anchorRefSrp - (Number(activeCashPrice) || 0)) : 0;
+      calcSrpEl.innerHTML = `Repo SRP ${fmtCurrency(activeSrp)}${anchorRefSrp > activeSrp ? ` <span style="font-size:12px;font-weight:600;color:var(--muted);">(${anchorLabel} <s>₱${fmtNum(Math.round(anchorRefSrp))}</s>)</span>` : ''}`;
+      calcCashEl.textContent = cashSavings > 0
+        ? `${fmtCurrency(activeCashPrice)} • SAVE ₱${fmtNum(cashSavings)} vs ${anchorNewSrp > 0 ? 'Brand New' : 'Orig.'}`
+        : `${fmtCurrency(activeCashPrice)} (${cashDiscountPct}% off)`;
+    } else {
+      calcSrpEl.textContent = fmtCurrency(activeSrp);
+      calcCashEl.textContent = `${fmtCurrency(activeCashPrice)} (${cashDiscountPct}% off)`;
+    }
+    calcMinDpEl.textContent = `Min DP: ${fmtCurrency(activeMinDp)}`;
+    dpInput.value = fmtNum(activeMinDp);
+  };
+
+  applyCalcItemPricing(srp, item.cashPrice);
+
+  let tierPicker = document.getElementById('calcRepoTierPicker');
+  if (!tierPicker && calcMinDpEl?.parentNode) {
+    tierPicker = document.createElement('div');
+    tierPicker.id = 'calcRepoTierPicker';
+    tierPicker.className = 'repo-tier-picker hidden';
+    calcMinDpEl.parentNode.insertBefore(tierPicker, calcMinDpEl.nextSibling);
+  }
+  if (tierPicker) {
+    const rawUnits = item.isRepo && Array.isArray(item.repoUnits) ? item.repoUnits : [];
+    const tierMap = new Map();
+    for (const u of rawUnits) {
+      const tk = `${u.repoBranchName || ''}::${u.basePrice}::${u.cashPrice}`;
+      if (!tierMap.has(tk)) {
+        tierMap.set(tk, {
+          branchName: u.repoBranchName || '',
+          basePrice: Number(u.basePrice) || 0,
+          cashPrice: Number(u.cashPrice) || 0,
+          count: 0,
+        });
+      }
+      tierMap.get(tk).count++;
+    }
+    const tiers = Array.from(tierMap.values()).sort((a, b) => (a.basePrice - b.basePrice) || a.branchName.localeCompare(b.branchName));
+    const distinctBranches = new Set(tiers.map((t) => t.branchName).filter(Boolean)).size;
+    if (tiers.length > 1) {
+      tierPicker.innerHTML = tiers.map((t, idx) => {
+        const unitLbl = `${t.count} ${t.count === 1 ? 'unit' : 'units'}`;
+        const brTag = distinctBranches > 1 && t.branchName ? `${t.branchName} • ` : '';
+        return `<button type="button" class="repo-tier-pill ${idx === 0 ? 'active' : ''}" data-tier-idx="${idx}">${brTag}${unitLbl} • ${fmtCurrency(t.basePrice)} SRP</button>`;
+      }).join('');
+      tierPicker.classList.remove('hidden');
+      tierPicker.querySelectorAll('.repo-tier-pill').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const picked = tiers[Number(btn.dataset.tierIdx)];
+          if (!picked) return;
+          tierPicker.querySelectorAll('.repo-tier-pill').forEach((b) => b.classList.toggle('active', b === btn));
+          applyCalcItemPricing(picked.basePrice, picked.cashPrice);
+          renderCalcTerms();
+        });
+      });
+    } else {
+      tierPicker.innerHTML = '';
+      tierPicker.classList.add('hidden');
+    }
+  }
 
   renderCalcModalPhoto();
   renderCalcTerms();
@@ -9137,7 +10662,10 @@ document.querySelectorAll('.cat-branch-btn').forEach((btn) => {
   });
 });
 document.getElementById('catEditMode').addEventListener('change', renderBranchCatalog);
-document.getElementById('catProductType').addEventListener('change', renderBranchCatalog);
+document.getElementById('catProductType').addEventListener('change', () => {
+  state.catalogSelectedBrand = 'ALL';
+  renderBranchCatalog();
+});
 document.getElementById('catPriceRange').addEventListener('change', renderBranchCatalog);
 document.getElementById('catRamRom').addEventListener('change', renderBranchCatalog);
 document.getElementById('catPriceSortBtn').addEventListener('click', () => {
@@ -9190,6 +10718,7 @@ async function loadSyncLogs() {
   const data = await api('/api/sync/status');
   updateSyncPill(data.state);
   document.getElementById('adapterModeBadge').textContent = data.state.adapterMode;
+  if (typeof updateBackupFolderUi === 'function') updateBackupFolderUi().catch(() => {});
 
   document.querySelector('#syncLogsTable tbody').innerHTML = data.logs
     .map((l) => `
@@ -9444,12 +10973,33 @@ function updateSyncPill(s) {
   const age = fmtSyncAge(s.lastSyncAt);
   const timeWithAge = age ? `${fmtTime(s.lastSyncAt)} (${age})` : fmtTime(s.lastSyncAt);
 
-  dot.className = 'dot' + (s.paused ? ' paused' : s.lastStatus === 'ERROR' ? ' error' : '');
+  dot.className = 'dot' + (s.paused ? ' paused' : (s.lastStatus === 'ERROR' || s.webAbOffline) ? ' error' : '');
   if (s.isSyncing) txt.textContent = 'Syncing...';
   else if (s.paused) txt.textContent = `Paused • ${timeWithAge}`;
   else txt.textContent = timeWithAge;
   toggleBtn.textContent = s.paused ? '▶️' : '⏸️';
   toggleBtn.title = s.paused ? 'Resume Auto-Sync' : 'Pause Auto-Sync';
+
+  const banner = document.getElementById('webAbOfflineBanner');
+  if (banner) {
+    const isOffline = Boolean(s.webAbOffline);
+    const isPartial = !isOffline && /^Partial sync/i.test(String(s.syncNote || ''));
+    if (isOffline || isPartial) {
+      const snapLabel = s.lastSyncAt ? `Last good snapshot: ${fmtTime(s.lastSyncAt)} (${age || 'cached'})` : 'Using last saved snapshot';
+      banner.innerHTML = isOffline
+        ? `<span><strong>⚠️ Web AB is currently offline/unreachable.</strong> ${snapLabel}. Inventory/Customer catalogs, Repo tags, CI Follow-ups &amp; D1 overrides still work normally.</span><button type="button" class="secondary" id="dismissOfflineBannerBtn" style="padding:3px 8px;font-size:11px;min-height:0;">Dismiss</button>`
+        : `<span><strong>ℹ️ Web AB partial sync guard triggered:</strong> ${String(s.syncNote || '').replace(/^Partial sync\s*/i, '')} (${snapLabel}).</span><button type="button" class="secondary" id="dismissOfflineBannerBtn" style="padding:3px 8px;font-size:11px;min-height:0;">Dismiss</button>`;
+      if (!state._offlineBannerDismissed) banner.classList.remove('hidden');
+      banner.querySelector('#dismissOfflineBannerBtn')?.addEventListener('click', () => {
+        state._offlineBannerDismissed = true;
+        banner.classList.add('hidden');
+      });
+    } else {
+      state._offlineBannerDismissed = false;
+      banner.classList.add('hidden');
+    }
+  }
+
   if (IS_STATIC_GH && !state.syncAgeTimer) {
     state.syncAgeTimer = setInterval(() => {
       if (state.syncState) updateSyncPill(state.syncState);
@@ -9476,6 +11026,8 @@ document.getElementById('globalBranch').addEventListener('change', () => {
     loadReceivables();
   } else if (state.activeTab === 'quotas') {
     renderQuotas();
+  } else if (state.activeTab === 'repos') {
+    renderRepoPricingTool();
   }
 });
 let invSearchTimer = null;
@@ -9608,121 +11160,754 @@ document.getElementById('saveCostBtn')?.addEventListener('click', async () => {
   } catch (err) { msg.textContent = err.message; }
 });
 
-async function loadFinance() {
-  const start = document.getElementById('finStart').value;
-  const end = document.getElementById('finEnd').value;
+function getPreviousMatchingRange(start, end) {
+  const s = String(start || '').slice(0, 10);
+  const e = String(end || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !/^\d{4}-\d{2}-\d{2}$/.test(e)) {
+    return { start: '', end: '', label: 'Prior Period' };
+  }
+  const sYm = s.slice(0, 7);
+  const eYm = e.slice(0, 7);
+  if (sYm === eYm && s.endsWith('-01')) {
+    const [yr, mo] = sYm.split('-').map(Number);
+    const curMonthEnd = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+    const prevDate = new Date(Date.UTC(yr, mo - 2, 1));
+    const pYm = prevDate.toISOString().slice(0, 7);
+    const pLast = new Date(Date.UTC(prevDate.getUTCFullYear(), prevDate.getUTCMonth() + 1, 0)).getUTCDate();
+    const eDay = Math.min(Number(e.slice(8, 10)) || pLast, pLast);
+    const prevEnd = Number(e.slice(8, 10)) >= curMonthEnd
+      ? `${pYm}-${String(pLast).padStart(2, '0')}`
+      : `${pYm}-${String(eDay).padStart(2, '0')}`;
+    return { start: `${pYm}-01`, end: prevEnd, label: `${pYm}-01 → ${prevEnd}` };
+  }
+  const d1 = new Date(`${s}T00:00:00Z`).getTime();
+  const d2 = new Date(`${e}T00:00:00Z`).getTime();
+  const spanDays = Math.max(1, Math.round((d2 - d1) / 86400000) + 1);
+  const pEndMs = d1 - 86400000;
+  const pStartMs = pEndMs - (spanDays - 1) * 86400000;
+  const pStart = new Date(pStartMs).toISOString().slice(0, 10);
+  const pEnd = new Date(pEndMs).toISOString().slice(0, 10);
+  return { start: pStart, end: pEnd, label: `${pStart} → ${pEnd}` };
+}
+
+function evaluateRepoUnitLoss(r, rSt = 'untagged', rp = null) {
+  const row = rp || (typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r) : { cashPrice: 0 });
+  const refSrp = Number(row.refSrp || r?.amount) || 0;
+  const origCost = Number(row.origCost) > 0 ? Number(row.origCost) : Math.round(refSrp * 0.85);
+  const resaleCash = rSt === 'damaged' ? 0 : (Number(row.cashPrice) || 0);
+  const gainLoss = resaleCash - origCost;
+  const costLoss = Math.max(0, origCost - resaleCash);
+  const srpLoss = Math.max(0, refSrp - resaleCash);
+  return { row, refSrp, origCost, resaleCash, gainLoss, costLoss, srpLoss, isDamaged: rSt === 'damaged' };
+}
+
+function computeConsolidatedPnlMetrics(sd, start, end, badDebtOverride = null) {
+  if (!sd) return null;
+  const rawBd = badDebtOverride != null ? badDebtOverride : document.getElementById('accrualBadDebtPct')?.value;
+  const badDebtPct = Math.max(0, Math.min(30, rawBd === '' || rawBd == null ? 5 : Number(rawBd))) / 100;
+  const fin = buildScopedFinanceFromCache(sd.histFinance, start, end);
+  const cashData = computeSalesCashStats(sd, start, end, fin);
+  const instData = computeSalesInstStats(sd, start, end, fin, badDebtPct);
+  const branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio'];
+  const finByBranch = new Map((fin?.byBranch || []).map((b) => [b.branchId, b]));
+
+  const buildCol = (bid, c, i, exp, finRec) => {
+    const instContrib = i.merchGp + i.accruedInterest + (i.penalties || 0) - (i.detectedRebates || 0) - i.badDebtProvision;
+    const totalGrossContrib = c.gp + instContrib;
+    const realAccrualNet = totalGrossContrib - exp;
+    const cashBasisTotalGross = c.gp + i.merchGp + i.abWebCashInterest;
+    const realCashInterestNet = cashBasisTotalGross - exp;
+    const collections = Number(finRec?.collections) || 0;
+    const principalCollected = (fin.recentPayments || [])
+      .filter((p) => (bid === 'ALL' || p.branch_id === bid))
+      .reduce((s, p) => s + (Number(p.principal) || 0), 0);
+    const downpayments = (sd.receivables?.installments || [])
+      .filter((inst) => !isInstCanceled(inst.status) && (bid === 'ALL' || inst.branch_id === bid) && String(inst.sale_date || '').slice(0, 10) >= start && String(inst.sale_date || '').slice(0, 10) <= end)
+      .reduce((s, inst) => s + (Number(inst.deposit) || 0), 0);
+    const recycledIn = principalCollected + c.gp + i.abWebCashInterest + downpayments;
+    const capitalOut = i.estCogs + exp;
+    const repoLifecycle = typeof getRepoLifecycleMap === 'function' ? getRepoLifecycleMap() : {};
+    let repoPeriodCount = 0;
+    let repoOrigCostPeriod = 0;
+    let repoCostLossPeriod = 0;
+    let repoDamagedCostPeriod = 0;
+    let repoSrpLossPeriod = 0;
+    for (const r of sd.receivables?.repos || []) {
+      if (bid !== 'ALL' && r.branch_id !== bid) continue;
+      const rDate = String(r.repo_date || '').slice(0, 10);
+      if (!rDate || rDate < start || rDate > end) continue;
+      const rSt = typeof getRepoLifecycleStatus === 'function' ? getRepoLifecycleStatus(r, repoLifecycle) : 'untagged';
+      if (rSt === 'sold') continue;
+      const ev = evaluateRepoUnitLoss(r, rSt);
+      repoPeriodCount++;
+      repoOrigCostPeriod += ev.origCost;
+      repoCostLossPeriod += ev.costLoss;
+      if (ev.isDamaged) repoDamagedCostPeriod += ev.origCost;
+      repoSrpLossPeriod += ev.srpLoss;
+    }
+    return {
+      branchId: bid,
+      cashGross: c.gross,
+      cashDisc: c.disc,
+      cashNet: c.net,
+      cashCogs: c.cogs,
+      cashGp: c.gp,
+      instRev: i.contractSales,
+      instCogs: i.estCogs,
+      instGp: i.merchGp,
+      accruedInt: i.accruedInterest,
+      penalties: i.penalties || 0,
+      detectedRebates: i.detectedRebates || 0,
+      unrecordedPrincipalLoss: i.unrecordedPrincipalLoss || 0,
+      badDebt: i.badDebtProvision,
+      openingAllowance: i.openingAllowance || 0,
+      instContrib,
+      totalGrossContrib,
+      expenses: exp,
+      realAccrualNet,
+      abWebCashInt: i.abWebCashInterest,
+      realCashInterestNet,
+      collections,
+      principalCollected,
+      downpayments,
+      abWebCashInflow: downpayments + c.net + collections,
+      recycledIn,
+      capitalOut,
+      loanPoolNet: recycledIn - capitalOut,
+      repoPeriodCount,
+      repoOrigCostPeriod,
+      repoCostLossPeriod,
+      repoDamagedCostPeriod,
+      repoSrpLossPeriod,
+    };
+  };
+
+  const byBranch = {};
+  for (const bid of branchIds) {
+    const finRec = finByBranch.get(bid);
+    byBranch[bid] = buildCol(bid, cashData.stats[bid], instData.stats[bid], Number(finRec?.expenses) || 0, finRec);
+  }
+  const totExp = branchIds.reduce((s, bid) => s + byBranch[bid].expenses, 0);
+  const totCollections = branchIds.reduce((s, bid) => s + byBranch[bid].collections, 0);
+  const total = buildCol('ALL', cashData.tot, instData.tot, totExp, { collections: totCollections });
+  return { byBranch, total, cashData, instData, fin, badDebtPct };
+}
+
+function computeReceivablesHealthMetrics(rec, paymentsInput = null) {
+  const branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio'];
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const installments = rec?.installments || [];
+  const pastDues = rec?.pastDues || [];
+  const repos = rec?.repos || state.quotasData?.repos || ghBundleCache?.allRepos || [];
+  const payments = paymentsInput || rec?.payments || state.salesFullCache?.histFinance?.recentPayments || ghBundleCache?.allPayments || [];
+
+  const curYm = todayStr.slice(0, 7);
+  const dNow = new Date(`${todayStr}T00:00:00Z`).getTime();
+
+  const paidByAcct = new Map();
+  const paidByName = new Map();
+  const paidMonthByBranch = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+  const expectedByBranch = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+
+  for (const p of payments) {
+    const bid = p.branch_id;
+    const amt = (Number(p.amount) || 0) + (Number(p.penalties) || 0);
+    if (String(p.payment_date || '').slice(0, 7) === curYm && paidMonthByBranch[bid] != null) {
+      paidMonthByBranch[bid] += amt;
+    }
+    const ak = `${bid}::${String(p.account_no || '').trim().toUpperCase()}`;
+    const nk = `${bid}::${String(p.customer_name || '').trim().toUpperCase()}`;
+    if (p.account_no) paidByAcct.set(ak, (paidByAcct.get(ak) || 0) + amt);
+    if (p.customer_name) paidByName.set(nk, (paidByName.get(nk) || 0) + amt);
+  }
+
+  const arHealth = computeCurrentArMetrics(installments, pastDues);
+  for (const b of arHealth.byBranch) {
+    if (expectedByBranch[b.branchId] != null) expectedByBranch[b.branchId] = Number(b.monthlyExpected) || 0;
+  }
+
+  const pdByKey = new Map();
+  for (const pd of pastDues) {
+    const bid = pd.branch_id;
+    if (pd.account_no) pdByKey.set(`${bid}::${String(pd.account_no).trim().toUpperCase()}`, pd);
+    if (pd.customer_name) pdByKey.set(`${bid}::${String(pd.customer_name).trim().toUpperCase()}`, pd);
+  }
+
+  const cohortByBranch = {};
+  for (const bid of branchIds) {
+    cohortByBranch[bid] = {
+      cohortCount: 0, fpdCount: 0, fpdBal: 0, repoCount: 0, repoMatchedCount: 0,
+      repoUnpaidBal: 0, repoResaleTotal: 0, repoCashResaleAll: 0, repoLoss: 0,
+      repoOrigCost: 0, repoCostLoss: 0, repoSrpTotal: 0, repoSrpLoss: 0,
+      repoDamagedCount: 0, repoDamagedCost: 0,
+    };
+  }
+  const fpdAccounts = [];
+
+  for (const inst of installments) {
+    const bid = inst.branch_id;
+    if (!cohortByBranch[bid]) continue;
+    if (isInstSettled(inst.status)) continue;
+    const saleDate = String(inst.sale_date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(saleDate)) continue;
+    const ageDays = Math.round((dNow - new Date(`${saleDate}T00:00:00Z`).getTime()) / 86400000);
+    if (ageDays < 35 || ageDays > 120) continue;
+
+    cohortByBranch[bid].cohortCount++;
+    if (/^(partially paid|deposited)$/i.test(String(inst.status || '').trim())) continue;
+    const ak = `${bid}::${String(inst.account_no || '').trim().toUpperCase()}`;
+    const nk = `${bid}::${String(inst.customer_name || '').trim().toUpperCase()}`;
+    const pd = (inst.account_no ? pdByKey.get(ak) : null) || (inst.customer_name ? pdByKey.get(nk) : null);
+    const paidSum = (inst.account_no ? (paidByAcct.get(ak) || 0) : 0) || (inst.customer_name ? (paidByName.get(nk) || 0) : 0);
+    const daysDue = pd ? getEffectiveDaysDue(pd) : 0;
+    const prinRef = Number(inst.principal_amount) || Number(inst.amount) || 0;
+    const curBal = Number(pd?.balance) || 0;
+    if (pd && daysDue >= 15 && paidSum <= 0 && (prinRef <= 0 || curBal >= prinRef * 0.9)) {
+      cohortByBranch[bid].fpdCount++;
+      cohortByBranch[bid].fpdBal += curBal;
+      fpdAccounts.push({
+        branch_id: bid,
+        branch_name: branchNames[bid],
+        sale_date: saleDate,
+        account_no: inst.account_no || pd.account_no || '',
+        customer_name: inst.customer_name || pd.customer_name || '',
+        unit: inst.unit || pd.unit || '',
+        days_due: daysDue,
+        balance: curBal,
+      });
+    }
+  }
+
+  const instByAcct = new Map();
+  for (const inst of installments) {
+    if (!inst.account_no) continue;
+    const k = `${inst.branch_id || ''}::${String(inst.account_no).trim().toUpperCase()}`;
+    if (!instByAcct.has(k)) instByAcct.set(k, inst);
+  }
+  const prinPaidByAcct = new Map();
+  for (const p of payments) {
+    if (!p.account_no) continue;
+    const k = `${p.branch_id || ''}::${String(p.account_no).trim().toUpperCase()}`;
+    prinPaidByAcct.set(k, (prinPaidByAcct.get(k) || 0) + (Number(p.principal) || 0));
+  }
+
+  const repoLifecycle = typeof getRepoLifecycleMap === 'function' ? getRepoLifecycleMap() : {};
+  for (const r of repos) {
+    const bid = r.branch_id;
+    if (!cohortByBranch[bid]) continue;
+    const repoSt = typeof getRepoLifecycleStatus === 'function' ? getRepoLifecycleStatus(r, repoLifecycle) : 'untagged';
+    if (repoSt === 'sold') continue;
+    const b = cohortByBranch[bid];
+    b.repoCount++;
+    const row = typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r, pdByKey, instByAcct) : { cashPrice: 0 };
+    const ev = evaluateRepoUnitLoss(r, repoSt, row);
+    const cashVal = ev.resaleCash;
+    b.repoCashResaleAll += cashVal;
+    b.repoOrigCost += ev.origCost;
+    b.repoCostLoss += ev.costLoss;
+    b.repoSrpTotal += ev.refSrp;
+    b.repoSrpLoss += ev.srpLoss;
+    if (ev.isDamaged) {
+      b.repoDamagedCount++;
+      b.repoDamagedCost += ev.origCost;
+    }
+
+    const k = `${bid}::${String(r.account_no || '').trim().toUpperCase()}`;
+    const pd = pdByKey.get(k);
+    const inst = instByAcct.get(k);
+    let unpaidBal = Number(r.balance) > 0 ? Number(r.balance) : (Number(pd?.balance) > 0 ? Number(pd.balance) : 0);
+    if (unpaidBal <= 0 && inst && Number(inst.principal_amount) > 0) {
+      unpaidBal = Math.max(0, (Number(inst.principal_amount) || 0) - (prinPaidByAcct.get(k) || 0));
+    }
+    if (unpaidBal > 0) {
+      b.repoMatchedCount++;
+      b.repoUnpaidBal += unpaidBal;
+      b.repoResaleTotal += cashVal;
+      b.repoLoss += Math.max(0, unpaidBal - cashVal);
+    }
+  }
+
+  const rows = branchIds.map((bid) => {
+    const b = cohortByBranch[bid];
+    const expMo = expectedByBranch[bid];
+    const colMo = paidMonthByBranch[bid];
+    return {
+      branchId: bid,
+      branchName: branchNames[bid],
+      ...b,
+      fpdPct: b.cohortCount > 0 ? (b.fpdCount / b.cohortCount) * 100 : 0,
+      collectedMo: colMo,
+      expectedMo: expMo,
+      efficiencyPct: expMo > 0 ? (colMo / expMo) * 100 : 0,
+      repoLossPct: b.repoUnpaidBal > 0 ? (b.repoLoss / b.repoUnpaidBal) * 100 : 0,
+      repoCostLossPct: b.repoOrigCost > 0 ? (b.repoCostLoss / b.repoOrigCost) * 100 : 0,
+      repoSrpLossPct: b.repoSrpTotal > 0 ? (b.repoSrpLoss / b.repoSrpTotal) * 100 : 0,
+    };
+  });
+
+  const tot = rows.reduce(
+    (acc, r) => {
+      acc.cohortCount += r.cohortCount;
+      acc.fpdCount += r.fpdCount;
+      acc.fpdBal += r.fpdBal;
+      acc.collectedMo += r.collectedMo;
+      acc.expectedMo += r.expectedMo;
+      acc.repoCount += r.repoCount;
+      acc.repoMatchedCount += r.repoMatchedCount;
+      acc.repoUnpaidBal += r.repoUnpaidBal;
+      acc.repoResaleTotal += r.repoResaleTotal;
+      acc.repoCashResaleAll += r.repoCashResaleAll;
+      acc.repoLoss += r.repoLoss;
+      acc.repoOrigCost += r.repoOrigCost;
+      acc.repoCostLoss += r.repoCostLoss;
+      acc.repoSrpTotal += r.repoSrpTotal;
+      acc.repoSrpLoss += r.repoSrpLoss;
+      acc.repoDamagedCount += r.repoDamagedCount;
+      acc.repoDamagedCost += r.repoDamagedCost;
+      return acc;
+    },
+    { branchId: 'ALL', branchName: 'All Branches', cohortCount: 0, fpdCount: 0, fpdBal: 0, collectedMo: 0, expectedMo: 0, repoCount: 0, repoMatchedCount: 0, repoUnpaidBal: 0, repoResaleTotal: 0, repoCashResaleAll: 0, repoLoss: 0, repoOrigCost: 0, repoCostLoss: 0, repoSrpTotal: 0, repoSrpLoss: 0, repoDamagedCount: 0, repoDamagedCost: 0 }
+  );
+  tot.fpdPct = tot.cohortCount > 0 ? (tot.fpdCount / tot.cohortCount) * 100 : 0;
+  tot.efficiencyPct = tot.expectedMo > 0 ? (tot.collectedMo / tot.expectedMo) * 100 : 0;
+  tot.repoLossPct = tot.repoUnpaidBal > 0 ? (tot.repoLoss / tot.repoUnpaidBal) * 100 : 0;
+  tot.repoCostLossPct = tot.repoOrigCost > 0 ? (tot.repoCostLoss / tot.repoOrigCost) * 100 : 0;
+  tot.repoSrpLossPct = tot.repoSrpTotal > 0 ? (tot.repoSrpLoss / tot.repoSrpTotal) * 100 : 0;
+
+  return { rows, total: tot, fpdAccounts, curYm };
+}
+
+function computeBalanceSheetSnapshot(branchFilter = '') {
+  const funds = getOrderFundsState();
+  const ft = computeOrderFundsTotals(funds);
+  const bankCash = (Number(funds.metrobank) || 0) + (Number(funds.maribank) || 0) + (Number(funds.gcash) || 0);
+  const undepositedCash = ft.undeposited;
+
+  const invItems = state.inventory?.items || ghBundleCache?.inventory?.items || [];
+  const invBranches = state.inventory?.branches || ghBundleCache?.inventory?.branches || [
+    { id: 'br-molave' }, { id: 'br-tambulig' }, { id: 'br-bonifacio' },
+  ];
+  const targetBids = branchFilter ? [branchFilter] : invBranches.map((b) => b.id);
+  let inventoryCost = 0;
+  let inventoryUnits = 0;
+  for (const item of invItems) {
+    const unitCost = Number(item.cost_price) || 0;
+    for (const bid of targetBids) {
+      const qty = Number(item.byBranch?.[bid]?.qtyOnHand) || 0;
+      if (qty > 0) {
+        inventoryUnits += qty;
+        inventoryCost += qty * unitCost;
+      }
+    }
+  }
+
+  const rec = state.salesFullCache?.receivables || state.receivables || { pastDues: ghBundleCache?.allPastDues || [], installments: ghBundleCache?.allInstallments || [], repos: ghBundleCache?.allRepos || [] };
+  const arSnap = computeCurrentArMetrics(rec.installments || [], rec.pastDues || [], branchFilter);
+  const grossPortfolio = arSnap.totals.totalPortfolio;
+  const aging = arSnap.aging;
+  const netAr = arSnap.totals.netRealizable;
+
+  const repoLifecycle = typeof getRepoLifecycleMap === 'function' ? getRepoLifecycleMap() : {};
+  const reposList = (rec.repos || state.quotasData?.repos || ghBundleCache?.allRepos || []).filter((r) => {
+    if (branchFilter && r.branch_id !== branchFilter) return false;
+    const st = typeof getRepoLifecycleStatus === 'function' ? getRepoLifecycleStatus(r, repoLifecycle) : 'untagged';
+    return st !== 'sold' && st !== 'damaged';
+  });
+  let repoResale = 0;
+  for (const r of reposList) {
+    const row = typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r) : { cashPrice: 0 };
+    repoResale += Number(row.cashPrice) || 0;
+  }
+
+  const cashScopeNote = branchFilter ? '(Company-wide bank/bills)' : '';
+  const totalAssets = bankCash + undepositedCash + inventoryCost + netAr + repoResale;
+  const ccBills = (funds.creditCards || []).reduce((s, c) => s + (Number(c.amount) || 0), 0);
+  const otherBills = (funds.deductions || []).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+  const totalLiabilities = ccBills + otherBills;
+  const netEquity = totalAssets - totalLiabilities;
+
+  const snaps = getEquitySnapshotsMap();
+  const prevKeys = Object.keys(snaps).filter((k) => /^\d{4}-\d{2}$/.test(k) && k < todayStr.slice(0, 7)).sort((a, b) => b.localeCompare(a));
+  const lastSnapKey = prevKeys[0] || Object.keys(snaps).filter((k) => /^\d{4}-\d{2}$/.test(k)).sort((a, b) => b.localeCompare(a))[0] || '';
+  const lastSnap = lastSnapKey ? snaps[lastSnapKey] : null;
+  const equityDelta = lastSnap ? netEquity - (Number(lastSnap.netEquity) || 0) : null;
+
+  return {
+    asOf: todayStr,
+    bankCash,
+    undepositedCash,
+    inventoryCost,
+    inventoryUnits,
+    grossPortfolio,
+    agingAllowance: aging.requiredAllowance,
+    netAr,
+    repoResale,
+    repoCount: reposList.length,
+    totalAssets,
+    ccBills,
+    otherBills,
+    totalLiabilities,
+    netEquity,
+    cashScopeNote,
+    lastSnapKey,
+    lastSnap,
+    equityDelta,
+  };
+}
+
+function computeBreakEvenAnalysis(sd, targetYm, branchFilter = '') {
+  const [yr, mo] = targetYm.split('-').map(Number);
+  const daysInMo = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+  const curDay = targetYm === todayStr.slice(0, 7) ? Math.min(daysInMo, Number(todayStr.slice(8, 10)) || 1) : daysInMo;
+  const remainingDays = Math.max(0, daysInMo - curDay);
+
+  const mStart = `${targetYm}-01`;
+  const mEnd = targetYm === todayStr.slice(0, 7) ? todayStr : `${targetYm}-${String(daysInMo).padStart(2, '0')}`;
+  const mPnl = computeConsolidatedPnlMetrics(sd, mStart, mEnd);
+  const mCol = mPnl ? (branchFilter && mPnl.byBranch[branchFilter] ? mPnl.byBranch[branchFilter] : mPnl.total) : null;
+
+  const prevDt = new Date(Date.UTC(yr, mo - 2, 1));
+  const pYm = prevDt.toISOString().slice(0, 7);
+  const pDays = new Date(Date.UTC(prevDt.getUTCFullYear(), prevDt.getUTCMonth() + 1, 0)).getUTCDate();
+  const pPnl = computeConsolidatedPnlMetrics(sd, `${pYm}-01`, `${pYm}-${String(pDays).padStart(2, '0')}`);
+  const pCol = pPnl ? (branchFilter && pPnl.byBranch[branchFilter] ? pPnl.byBranch[branchFilter] : pPnl.total) : null;
+
+  const gpMtd = Number(mCol?.totalGrossContrib) || 0;
+  const opExMtd = Number(mCol?.expenses) || 0;
+  const projectedFullOpEx = (targetYm === todayStr.slice(0, 7) && (Number(pCol?.expenses) || 0) > opExMtd)
+    ? Number(pCol.expenses)
+    : opExMtd;
+  const pctActualCovered = opExMtd > 0 ? Math.min(200, (gpMtd / opExMtd) * 100) : (gpMtd > 0 ? 100 : 0);
+  const pctProjCovered = projectedFullOpEx > 0 ? Math.min(200, (gpMtd / projectedFullOpEx) * 100) : (gpMtd > 0 ? 100 : 0);
+  const remainingToBreakEven = Math.max(0, projectedFullOpEx - gpMtd);
+  const neededPerDay = remainingDays > 0 ? remainingToBreakEven / remainingDays : remainingToBreakEven;
+  const dailyAvgGp = curDay > 0 ? gpMtd / curDay : gpMtd;
+
+  return {
+    targetYm,
+    pYm,
+    curDay,
+    daysInMo,
+    remainingDays,
+    gpMtd,
+    opExMtd,
+    projectedFullOpEx,
+    pctActualCovered,
+    pctProjCovered,
+    remainingToBreakEven,
+    neededPerDay,
+    dailyAvgGp,
+    mtdNet: gpMtd - opExMtd,
+    projectedMonthNet: (dailyAvgGp * daysInMo) - projectedFullOpEx,
+  };
+}
+
+function renderFinanceExecutivePanels() {
+  const bsEl = document.getElementById('financeBalanceSheetCard');
+  const beEl = document.getElementById('financeBreakEvenCard');
+  const branchFilter = document.getElementById('finBranchFilter')?.value ?? (document.getElementById('globalBranch')?.value || '');
+  const end = document.getElementById('finEnd')?.value || todayStr;
+  const sd = state.finSalesContext || state.salesData;
+
+  if (bsEl) {
+    const bs = computeBalanceSheetSnapshot(branchFilter);
+    const deltaHtml = bs.lastSnap
+      ? `<span style="font-size:11px;font-weight:700;color:${bs.equityDelta >= 0 ? 'var(--green)' : 'var(--danger)'};">${bs.equityDelta >= 0 ? '▲' : '▼'} ${fmtCurrency(Math.abs(bs.equityDelta))} vs ${bs.lastSnapKey}</span>`
+      : '<span class="small muted">Save your 1st snapshot to track monthly growth</span>';
+
+    bsEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <div>
+          <h3 style="margin:0;color:var(--gold-bright);">Business Net Worth (Balance Sheet)</h3>
+          <div style="margin-top:3px;">${deltaHtml}</div>
+        </div>
+        <button type="button" id="finSaveEquitySnapBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;" title="Save current Net Worth snapshot for ${todayStr.slice(0, 7)} in Cloudflare D1">📸 Save Snapshot</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr auto;gap:5px 12px;font-size:12px;margin-bottom:10px;">
+        <span class="muted">Bank &amp; GCash ${bs.cashScopeNote}</span><strong>${fmtCurrency(bs.bankCash)}</strong>
+        <span class="muted">Undeposited Branch Cash ${bs.cashScopeNote}</span><strong>${fmtCurrency(bs.undepositedCash)}</strong>
+        <span class="muted">Inventory at Cost (${fmtNum(bs.inventoryUnits)} pcs)</span><strong>${fmtCurrency(bs.inventoryCost)}</strong>
+        <span class="muted">Net Collectible AR <span class="small muted">(${fmtCurrency(bs.grossPortfolio)} − ${fmtCurrency(bs.agingAllowance)} allow.)</span></span><strong>${fmtCurrency(bs.netAr)}</strong>
+        <span class="muted">Repo Resale Value (${fmtNum(bs.repoCount)} units)</span><strong>${fmtCurrency(bs.repoResale)}</strong>
+        <span style="border-top:1px solid var(--border-soft);padding-top:4px;font-weight:700;">TOTAL BUSINESS ASSETS</span><strong style="border-top:1px solid var(--border-soft);padding-top:4px;color:var(--green);">${fmtCurrency(bs.totalAssets)}</strong>
+        <span class="muted">Less: Credit Cards &amp; Bills ${bs.cashScopeNote}</span><strong style="color:var(--danger);">−${fmtCurrency(bs.totalLiabilities)}</strong>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-radius:8px;background:rgba(214,190,122,0.12);border:1px solid rgba(214,190,122,0.45);">
+        <strong style="font-size:12.5px;color:#dfd09b;">EST. BUSINESS NET EQUITY</strong>
+        <strong style="font-size:16px;color:var(--gold-bright);">${fmtCurrency(bs.netEquity)}</strong>
+      </div>
+    `;
+    bsEl.querySelector('#finSaveEquitySnapBtn')?.addEventListener('click', () => {
+      const snaps = { ...getEquitySnapshotsMap() };
+      const ym = todayStr.slice(0, 7);
+      snaps[ym] = {
+        date: todayStr,
+        bankCash: bs.bankCash,
+        undepositedCash: bs.undepositedCash,
+        inventoryCost: bs.inventoryCost,
+        netAr: bs.netAr,
+        repoResale: bs.repoResale,
+        totalAssets: bs.totalAssets,
+        totalLiabilities: bs.totalLiabilities,
+        netEquity: bs.netEquity,
+      };
+      saveEquitySnapshotsMap(snaps);
+      renderFinanceExecutivePanels();
+    });
+  }
+
+  if (beEl && sd) {
+    const targetYm = end.slice(0, 7);
+    const be = computeBreakEvenAnalysis(sd, targetYm, branchFilter);
+    const barPct = Math.min(100, Math.round(be.pctProjCovered));
+    const pnl = state.finLastPnl;
+    const col = pnl ? (branchFilter && pnl.byBranch[branchFilter] ? pnl.byBranch[branchFilter] : pnl.total) : null;
+    beEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div>
+          <h3 style="margin:0;color:var(--gold-bright);">Monthly Break-Even &amp; Cash Pace (${be.targetYm})</h3>
+          <span class="small muted">Day ${be.curDay} of ${be.daysInMo} • Avg Daily Gross Contrib: <strong>${fmtCurrency(be.dailyAvgGp)}</strong>/day</span>
+        </div>
+        <span class="badge ${be.pctProjCovered >= 100 ? 'badge-ok' : 'badge-warn'}">${be.pctProjCovered.toFixed(0)}% Covered</span>
+      </div>
+      <div style="height:10px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;margin-bottom:8px;">
+        <div style="height:100%;width:${barPct}%;background:${be.pctProjCovered >= 100 ? 'var(--green)' : 'var(--gold)'};border-radius:999px;"></div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr auto;gap:5px 12px;font-size:12px;margin-bottom:10px;">
+        <span class="muted">MTD Gross Contribution <span class="small muted">(Cash + Inst + Int − BD)</span></span><strong style="color:var(--green);">${fmtCurrency(be.gpMtd)}</strong>
+        <span class="muted">Actual MTD OpEx (so far)</span><strong style="color:var(--danger);">−${fmtCurrency(be.opExMtd)}</strong>
+        <span class="muted">Est. Full-Month OpEx <span class="small muted">(vs ${be.pYm} actual)</span></span><strong>${fmtCurrency(be.projectedFullOpEx)}</strong>
+        <span class="muted">${be.remainingToBreakEven > 0 ? `Still needed (${be.remainingDays}d left)` : 'Surplus above Full-Mo OpEx'}</span>
+        <strong style="color:${be.remainingToBreakEven > 0 ? '#f59e0b' : 'var(--green)'};">${be.remainingToBreakEven > 0 ? `${fmtCurrency(be.remainingToBreakEven)} (${fmtCurrency(be.neededPerDay)}/day)` : `+${fmtCurrency(Math.max(0, be.gpMtd - be.projectedFullOpEx))} ✓`}</strong>
+      </div>
+      ${col ? `
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid var(--border-soft);font-size:12px;">
+        <div>
+          <div style="font-weight:700;">Loan Pool Cash Recycling (${sd.start} → ${sd.end})</div>
+          <div class="small muted">Returned ${fmtCurrency(col.recycledIn)} vs. New Credit Cost + OpEx ${fmtCurrency(col.capitalOut)}</div>
+        </div>
+        <strong style="color:${col.loanPoolNet >= 0 ? 'var(--green)' : '#f59e0b'};font-size:13.5px;">${col.loanPoolNet >= 0 ? '+' : '−'}${fmtCurrency(Math.abs(col.loanPoolNet))}</strong>
+      </div>` : ''}
+    `;
+  }
+}
+
+async function loadFinance(forceRefresh = false) {
+  const start = document.getElementById('finStart').value || monthStartStr;
+  const end = document.getElementById('finEnd').value || todayStr;
   const finBranchEl = document.getElementById('finBranchFilter');
   const globalBranch = document.getElementById('globalBranch').value;
   const branchId = finBranchEl ? finBranchEl.value : globalBranch;
-  // Fetch all branches for comparative table, plus apply branchId filter for KPIs & details
-  const [allData, scopedData] = await Promise.all([
-    api(`/api/finance/summary?start=${start}&end=${end}`),
-    branchId ? api(`/api/finance/summary?start=${start}&end=${end}&branchId=${branchId}`) : Promise.resolve(null),
-  ]);
-  const data = scopedData || allData;
 
-  const t = data.totals;
+  if (forceRefresh) {
+    await Promise.all([
+      loadSalesSummary(true),
+      syncFinancialCloudStores(true).catch(() => {}),
+      (!state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve()),
+      (!state.receivables ? loadReceivables().catch(() => {}) : Promise.resolve()),
+    ]);
+  } else {
+    syncFinancialCloudStores(false).catch(() => {});
+    await Promise.all([
+      loadSalesSummary(false),
+      (!state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve()),
+      (!state.receivables ? loadReceivables().catch(() => {}) : Promise.resolve()),
+    ]);
+  }
+
+  const cache = state.salesFullCache;
+  if (!cache) return;
+  const sd = {
+    start,
+    end,
+    transactions: cache.transactions || [],
+    allMovements: cache.allMovements || [],
+    finance: buildScopedFinanceFromCache(cache.histFinance, start, end),
+    histFinance: cache.histFinance,
+    receivables: cache.receivables,
+  };
+  state.finSalesContext = sd;
+
+  const pnl = computeConsolidatedPnlMetrics(sd, start, end);
+  state.finLastPnl = pnl;
+  const activeCol = (branchId && pnl?.byBranch?.[branchId]) ? pnl.byBranch[branchId] : pnl.total;
+
+  const expRowsCur = (cache.histFinance?.recentExpenses || []).filter(
+    (e) => e.expense_date >= start && e.expense_date <= end && (!branchId || e.branch_id === branchId)
+  );
+  const payRowsCur = (cache.histFinance?.recentPayments || []).filter(
+    (p) => p.payment_date >= start && p.payment_date <= end && (!branchId || p.branch_id === branchId)
+  );
+
+  const prevRange = getPreviousMatchingRange(start, end);
+  const expRowsPrev = prevRange.start
+    ? (cache.histFinance?.recentExpenses || []).filter(
+        (e) => e.expense_date >= prevRange.start && e.expense_date <= prevRange.end && (!branchId || e.branch_id === branchId)
+      )
+    : [];
+
   document.getElementById('financeKpiGrid').innerHTML = `
     <div class="summary-box">
       CASH + COLLECTIONS INFLOW
-      <strong>${fmtCurrency(t.abWebCashInflow ?? t.collections)}</strong>
-      <span class="summary-note">Cash Sales: ${fmtCurrency(t.cashNetSales || 0)} • DP: ${fmtCurrency(t.downpayments || 0)} • Coll: ${fmtCurrency(t.collections)}</span>
+      <strong>${fmtCurrency(activeCol.abWebCashInflow)}</strong>
+      <span class="summary-note">Cash: ${fmtCurrency(activeCol.cashNet)} • DP: ${fmtCurrency(activeCol.downpayments)} • Coll: ${fmtCurrency(activeCol.collections)}</span>
     </div>
     <div class="summary-box">
-      CASH GROSS PROFIT + FIN. INCOME
-      <strong style="color:var(--green);">${fmtCurrency((t.cashGrossProfit || 0) + t.financingIncome)}</strong>
-      <span class="summary-note">Cash GP: ${fmtCurrency(t.cashGrossProfit || 0)} • Fin. Inc: ${fmtCurrency(t.financingIncome)}</span>
+      TOTAL GROSS CONTRIBUTION
+      <strong style="color:var(--green);">${fmtCurrency(activeCol.totalGrossContrib)}</strong>
+      <span class="summary-note">Cash GP: ${fmtCurrency(activeCol.cashGp)} • Inst + Int − BD: ${fmtCurrency(activeCol.instContrib)}</span>
     </div>
     <div class="summary-box">
-      TOTAL OPERATING EXPENSES
-      <strong style="color:var(--danger);">${fmtCurrency(t.expenses)}</strong>
-      <span class="summary-note">${data.expensesByType.length} expense categories</span>
+      SHARED OPERATING EXPENSES
+      <strong style="color:var(--danger);">${fmtCurrency(activeCol.expenses)}</strong>
+      <span class="summary-note">${expRowsCur.length} expense voucher(s) • Cash Ref: ${fmtCurrency(activeCol.realCashInterestNet)}</span>
     </div>
     <div class="summary-box" style="border-color:var(--gold);">
-      NET INCOME (CASH GP + FIN − EXP)
-      <strong style="color:${(t.properNetIncome ?? t.netCashFlow) >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(t.properNetIncome ?? t.netCashFlow)}</strong>
-      <span class="summary-note">Net Cash Flow: ${fmtCurrency(t.netCashFlow)}</span>
+      REAL CONSOLIDATED NET INCOME
+      <strong style="color:${activeCol.realAccrualNet >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(activeCol.realAccrualNet)}</strong>
+      <span class="summary-note">Unified w/ Consolidated P&amp;L (Accrual)</span>
     </div>
   `;
 
-  // Render Comparative Income Statement
+  renderFinanceExecutivePanels();
+
   const stmtTbody = document.querySelector('#financeIncomeStmtTable tbody');
   const noteEl = document.getElementById('financeAnalysisNote');
-  if (stmtTbody && allData) {
-    const byId = new Map((allData.byBranch || []).map((b) => [b.branchId, b]));
-    const bon = byId.get('br-bonifacio') || {};
-    const mol = byId.get('br-molave') || {};
-    const tam = byId.get('br-tambulig') || {};
-    const tot = allData.totals || {};
-
-    const cols = branchId
-      ? [byId.get(branchId) || tot]
-      : [mol, tam, bon, tot];
+  if (stmtTbody && pnl) {
+    const branchCols = branchId
+      ? [pnl.byBranch[branchId] || pnl.total]
+      : [pnl.byBranch['br-molave'], pnl.byBranch['br-tambulig'], pnl.byBranch['br-bonifacio'], pnl.total];
+    const colBranches = branchId
+      ? [branchId]
+      : ['br-molave', 'br-tambulig', 'br-bonifacio', 'ALL'];
+    const branchLabelMap = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
 
     const theadRow = document.querySelector('#financeIncomeStmtTable thead tr');
     if (theadRow) {
       theadRow.innerHTML = branchId
-        ? `<th>Income Statement Line Item</th><th>${(byId.get(branchId)?.branchName || 'Selected Branch')}</th>`
-        : `<th>Income Statement Line Item</th><th>Molave</th><th>Tambulig</th><th>Bonifacio</th><th>Total (All Branches)</th>`;
+        ? `<th>Unified P&amp;L Line Item</th><th>${branchLabelMap[branchId] || 'Selected Branch'}</th>`
+        : `<th>Unified P&amp;L Line Item</th><th>Molave</th><th>Tambulig</th><th>Bonifacio</th><th>Total (All Branches)</th>`;
     }
 
-    const rowHtml = (label, getter, opts = {}) => {
+    const rowHtml = (label, fn, opts = {}) => {
       const style = opts.bold ? 'font-weight:700;background:rgba(255,255,255,0.03);' : '';
-      const valColor = opts.color || '';
-      return `<tr style="${style}"><td>${label}</td>${cols
-        .map((c) => {
-          const v = Number(getter(c)) || 0;
-          const clr = opts.autoColor ? (v >= 0 ? 'var(--green)' : 'var(--danger)') : valColor;
-          return `<td ${clr ? `style="color:${clr};"` : ''}>${opts.bold ? `<strong>${fmtCurrency(v)}</strong>` : fmtCurrency(v)}</td>`;
+      const drill = opts.drill || 'cash';
+      return `<tr style="${style}"><td>${label}</td>${branchCols
+        .map((c, idx) => {
+          const v = Number(fn(c)) || 0;
+          const bid = colBranches[idx];
+          const clr = opts.autoColor ? (v >= 0 ? 'var(--green)' : 'var(--danger)') : opts.color || '';
+          const dMode = opts.drillMode ? ` data-drill-mode="${opts.drillMode}"` : '';
+          const dAttrs = `class="sales-drill-cell" data-drill-kind="${drill}" data-drill-branch="${bid}"${dMode} data-drill-label="${label.replace(/"/g, '&quot;')}" title="Click to inspect supporting computation" style="cursor:pointer;text-decoration:underline dotted;${clr ? `color:${clr};` : ''}"`;
+          return `<td ${dAttrs}>${opts.bold ? `<strong>${fmtCurrency(v)}</strong>` : fmtCurrency(v)}</td>`;
         })
         .join('')}</tr>`;
     };
 
     stmtTbody.innerHTML = [
-      rowHtml('Gross Cash Sales (SRP)', (c) => c.cashGrossSrp),
-      rowHtml('Less: Cash Sales Discounts', (c) => -(c.cashDiscount || 0), { color: 'var(--muted)' }),
-      rowHtml('Net Cash Sales', (c) => c.cashNetSales, { bold: true }),
-      rowHtml('Less: Cash Cost of Goods Sold (FIFO)', (c) => -(c.cashCogs || 0), { color: 'var(--danger)' }),
-      rowHtml('Cash Sales Gross Profit', (c) => c.cashGrossProfit, { bold: true, color: 'var(--green)' }),
-      rowHtml('Add: Financing / Interest Income (Int + Pen − Rebates)', (c) => c.financingIncome, { color: 'var(--green)' }),
-      rowHtml('Total Recognized Gross Profit (Cash GP + Fin. Income)', (c) => (c.cashGrossProfit || 0) + (c.financingIncome || 0), { bold: true }),
-      rowHtml('Less: Operating Expenses', (c) => -(c.expenses || 0), { color: 'var(--danger)' }),
-      rowHtml('Net Operating Income (excl. Installment Unit Profit)', (c) => c.properNetIncome, { bold: true, autoColor: true }),
-      rowHtml('Memo: Installment Contract Sales (New Accounts)', (c) => c.installmentSales, { color: 'var(--muted)' }),
-      rowHtml('Memo: Downpayments Collected', (c) => c.downpayments, { color: 'var(--muted)' }),
-      rowHtml('Memo: Installment Payments Collected', (c) => c.collections, { color: 'var(--muted)' }),
-      rowHtml('Memo: AB Web "Gross Sales" (Total Cash Inflow = DP + Cash + Coll)', (c) => c.abWebCashInflow, { bold: true, color: 'var(--gold-bright)' }),
+      rowHtml('A. Gross Cash Sales (SRP)', (c) => c.cashGross, { drill: 'cash' }),
+      rowHtml('   Less: Cash Sales Discounts', (c) => -c.cashDisc, { color: 'var(--muted)', drill: 'cash' }),
+      rowHtml('   = Net Cash Sales', (c) => c.cashNet, { bold: true, drill: 'cash' }),
+      rowHtml('   Less: Cash Cost of Goods Sold (FIFO)', (c) => -c.cashCogs, { color: 'var(--danger)', drill: 'cash' }),
+      rowHtml('   = True Cash Sales Gross Profit', (c) => c.cashGp, { bold: true, color: 'var(--green)', drill: 'cash' }),
+      rowHtml('B. Installment Sales Revenue (Cash-Equiv SRP)', (c) => c.instRev, { drill: 'installment' }),
+      rowHtml('   Less: Est. Installment Unit COGS', (c) => -c.instCogs, { color: 'var(--danger)', drill: 'installment' }),
+      rowHtml('   = Installment Merchandising Gross Profit', (c) => c.instGp, { color: 'var(--green)', drill: 'installment' }),
+      rowHtml('   Add: Accrued Interest Income (Monthly Earned, Gross)', (c) => c.accruedInt, { color: 'var(--green)', drill: 'accrued_interest' }),
+      rowHtml('   Add: Late Payment Penalties Collected', (c) => c.penalties, { color: 'var(--green)', drill: 'penalties' }),
+      rowHtml('   Less: Early-Payment Rebates (2.5% Auto-Detected)', (c) => -c.detectedRebates, { color: '#f59e0b', drill: 'rebates_detected' }),
+      rowHtml(`   Less: Monthly Bad Debt Provision (${(pnl.badDebtPct * 100).toFixed(1)}% New Prin.)`, (c) => -c.badDebt, { color: '#f59e0b', drill: 'installment' }),
+      rowHtml('C. Total Consolidated Gross Contribution (A + B)', (c) => c.totalGrossContrib, { bold: true, drill: 'cash' }),
+      rowHtml('D. Less: Operating Expenses', (c) => -c.expenses, { color: 'var(--danger)', drill: 'expenses' }),
+      rowHtml('E. REAL CONSOLIDATED NET INCOME (Accrual Method)', (c) => c.realAccrualNet, { bold: true, autoColor: true, drill: 'expenses' }),
+      rowHtml('Memo: Period Repo Loss vs. Orig. Cost (Reserve Check — Covered Inside Bad Debt)', (c) => -c.repoCostLossPeriod, { color: '#f59e0b', drill: 'repo_loss', drillMode: 'period' }),
+      rowHtml('Reference: Net Income (Cash-Collected Interest Basis)', (c) => c.realCashInterestNet, { bold: true, color: 'var(--gold-bright)', drill: 'cash_interest' }),
+      rowHtml('Memo: AB Web "Gross Sales" (Cash Inflow = DP + Cash + Coll)', (c) => c.abWebCashInflow, { color: 'var(--muted)', drill: 'cash' }),
     ].join('');
 
     if (noteEl) {
-      noteEl.innerHTML = `<strong>Auditor Note on AB Web Differences:</strong> AB Web's dashboard labels <strong>Downpayments + Cash Sales + Installment Collections</strong> (${fmtCurrency(tot.abWebCashInflow)}) as <em>"GROSS SALES"</em> — that is actually <strong>Total Cash Inflow</strong>, not Revenue (it double-counts installment principal). Above is the proper Income Statement separating <strong>Cash Sales Revenue</strong>, <strong>FIFO COGS</strong>, <strong>Financing Income</strong>, and <strong>Operating Expenses</strong>.`;
+      noteEl.innerHTML = `<strong>Unified Audit Note:</strong> <strong>FINANCE &amp; P&amp;L</strong> now uses the exact same accrual &amp; 2.5% rebate-adjusted engine as <strong>SALES → Consolidated P&amp;L</strong> (${start} → ${end}). Real Accrual Net Income = <strong style="color:${activeCol.realAccrualNet >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(activeCol.realAccrualNet)}</strong> (vs. AB Web Cash Inflow of ${fmtCurrency(activeCol.abWebCashInflow)}, which includes installment principal return).`;
     }
   }
 
-  document.querySelector('#financeBranchTable tbody').innerHTML = data.byBranch
-    .map((b) => `
-      <tr>
-        <td><strong>${b.branchName}</strong></td>
-        <td>${fmtCurrency(b.collections)}</td>
-        <td style="color:var(--green);">${fmtCurrency(b.financingIncome)}</td>
-        <td style="color:var(--danger);">${fmtCurrency(b.expenses)}</td>
-        <td><strong style="color:${b.netCashFlow >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(b.netCashFlow)}</strong></td>
-      </tr>`)
+  document.querySelector('#financeBranchTable tbody').innerHTML = ['br-molave', 'br-tambulig', 'br-bonifacio']
+    .map((bid) => {
+      const c = pnl.byBranch[bid];
+      const names = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+      const cashNetFlow = c.abWebCashInflow - c.expenses;
+      return `
+        <tr>
+          <td><strong>${names[bid]}</strong></td>
+          <td>${fmtCurrency(c.collections)}</td>
+          <td style="color:var(--green);">${fmtCurrency(c.realAccrualNet)}<div class="small muted">GP: ${fmtCurrency(c.totalGrossContrib)}</div></td>
+          <td style="color:var(--danger);">${fmtCurrency(c.expenses)}</td>
+          <td><strong style="color:${cashNetFlow >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(cashNetFlow)}</strong></td>
+        </tr>`;
+    })
     .join('');
 
-  document.querySelector('#financeExpenseTypeTable tbody').innerHTML = data.expensesByType.length
-    ? data.expensesByType
-        .map((e) => `<tr><td>${e.expenseType}</td><td><strong>${fmtCurrency(e.amount)}</strong></td></tr>`)
-        .join('')
-    : '<tr><td colspan="2" class="muted">No expenses synced for this date range yet.</td></tr>';
+  // Upgraded Expenses by Category × Branch + Prior Period MoM Variance
+  const expCatMap = new Map();
+  const ensureCat = (cat) => {
+    const k = String(cat || 'General').trim() || 'General';
+    if (!expCatMap.has(k)) {
+      expCatMap.set(k, { expenseType: k, 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, total: 0, prev: 0 });
+    }
+    return expCatMap.get(k);
+  };
+  for (const e of expRowsCur) {
+    const row = ensureCat(e.expense_type);
+    const amt = Number(e.amount) || 0;
+    if (row[e.branch_id] != null) row[e.branch_id] += amt;
+    row.total += amt;
+  }
+  for (const e of expRowsPrev) {
+    const row = ensureCat(e.expense_type);
+    row.prev += Number(e.amount) || 0;
+  }
+  const expMatrix = Array.from(expCatMap.values())
+    .filter((r) => r.total > 0 || r.prev > 0)
+    .sort((a, b) => b.total - a.total);
+  state.finExpenseMatrix = { rows: expMatrix, prevRange };
 
-  document.querySelector('#financePaymentsTable tbody').innerHTML = data.recentPayments.length
-    ? data.recentPayments
+  const gpBase = Math.max(1, Number(activeCol.totalGrossContrib) || 0);
+  const expTbody = document.querySelector('#financeExpenseTypeTable tbody');
+  if (expTbody) {
+    expTbody.innerHTML = expMatrix.length
+      ? expMatrix
+          .map((e) => {
+            const diff = e.total - e.prev;
+            const pctChange = e.prev > 0 ? (diff / e.prev) * 100 : (e.total > 0 ? 100 : 0);
+            const isSpike = (e.prev > 0 && diff / e.prev >= 0.25 && diff >= 500) || (e.prev === 0 && e.total >= 1500);
+            const gpPct = activeCol.totalGrossContrib > 0 ? `${((e.total / gpBase) * 100).toFixed(1)}% GP` : '';
+            const varHtml = isSpike
+              ? `<span style="color:#fca5a5;font-weight:700;">▲ +${e.prev > 0 ? `${pctChange.toFixed(0)}%` : fmtCurrency(diff)} Spike</span>`
+              : e.prev > 0
+                ? `<span style="color:${diff <= 0 ? 'var(--green)' : '#cbd5e1'};">${diff >= 0 ? '+' : '−'}${Math.abs(pctChange).toFixed(0)}%</span>`
+                : '<span class="muted">New</span>';
+            return `
+              <tr class="sales-drill-cell" data-drill-kind="expense_category" data-drill-branch="${branchId || 'ALL'}" data-drill-label="Expense: ${e.expenseType.replace(/"/g, '&quot;')}" data-drill-mode="${e.expenseType.replace(/"/g, '&quot;')}" style="cursor:pointer;" title="Click to view itemized ${e.expenseType} vouchers">
+                <td><strong style="text-decoration:underline dotted;">${e.expenseType}</strong></td>
+                <td>${fmtCurrency(e['br-molave'])}</td>
+                <td>${fmtCurrency(e['br-tambulig'])}</td>
+                <td>${fmtCurrency(e['br-bonifacio'])}</td>
+                <td style="color:var(--danger);"><strong>${fmtCurrency(e.total)}</strong></td>
+                <td class="muted">${fmtCurrency(e.prev)}</td>
+                <td>${varHtml}${gpPct ? `<div class="small muted">${gpPct}</div>` : ''}</td>
+              </tr>`;
+          })
+          .join('')
+      : '<tr><td colspan="7" class="muted">No expenses synced for this date range yet.</td></tr>';
+  }
+
+  document.querySelector('#financePaymentsTable tbody').innerHTML = payRowsCur.length
+    ? payRowsCur
+        .slice(0, 60)
         .map((p) => `
           <tr>
             <td>${p.payment_date}</td>
-            <td>${p.branch_name}</td>
-            <td><strong>${p.customer_name}</strong><div class="small muted">${p.account_no}</div></td>
+            <td>${p.branch_name || ''}</td>
+            <td><strong>${p.customer_name || ''}</strong><div class="small muted">${p.account_no || ''}</div></td>
             <td><strong>${fmtCurrency(p.amount)}</strong></td>
             <td>${fmtCurrency(p.principal)}</td>
             <td style="color:var(--green);">${fmtCurrency(p.interest)}</td>
@@ -9730,23 +11915,31 @@ async function loadFinance() {
         .join('')
     : '<tr><td colspan="6" class="muted">No payments synced yet (click Sync Now).</td></tr>';
 
-  document.querySelector('#financeExpensesTable tbody').innerHTML = data.recentExpenses.length
-    ? data.recentExpenses
+  document.querySelector('#financeExpensesTable tbody').innerHTML = expRowsCur.length
+    ? expRowsCur
+        .slice(0, 80)
         .map((e) => `
           <tr>
             <td>${e.expense_date}</td>
-            <td>${e.branch_name}</td>
-            <td>${e.expense_type}</td>
-            <td>${e.particular}</td>
+            <td>${e.branch_name || ''}</td>
+            <td>${e.expense_type || ''}</td>
+            <td>${e.particular || ''}</td>
             <td style="color:var(--danger);"><strong>${fmtCurrency(e.amount)}</strong></td>
           </tr>`)
         .join('')
     : '<tr><td colspan="5" class="muted">No expenses synced yet (click Sync Now).</td></tr>';
 }
 
-async function loadReceivables() {
+async function loadReceivables(forceRefresh = false) {
   const branchId = document.getElementById('globalBranch').value;
-  state.receivables = await api(`/api/receivables/summary?branchId=${branchId}`);
+  if (!forceRefresh && state.receivables && state._recLoadedBranch === branchId && Date.now() - (state._recLoadedAt || 0) < 120000) {
+    return;
+  }
+  state.receivables = await api(`/api/receivables/summary?branchId=${branchId}${forceRefresh ? '&refresh=1' : ''}`);
+  state._recLoadedBranch = branchId;
+  state._recLoadedAt = Date.now();
+  state._recPastDueLimit = 100;
+  state._recInstLimit = 100;
   renderReceivables();
 }
 
@@ -9884,20 +12077,60 @@ function clearOfflineSyncPending(kind) {
 async function flushOfflineSyncQueue() {
   if (!IS_STATIC_GH || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
   const token = localStorage.getItem('bs_gh_pub_token');
-  if (!token) return;
   let pending = {};
   try { pending = JSON.parse(localStorage.getItem('ab_pending_sync_v1') || '{}'); } catch {}
   if (pending.followups) {
     try {
-      await pushBranchFollowupsToGh(getLocalBranchFollowups(), token);
+      const localF = getLocalBranchFollowups();
+      const mergedF = await syncFollowupMutationWithWorker((remote) => {
+        remote.followups = mergeTimestampedMap(remote.followups, localF.followups);
+        remote.repoVerified = mergeTimestampedMap(remote.repoVerified, localF.repoVerified);
+        remote.paymentAudits = mergeTimestampedMap(remote.paymentAudits, localF.paymentAudits);
+        remote.followupAudits = mergeTimestampedMap(remote.followupAudits, localF.followupAudits);
+        remote.targetFulfilled = mergeTimestampedMap(remote.targetFulfilled, localF.targetFulfilled);
+        remote.callLogs = mergeTimestampedMap(remote.callLogs, localF.callLogs);
+        if (Array.isArray(localF.auditFindings)) {
+          const seen = new Map((remote.auditFindings || []).map((x) => [x.id, x]));
+          for (const item of localF.auditFindings) {
+            if (item?.id && (!seen.has(item.id) || entryTsMs(item) >= entryTsMs(seen.get(item.id)))) seen.set(item.id, item);
+          }
+          remote.auditFindings = Array.from(seen.values());
+        }
+      }, localF);
       clearOfflineSyncPending('followups');
-    } catch {}
+      if (token) pushBranchFollowupsToGh(mergedF, token).catch(() => {});
+    } catch {
+      if (token) {
+        try {
+          await pushBranchFollowupsToGh(getLocalBranchFollowups(), token);
+          clearOfflineSyncPending('followups');
+        } catch {}
+      }
+    }
   }
   if (pending.quotas) {
     try {
-      await pushBranchQuotasToGh(getLocalBranchQuotas(), token);
+      const localQ = getLocalBranchQuotas();
+      const remoteRaw = await fetchWorkerState('branch_quotas', true).catch(() => null);
+      const nextQ = remoteRaw && typeof remoteRaw === 'object'
+        ? {
+            updatedAt: new Date().toISOString(),
+            months: mergeQuotaMonths(remoteRaw.months, localQ.months),
+            visibleMonths: { ...(remoteRaw.visibleMonths || {}), ...(localQ.visibleMonths || {}) },
+          }
+        : localQ;
+      await putWorkerState('branch_quotas', nextQ);
+      saveLocalBranchQuotas(nextQ);
       clearOfflineSyncPending('quotas');
-    } catch {}
+      if (token) pushBranchQuotasToGh(nextQ, token).catch(() => {});
+    } catch {
+      if (token) {
+        try {
+          await pushBranchQuotasToGh(getLocalBranchQuotas(), token);
+          clearOfflineSyncPending('quotas');
+        } catch {}
+      }
+    }
   }
 }
 
@@ -10159,6 +12392,162 @@ function isMonthVisibleToStaff(targetYm, quotasObj) {
   return targetYm === QUOTA_STAFF_MIN_MONTH;
 }
 
+function renderAdminCallSummary(ym) {
+  const panel = document.getElementById('adminCallSummaryPanel');
+  if (!panel) return;
+  if (state.userRole !== 'ADMIN' || !state.quotasData) {
+    panel.classList.add('hidden');
+    panel.innerHTML = '';
+    return;
+  }
+  panel.classList.remove('hidden');
+
+  const periodMode = state._adminCallSummaryPeriod || 'MONTH';
+  const callLogs = state.followupsData?.callLogs || {};
+  const branches = [
+    { id: 'br-molave', name: 'Molave' },
+    { id: 'br-tambulig', name: 'Tambulig' },
+    { id: 'br-bonifacio', name: 'Bonifacio' },
+  ];
+
+  const matchPeriod = (log) => {
+    if (!log) return false;
+    const dt = String(log.date || (log.at ? log.at.slice(0, 10) : '')).slice(0, 10);
+    if (periodMode === 'TODAY') return dt === todayStr;
+    if (periodMode === 'MONTH') return !dt || dt.startsWith(ym);
+    return true;
+  };
+
+  // Build account sets per branch for Target/Actual Due (current month) and Aged (pastDues)
+  const targetAccts = { 'br-molave': new Set(), 'br-tambulig': new Set(), 'br-bonifacio': new Set() };
+  const agedAccts = { 'br-molave': new Set(), 'br-tambulig': new Set(), 'br-bonifacio': new Set() };
+
+  const [yNum, mNum] = ym.split('-').map(Number);
+  for (const inst of state.quotasData.installments || []) {
+    if (!targetAccts[inst.branch_id]) continue;
+    const st = String(inst.status || '').toLowerCase();
+    if (st === 'paid' || st === 'fully paid' || st === 'closed' || st === 'repo' || Number(inst.balance) <= 0) continue;
+    const sDate = String(inst.sale_date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(sDate) || sDate.slice(0, 7) >= ym) continue;
+    const [sy, sm] = sDate.split('-').map(Number);
+    const monthsDiff = (yNum - sy) * 12 + (mNum - sm);
+    const term = Math.max(1, Number(inst.term) || 6);
+    if (monthsDiff >= 1 && monthsDiff <= term) {
+      const acct = String(inst.account_no || inst.customer_name || '').trim();
+      if (acct) targetAccts[inst.branch_id].add(`${inst.branch_id}::${acct}`);
+    }
+  }
+  for (const pd of state.quotasData.pastDues || []) {
+    if (!agedAccts[pd.branch_id]) continue;
+    const acct = String(pd.account_no || pd.customer_name || '').trim();
+    if (acct) agedAccts[pd.branch_id].add(`${pd.branch_id}::${acct}`);
+  }
+
+  const statsByBranch = branches.map((b) => {
+    const tSet = targetAccts[b.id];
+    const aSet = agedAccts[b.id];
+    let tContacted = 0, tCalls = 0, tSms = 0;
+    let aContacted = 0, aCalls = 0, aSms = 0;
+
+    for (const ck of tSet) {
+      const log = callLogs[ck];
+      if (!matchPeriod(log)) continue;
+      const cc = log.callCount != null ? (Number(log.callCount) || 0) : (Number(log.count) || 0);
+      const sc = Number(log.smsCount) || 0;
+      if (cc > 0 || sc > 0) {
+        tContacted++;
+        tCalls += cc;
+        tSms += sc;
+      }
+    }
+    for (const ck of aSet) {
+      const log = callLogs[ck];
+      if (!matchPeriod(log)) continue;
+      const cc = log.callCount != null ? (Number(log.callCount) || 0) : (Number(log.count) || 0);
+      const sc = Number(log.smsCount) || 0;
+      if (cc > 0 || sc > 0) {
+        aContacted++;
+        aCalls += cc;
+        aSms += sc;
+      }
+    }
+    return {
+      ...b,
+      tTotal: tSet.size,
+      tContacted,
+      tCalls,
+      tSms,
+      aTotal: aSet.size,
+      aContacted,
+      aCalls,
+      aSms,
+    };
+  });
+
+  const tot = statsByBranch.reduce((a, r) => ({
+    tTotal: a.tTotal + r.tTotal,
+    tContacted: a.tContacted + r.tContacted,
+    tCalls: a.tCalls + r.tCalls,
+    tSms: a.tSms + r.tSms,
+    aTotal: a.aTotal + r.aTotal,
+    aContacted: a.aContacted + r.aContacted,
+    aCalls: a.aCalls + r.aCalls,
+    aSms: a.aSms + r.aSms,
+  }), { tTotal: 0, tContacted: 0, tCalls: 0, tSms: 0, aTotal: 0, aContacted: 0, aCalls: 0, aSms: 0 });
+
+  panel.innerHTML = `
+    <div class="sub-panel" style="padding:10px 12px;border-left:3px solid var(--gold);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div>
+          <strong style="color:var(--gold-bright);font-size:12.5px;">📞 CI Calls &amp; Texts Summary — Target/Actual &amp; Aged Accounts (Admin Only)</strong>
+          <div class="small muted">Tracks CI 📞 calls and 💬 texts logged in the portal (syncs live via Cloudflare D1 &amp; <code>branch-followups.json</code>).</div>
+        </div>
+        <select id="adminCallPeriodSelect" style="width:auto;padding:4px 8px;font-size:11.5px;">
+          <option value="TODAY" ${periodMode === 'TODAY' ? 'selected' : ''}>Today (${todayStr})</option>
+          <option value="MONTH" ${periodMode === 'MONTH' ? 'selected' : ''}>This Month (${ym})</option>
+          <option value="ALL" ${periodMode === 'ALL' ? 'selected' : ''}>All Logged</option>
+        </select>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table" style="font-size:11.5px;">
+          <thead>
+            <tr>
+              <th>Branch</th>
+              <th>Target / Actual Contacted</th>
+              <th>Target 📞 / 💬</th>
+              <th>Aged Accounts Contacted</th>
+              <th>Aged 📞 / 💬</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${statsByBranch.map((r) => `
+              <tr>
+                <td><strong>${r.name}</strong></td>
+                <td><strong>${r.tContacted}</strong> / ${r.tTotal}</td>
+                <td><span style="color:#8ecfb0;">📞 ${r.tCalls}</span> • <span style="color:#d6be7a;">💬 ${r.tSms}</span></td>
+                <td><strong>${r.aContacted}</strong> / ${r.aTotal}</td>
+                <td><span style="color:#8ecfb0;">📞 ${r.aCalls}</span> • <span style="color:#d6be7a;">💬 ${r.aSms}</span></td>
+              </tr>
+            `).join('')}
+            <tr style="background:rgba(212,175,55,0.10);font-weight:700;">
+              <td>TOTAL</td>
+              <td>${tot.tContacted} / ${tot.tTotal}</td>
+              <td><span style="color:#8ecfb0;">📞 ${tot.tCalls}</span> • <span style="color:#d6be7a;">💬 ${tot.tSms}</span></td>
+              <td>${tot.aContacted} / ${tot.aTotal}</td>
+              <td><span style="color:#8ecfb0;">📞 ${tot.aCalls}</span> • <span style="color:#d6be7a;">💬 ${tot.aSms}</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('adminCallPeriodSelect')?.addEventListener('change', (e) => {
+    state._adminCallSummaryPeriod = e.target.value;
+    renderAdminCallSummary(ym);
+  });
+}
+
 function renderQuotas() {
   const data = state.quotasData;
   const kpiEl = document.getElementById('quotaKpiGrid');
@@ -10172,13 +12561,13 @@ function renderQuotas() {
   const visWrap = document.getElementById('quotaMonthVisibleWrap');
   const visChk = document.getElementById('quotaMonthVisibleChk');
   let ym = mEl?.value || todayStr.slice(0, 7);
-  if (IS_STATIC_GH && isAdmin && !state._histInstLoaded) {
-    const cutoffYm = new Date(Date.now() - 400 * 86400000).toISOString().slice(0, 7);
+  if (activeQuotaSubTab === 'calls') renderAdminCallSummary(ym);
+  if (IS_STATIC_GH && isAdmin && !ghBundleCache?._historyInstLoaded) {
+    const cutoffYm = (data?._instCutoff || new Date(Date.now() - 100 * 86400000).toISOString().slice(0, 10)).slice(0, 7);
     if (ym < cutoffYm) {
-      state._histInstLoaded = true;
-      getGhChunk('history-installments').then((d) => {
-        if (d?.historyInstallments?.length && state.quotasData?.installments) {
-          state.quotasData.installments = [...state.quotasData.installments, ...d.historyInstallments];
+      ensureGhChunk(ghBundleCache, 'history-installments').then(() => {
+        if (state.quotasData && ghBundleCache?.allInstallments) {
+          state.quotasData.installments = ghBundleCache.allInstallments;
           renderQuotas();
         }
       }).catch(() => {});
@@ -10581,7 +12970,10 @@ function renderQuotas() {
         <div class="q-poster-wrap" style="background:#11161d;color:#f8fafc;border-radius:12px;padding:16px;border:1px solid #2b3441;">
           ${posterHtml}
         </div>
-        ${canEditTargets ? `<div style="display:flex;justify-content:flex-end;margin-top:6px;"><button type="button" class="secondary q-edit-toggle-btn" style="padding:3px 8px;font-size:11px;min-height:0;">✏️ Edit Target</button></div>` : ''}
+        <div style="display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap;margin-top:6px;">
+          <button type="button" class="secondary q-final-report-btn" data-branch="${b.id}" style="padding:3px 9px;font-size:11px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;">🏆 Final Report</button>
+          ${canEditTargets ? `<button type="button" class="secondary q-edit-toggle-btn" style="padding:3px 8px;font-size:11px;min-height:0;">✏️ Edit Target</button>` : ''}
+        </div>
 
         ${(() => {
           const brPastDues = (data.pastDues || []).filter((pd) => pd.branch_id === b.id && Number(pd.balance) > 0);
@@ -10647,6 +13039,12 @@ function renderQuotas() {
             `).join('');
 
           return `
+            ${promisesDueToday > 0 ? `
+              <button type="button" class="secondary q-ptp-today-btn" data-branch="${b.id}" style="width:100%;margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-radius:10px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.5);color:#fde68a;font-size:11.5px;font-weight:800;min-height:0;cursor:pointer;text-align:left;">
+                <span>🔔 ${promisesDueToday} Promise${promisesDueToday === 1 ? '' : 's'} to Pay Due Today</span>
+                <span style="font-size:10.5px;color:#fff;">Call / SMS ›</span>
+              </button>
+            ` : ''}
             <div class="q-ap-wrap" style="margin-top:10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border-soft);padding:8px 10px;">
               <button type="button" class="secondary q-ap-toggle" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:6px;padding:2px 0;background:transparent;border:none;color:#dfd09b;font-size:12px;font-weight:700;min-height:0;text-align:left;cursor:pointer;">
                 <span><span class="q-ap-caret">▸</span> 📋 CI Action Plan (${daysLeft}d left)</span>
@@ -10759,6 +13157,12 @@ function renderQuotas() {
     });
   });
 
+  cardsEl.querySelectorAll('.q-final-report-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openQuotaFinalReportModal(btn.dataset.branch, ym);
+    });
+  });
+
   cardsEl.querySelectorAll('.q-edit-toggle-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const drawer = btn.closest('.quota-branch-card')?.querySelector('.q-edit-drawer');
@@ -10767,6 +13171,13 @@ function renderQuotas() {
       btn.textContent = hidden ? '✏️ Edit' : 'Done';
     });
   });
+
+  cardsEl.querySelectorAll('.q-ptp-today-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openQuotaFollowUpModal(btn.dataset.branch, 'PROMISES_TODAY');
+    });
+  });
+  if (typeof renderAdminActionAlerts === 'function') renderAdminActionAlerts();
 
   cardsEl.querySelectorAll('.q-followup-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -10907,6 +13318,7 @@ function renderQuotas() {
   }
   updateQuotaSummaryBadge();
   if (activeQuotaSubTab === 'summary') renderQuotaCiSummary();
+  if (activeQuotaSubTab === 'calls') renderAdminCallSummary(ym);
   if (activeQuotaSubTab === 'audit') renderQuotaAuditCommand();
 }
 
@@ -10919,37 +13331,60 @@ let ciSummarySearch = '';
 function updateQuotaSummaryBadge() {
   const badge = document.getElementById('quotaSummaryBadge');
   const auditBadge = document.getElementById('quotaAuditBadge');
+  const notifyDot = document.getElementById('quotaToolsNotifyDot');
+  const role = state.userRole || 'ADMIN';
+  const isAuditCapable = role === 'ADMIN' || role === 'AUDITOR';
+  const openF = (state.followupsData?.auditFindings || []).filter((f) => f.status !== 'RESOLVED').length;
   if (auditBadge) {
-    const openF = (state.followupsData?.auditFindings || []).filter((f) => f.status !== 'RESOLVED').length;
     auditBadge.textContent = String(openF);
     auditBadge.classList.toggle('hidden', openF === 0);
   }
-  if (!badge || !state.quotasData) return;
-  const fuLog = getFollowUpLog();
-  const auditMap = state.followupsData?.followupAudits || {};
-  const isStaffBranch = !['ADMIN', 'AUDITOR'].includes(state.userRole || 'ADMIN') && state.userBranchId;
   let pending = 0;
-  for (const pd of state.quotasData.pastDues || []) {
-    if (Number(pd.balance) <= 0) continue;
-    if (isStaffBranch && pd.branch_id !== state.userBranchId) continue;
-    const ak = `${pd.branch_id}::${pd.account_no || pd.customer_name}`;
-    if (getFollowUpEntry(fuLog, ak) && !auditMap[ak]?.verified) pending++;
+  if (state.quotasData) {
+    const fuLog = getFollowUpLog();
+    const auditMap = state.followupsData?.followupAudits || {};
+    const isStaffBranch = !isAuditCapable && state.userBranchId;
+    for (const pd of state.quotasData.pastDues || []) {
+      if (Number(pd.balance) <= 0) continue;
+      if (isStaffBranch && pd.branch_id !== state.userBranchId) continue;
+      const ak = `${pd.branch_id}::${pd.account_no || pd.customer_name}`;
+      if (getFollowUpEntry(fuLog, ak) && !auditMap[ak]?.verified) pending++;
+    }
+    if (badge) {
+      badge.textContent = String(pending);
+      badge.classList.toggle('hidden', pending === 0);
+    }
   }
-  badge.textContent = String(pending);
-  badge.classList.toggle('hidden', pending === 0);
+  if (notifyDot) {
+    notifyDot.classList.toggle('hidden', !(isAuditCapable && (openF > 0 || pending > 0)));
+  }
 }
 
 function setQuotaSubTab(sub) {
-  activeQuotaSubTab = sub === 'summary' ? 'summary' : sub === 'audit' ? 'audit' : 'quotas';
-  document.querySelectorAll('.q-subtab-btn').forEach((btn) => {
+  const role = state.userRole || 'ADMIN';
+  const isAdmin = role === 'ADMIN';
+  const isAuditCapable = isAdmin || role === 'AUDITOR';
+  activeQuotaSubTab = sub === 'summary'
+    ? 'summary'
+    : (sub === 'calls' && isAdmin)
+      ? 'calls'
+      : (sub === 'audit' && isAuditCapable)
+        ? 'audit'
+        : 'quotas';
+  document.querySelectorAll('.quota-tool-btn').forEach((btn) => {
     const on = btn.dataset.qsub === activeQuotaSubTab;
     btn.classList.toggle('active', on);
-    btn.classList.toggle('secondary', !on);
+    btn.setAttribute('aria-expanded', String(on));
   });
   document.getElementById('quotaSubViewQuotas')?.classList.toggle('hidden', activeQuotaSubTab !== 'quotas');
   document.getElementById('quotaSubViewSummary')?.classList.toggle('hidden', activeQuotaSubTab !== 'summary');
+  document.getElementById('quotaSubViewCalls')?.classList.toggle('hidden', activeQuotaSubTab !== 'calls');
   document.getElementById('quotaSubViewAudit')?.classList.toggle('hidden', activeQuotaSubTab !== 'audit');
   if (activeQuotaSubTab === 'summary') renderQuotaCiSummary();
+  if (activeQuotaSubTab === 'calls') {
+    const ym = document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+    renderAdminCallSummary(ym);
+  }
   if (activeQuotaSubTab === 'audit') renderQuotaAuditCommand();
 }
 
@@ -11314,9 +13749,33 @@ function exportAuditReportPdf(ym, scorecards, findings) {
   doc.save(`AB-Gadgetz-Audit-Risk-Report-${ym}.pdf`);
 }
 
-document.getElementById('quotaSubTabs')?.addEventListener('click', (e) => {
-  const btn = e.target.closest('.q-subtab-btn');
-  if (btn?.dataset.qsub) setQuotaSubTab(btn.dataset.qsub);
+const quotaToolsMenuBtn = document.getElementById('quotaToolsMenuBtn');
+const quotaToolsMenu = document.getElementById('quotaToolsMenu');
+function setQuotaToolsMenuOpen(open) {
+  if (!quotaToolsMenu || !quotaToolsMenuBtn) return;
+  if (open) {
+    const rect = quotaToolsMenuBtn.getBoundingClientRect();
+    const alignRight = rect.left > window.innerWidth / 2;
+    quotaToolsMenu.style.left = alignRight ? 'auto' : '0';
+    quotaToolsMenu.style.right = alignRight ? '0' : 'auto';
+  }
+  quotaToolsMenu.classList.toggle('hidden', !open);
+  quotaToolsMenuBtn.setAttribute('aria-expanded', String(open));
+}
+quotaToolsMenuBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setQuotaToolsMenuOpen(quotaToolsMenu?.classList.contains('hidden'));
+});
+document.addEventListener('click', (e) => {
+  if (quotaToolsMenu && !quotaToolsMenu.classList.contains('hidden') && !quotaToolsMenu.contains(e.target) && !quotaToolsMenuBtn?.contains(e.target)) {
+    setQuotaToolsMenuOpen(false);
+  }
+});
+document.querySelectorAll('.quota-tool-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (btn.dataset.qsub) setQuotaSubTab(btn.dataset.qsub);
+    setQuotaToolsMenuOpen(false);
+  });
 });
 
 function renderQuotaCiSummary() {
@@ -12136,15 +14595,45 @@ function bindContactActionListeners(containerEl, onUpdated) {
   });
 }
 
+function matchesPersonQuery(rawQ, fields = {}) {
+  const q = String(rawQ || '').trim().toLowerCase();
+  if (!q) return true;
+  const texts = [fields.name, fields.acct, fields.orderNo, fields.barangay, fields.unit, fields.phone];
+  if (texts.some((v) => String(v || '').toLowerCase().includes(q))) return true;
+  const qDigits = q.replace(/\D/g, '');
+  if (qDigits.length >= 3) {
+    const pDigits = String(fields.phone || '').replace(/\D/g, '');
+    if (pDigits) {
+      const qLocal = /^639\d+/.test(qDigits) ? `0${qDigits.slice(2)}` : qDigits;
+      const pLocal = /^639\d{9,}$/.test(pDigits) ? `0${pDigits.slice(2)}` : pDigits;
+      if (pDigits.includes(qDigits) || pLocal.includes(qLocal)) return true;
+    }
+  }
+  return false;
+}
+
 function renderQuotaFollowUpList() {
   const listEl = document.getElementById('quotaFollowUpList');
   const subEl = document.getElementById('quotaFollowUpSub');
   const headerEl = document.getElementById('quotaFollowUpActionHeader');
   if (!listEl || !state.quotasData) return;
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
-  const q = (document.getElementById('quotaFollowUpSearch')?.value || '').trim().toLowerCase();
+  const q = (document.getElementById('quotaFollowUpSearch')?.value || '').trim();
+  document.getElementById('quotaFollowUpClearSearchBtn')?.classList.toggle('hidden', !q);
   const tierFilter = activeFollowUpTier || '1-44';
   const log = getFollowUpLog();
+
+  const paidTodayByAcct = new Map();
+  const paidTodayByName = new Map();
+  for (const p of state.quotasData.payments || []) {
+    if (p.branch_id !== activeFollowUpBranchId || String(p.payment_date || '').slice(0, 10) !== todayStr) continue;
+    const amt = Number(p.amount) || 0;
+    if (amt <= 0) continue;
+    const ak = String(p.account_no || '').trim().toUpperCase();
+    const nk = String(p.customer_name || '').trim().toUpperCase();
+    if (ak) paidTodayByAcct.set(ak, (paidTodayByAcct.get(ak) || 0) + amt);
+    if (nk) paidTodayByName.set(nk, (paidTodayByName.get(nk) || 0) + amt);
+  }
 
   let rows = (state.quotasData.pastDues || []).filter((pd) => pd.branch_id === activeFollowUpBranchId && Number(pd.balance) > 0);
   const agingCounts = { '3-before': 0, '1-day': 0, '1-44': 0, '45+': 0 };
@@ -12160,15 +14649,21 @@ function renderQuotaFollowUpList() {
     const ak = `${r.branch_id}::${r.account_no || r.customer_name}`;
     const ent = getFollowUpEntry(log, ak);
     if (ent?.promiseDate) promisesCount++;
-    return { ...r, _acctKey: ak, _fuEntry: ent };
+    const akUpper = String(r.account_no || '').trim().toUpperCase();
+    const nmUpper = String(r.customer_name || '').trim().toUpperCase();
+    const paidToday = (akUpper ? paidTodayByAcct.get(akUpper) : 0) || (nmUpper ? paidTodayByName.get(nmUpper) : 0) || 0;
+    return { ...r, _acctKey: ak, _fuEntry: ent, _paidToday: paidToday };
   });
 
   const pillsEl = document.getElementById('quotaFollowUpAgingPills');
+  const promisesDueTodayCount = rows.filter((r) => Boolean(r._fuEntry?.promiseDate && r._fuEntry.promiseDate <= todayStr)).length;
   const priorityCount = rows.filter((r) => (r._fuEntry?.promiseDate && r._fuEntry.promiseDate <= todayStr) || (r.rawDays >= 0 && r.rawDays <= 44)).length;
   const contactedTodayCount = rows.filter((r) => r._fuEntry?.date === todayStr).length;
+  const paidTodayCount = rows.filter((r) => r._paidToday > 0).length;
   if (pillsEl) {
     const overallCount = rows.filter((r) => r.rawDays >= 1).length;
     const pillDefs = [
+      ...(promisesDueTodayCount > 0 ? [['PROMISES_TODAY', `🔔 Due Today (${promisesDueTodayCount})`]] : []),
       ['PRIORITY', `🎯 Priority Today (${priorityCount})`],
       ['3-before', `3 Days Before Due (${agingCounts['3-before']})`],
       ['1-day', `1 Day Due (${agingCounts['1-day']})`],
@@ -12182,7 +14677,13 @@ function renderQuotaFollowUpList() {
         const active = tierFilter === val;
         return `<button type="button" class="secondary q-aging-pill" data-tier="${val}" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;cursor:pointer;${active ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">${label}</button>`;
       })
-      .join('') + `<span style="margin-left:auto;font-size:11px;color:#8ecfb0;font-weight:700;padding:3px 6px;">Today: ${contactedTodayCount} / ${priorityCount || rows.length} contacted</span>`;
+      .join('')
+      + (paidTodayCount > 0 ? `<button type="button" id="quotaFollowUpHidePaidBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;cursor:pointer;${state._fuHidePaidToday ? 'border-color:rgba(77,158,122,0.7);background:rgba(77,158,122,0.2);color:#8ecfb0;font-weight:700;' : 'border-color:rgba(77,158,122,0.45);color:#8ecfb0;'}">${state._fuHidePaidToday ? `Showing Unpaid Only (${paidTodayCount} Paid Hidden)` : `Hide Paid Today (${paidTodayCount})`}</button>` : '')
+      + `<span style="margin-left:auto;font-size:11px;color:#8ecfb0;font-weight:700;padding:3px 6px;">Today: ${contactedTodayCount} / ${priorityCount || rows.length} contacted</span>`;
+    pillsEl.querySelector('#quotaFollowUpHidePaidBtn')?.addEventListener('click', () => {
+      state._fuHidePaidToday = !state._fuHidePaidToday;
+      renderQuotaFollowUpList();
+    });
     pillsEl.querySelectorAll('.q-aging-pill').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeFollowUpTier = btn.dataset.tier || '1-44';
@@ -12191,6 +14692,7 @@ function renderQuotaFollowUpList() {
     });
   }
 
+  const allRowsForBranch = rows;
   if (tierFilter === 'PRIORITY') {
     rows = rows
       .filter((r) => (r._fuEntry?.promiseDate && r._fuEntry.promiseDate <= todayStr) || (r.rawDays >= 0 && r.rawDays <= 44))
@@ -12208,19 +14710,32 @@ function renderQuotaFollowUpList() {
     rows = rows.filter((r) => r.rawDays >= 1 && r.rawDays <= 44);
   } else if (tierFilter === '45+') {
     rows = rows.filter((r) => r.rawDays >= 45);
+  } else if (tierFilter === 'PROMISES_TODAY') {
+    rows = rows.filter((r) => Boolean(r._fuEntry?.promiseDate && r._fuEntry.promiseDate <= todayStr));
   } else if (tierFilter === 'PROMISES') {
     rows = rows.filter((r) => Boolean(r._fuEntry?.promiseDate));
   } else if (tierFilter === 'ALL') {
     rows = rows.filter((r) => r.rawDays >= 1);
   }
 
+  if (state._fuHidePaidToday) {
+    rows = rows.filter((r) => !(r._paidToday > 0));
+  }
+
+  let fallbackAcrossAllCount = 0;
   if (q) {
-    rows = rows.filter((r) =>
-      String(r.customer_name || '').toLowerCase().includes(q) ||
-      String(r.barangay || '').toLowerCase().includes(q) ||
-      String(r.account_no || '').toLowerCase().includes(q) ||
-      String(r.unit || '').toLowerCase().includes(q)
-    );
+    const fuMatch = (r) => matchesPersonQuery(q, {
+      name: r.customer_name,
+      acct: r.account_no,
+      orderNo: r.order_no,
+      phone: r.contact_no,
+      barangay: r.barangay,
+      unit: r.unit,
+    });
+    rows = rows.filter(fuMatch);
+    if (!rows.length && tierFilter !== 'MATCH_ALL') {
+      fallbackAcrossAllCount = allRowsForBranch.filter(fuMatch).length;
+    }
   }
 
   const tierOrderMap = { '3-before': 0, '1-44': 1, '45+': 2 };
@@ -12290,11 +14805,14 @@ function renderQuotaFollowUpList() {
         });
         const dayColor = r.effDays <= 30 ? '#dfd09b' : r.effDays <= 60 ? '#d8b47c' : '#e29a9a';
         const safeNoteAttr = String(fuEnt?.note || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+        const paidBadgeHtml = r._paidToday > 0
+          ? `<span style="margin-left:6px;padding:1px 7px;border-radius:999px;background:rgba(77,158,122,0.22);border:1px solid rgba(77,158,122,0.55);color:#8ecfb0;font-size:10.5px;font-weight:700;">✓ Paid Today ${fmtCurrency(r._paidToday)}</span>`
+          : '';
         return `${groupHeaderHtml}
-          <div style="background:${contactedToday ? 'rgba(77,158,122,0.08)' : '#151b23'};border:1px solid ${promiseDue ? 'rgba(214,190,122,0.6)' : (contactedToday ? 'rgba(77,158,122,0.5)' : '#28313e')};border-radius:10px;padding:10px 12px;min-width:0;max-width:100%;box-sizing:border-box;overflow:hidden;">
+          <div style="background:${r._paidToday > 0 ? 'rgba(77,158,122,0.10)' : contactedToday ? 'rgba(77,158,122,0.08)' : '#151b23'};border:1px solid ${r._paidToday > 0 ? 'rgba(77,158,122,0.65)' : promiseDue ? 'rgba(214,190,122,0.6)' : (contactedToday ? 'rgba(77,158,122,0.5)' : '#28313e')};border-radius:10px;padding:10px 12px;min-width:0;max-width:100%;box-sizing:border-box;overflow:hidden;">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;min-width:0;">
               <div style="min-width:0;flex:1 1 0;overflow:hidden;">
-                <strong style="font-size:13.5px;color:#e2e8f0;">${r.customer_name || 'Customer'}</strong>
+                <strong style="font-size:13.5px;color:#e2e8f0;">${r.customer_name || 'Customer'}</strong>${paidBadgeHtml}
                 <div class="small muted">Order: <strong style="color:#cbd5e1;">${r.release_date || '—'}</strong> • ${r.account_no || ''} • ${r.barangay || '—'}</div>
                 <div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;">${r.unit || ''}</div>
                 <div style="font-size:10.5px;font-weight:600;color:#d6be7a;margin-top:3px;">Action: ${r.tierAction}</div>
@@ -12330,7 +14848,12 @@ function renderQuotaFollowUpList() {
           </div>
         `;
       }).join('')
-    : '<div class="muted small" style="padding:12px;">No matching past-due accounts found.</div>';
+    : `<div class="muted small" style="padding:12px;">No matching past-due accounts found in this filter.${fallbackAcrossAllCount > 0 ? ` <button type="button" id="quotaFollowUpShowAllMatchesBtn" class="secondary" style="margin-left:6px;padding:3px 9px;font-size:11px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;">Show ${fallbackAcrossAllCount} match${fallbackAcrossAllCount === 1 ? '' : 'es'} across all groups</button>` : ''}</div>`;
+
+  listEl.querySelector('#quotaFollowUpShowAllMatchesBtn')?.addEventListener('click', () => {
+    activeFollowUpTier = 'MATCH_ALL';
+    renderQuotaFollowUpList();
+  });
 
   bindContactActionListeners(listEl, renderQuotaFollowUpList);
 
@@ -12754,6 +15277,21 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
   const repoVerifiedMap = state.followupsData?.repoVerified || {};
   const paymentAuditsMap = state.followupsData?.paymentAudits || {};
 
+  const searchableKinds = ['daily_cash', 'daily_target', 'cash', 'target'];
+  const searchWrap = document.getElementById('quotaDrillSearchWrap');
+  const searchInp = document.getElementById('quotaDrillSearch');
+  const searchKey = `${branchId}:${kind}:${ym}`;
+  state._quotaDrillRenderFn = null;
+  if (searchWrap && searchInp) {
+    const showSearch = searchableKinds.includes(kind);
+    searchWrap.classList.toggle('hidden', !showSearch);
+    if (showSearch && state._lastQuotaDrillKey !== searchKey) {
+      searchInp.value = '';
+    }
+    state._lastQuotaDrillKey = searchKey;
+    document.getElementById('quotaDrillClearSearchBtn')?.classList.toggle('hidden', !(searchInp.value || '').trim());
+  }
+
   if (kind === 'daily_schedule') {
     const sched = computeMonthlyDailySchedule(branchId, ym, row);
     const remQuota = Math.max(0, sched.monthlyQuota - sched.mtdColl);
@@ -12945,13 +15483,18 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       formulaEl.querySelector('.q-modal-day-next')?.addEventListener('click', () => { shiftQuotaDay(1, ym); renderQuotas(); openQuotaDrillModal(branchId, 'daily_cash', ym, row); });
     }
     const renderDailyCashBody = () => {
-      const list = cashFilter === 'REB' ? enrichedPays.filter((p) => p._reb > 0) : cashFilter === 'PEN' ? enrichedPays.filter((p) => p._pen > 0) : enrichedPays;
+      const q = (document.getElementById('quotaDrillSearch')?.value || '').trim();
+      document.getElementById('quotaDrillClearSearchBtn')?.classList.toggle('hidden', !q);
+      const matchedPays = q ? enrichedPays.filter((p) => matchesPersonQuery(q, { name: p.customer_name, acct: p.account_no, phone: p._phone })) : enrichedPays;
+      const mRebCount = matchedPays.filter((p) => p._reb > 0).length;
+      const mPenCount = matchedPays.filter((p) => p._pen > 0).length;
+      const list = cashFilter === 'REB' ? matchedPays.filter((p) => p._reb > 0) : cashFilter === 'PEN' ? matchedPays.filter((p) => p._pen > 0) : matchedPays;
       bodyEl.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
           <div style="display:flex;gap:5px;flex-wrap:wrap;">
-            <button type="button" class="secondary q-cash-fbtn" data-cf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${enrichedPays.length})</button>
-            <button type="button" class="secondary q-cash-fbtn" data-cf="REB" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'REB' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Rebates (${rebCount})</button>
-            <button type="button" class="secondary q-cash-fbtn" data-cf="PEN" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'PEN' ? 'border-color:rgba(176,91,91,0.65);background:rgba(176,91,91,0.18);color:#e29a9a;font-weight:700;' : ''}">Penalties (${penCount})</button>
+            <button type="button" class="secondary q-cash-fbtn" data-cf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${matchedPays.length})</button>
+            <button type="button" class="secondary q-cash-fbtn" data-cf="REB" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'REB' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Rebates (${mRebCount})</button>
+            <button type="button" class="secondary q-cash-fbtn" data-cf="PEN" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'PEN' ? 'border-color:rgba(176,91,91,0.65);background:rgba(176,91,91,0.18);color:#e29a9a;font-weight:700;' : ''}">Penalties (${mPenCount})</button>
           </div>
           <button type="button" id="qToggleCallAuditBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;${showCallAudit ? 'border-color:rgba(214,190,122,0.55);color:#dfd09b;' : ''}">${showCallAudit ? 'Hide Call Audit' : '📞 Call Audit'}</button>
         </div>
@@ -13004,6 +15547,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         });
       }
     };
+    state._quotaDrillRenderFn = renderDailyCashBody;
     renderDailyCashBody();
   } else if (kind === 'daily_target') {
     const selDay = getQuotaSelectedDay(ym);
@@ -13029,12 +15573,17 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     }
     let targetFilter = state._targetDrillFilter || 'UNPAID';
     const renderDailyTargetBody = () => {
-      const list = targetFilter === 'PAID' ? paidItems : targetFilter === 'ALL' ? [...unpaidItems, ...paidItems] : unpaidItems;
+      const q = (document.getElementById('quotaDrillSearch')?.value || '').trim();
+      document.getElementById('quotaDrillClearSearchBtn')?.classList.toggle('hidden', !q);
+      const matchFn = (it) => matchesPersonQuery(q, { name: it.customer, acct: it.acct, phone: it.contactNo });
+      const uMatched = q ? unpaidItems.filter(matchFn) : unpaidItems;
+      const pMatched = q ? paidItems.filter(matchFn) : paidItems;
+      const list = targetFilter === 'PAID' ? pMatched : targetFilter === 'ALL' ? [...uMatched, ...pMatched] : uMatched;
       bodyEl.innerHTML = `
         <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${unpaidItems.length})</button>
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid (${paidItems.length})</button>
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${items.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${uMatched.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid (${pMatched.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${uMatched.length + pMatched.length})</button>
         </div>
         ${list.length ? `
           <div style="display:grid;gap:6px;">
@@ -13059,11 +15608,19 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
               const callBtn = it.contactNo
                 ? renderContactActionGroup({ phone: it.contactNo, ck, smsText, isAuditor: state.userRole === 'AUDITOR', compact: true })
                 : '';
+              const cLog = (state.followupsData?.callLogs || {})[ck];
+              const cCalls = cLog ? (cLog.callCount != null ? (Number(cLog.callCount) || 0) : (Number(cLog.count) || 0)) : 0;
+              const cSms = cLog ? (Number(cLog.smsCount) || 0) : 0;
+              const cWho = cLog?.byRole ? ` • ${cLog.byRole}` : '';
+              const cWhen = cLog?.at ? ` ${fmtTime(cLog.at)}` : (cLog?.date ? ` ${cLog.date}` : '');
+              const cStatusBadge = (cCalls > 0 || cSms > 0)
+                ? `<span style="color:#8ecfb0;font-weight:700;"> • ${cCalls > 0 ? `📞${cCalls}` : ''}${cCalls > 0 && cSms > 0 ? ' ' : ''}${cSms > 0 ? `💬${cSms}` : ''}${cWho}${cWhen}</span>`
+                : (cLog?.cleared ? `<span style="color:#fbbf24;"> • Cleared${cWho}${cWhen}</span>` : '');
               return `
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;background:#151b23;border:1px solid ${it.isPaid ? 'rgba(77,158,122,0.45)' : '#28313e'};">
                 <div style="min-width:0;flex:1;">
                   <div style="font-size:12px;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${it.customer}</div>
-                  <div class="small muted">${it.acct} • Due: <strong style="color:#dfd09b;">${fmtCurrency(it.dueAmt)}</strong>${!it.isPaid && it.paidAmt > 0 ? ` • <span style="color:#8ecfb0;">Partial Paid: ${fmtWhole(it.paidAmt)}</span>` : ''}${it.days !== 0 ? ` • ${fmtDelay(it.days)}` : ''}</div>
+                  <div class="small muted">${it.acct} • Due: <strong style="color:#dfd09b;">${fmtCurrency(it.dueAmt)}</strong>${!it.isPaid && it.paidAmt > 0 ? ` • <span style="color:#8ecfb0;">Partial Paid: ${fmtWhole(it.paidAmt)}</span>` : ''}${it.days !== 0 ? ` • ${fmtDelay(it.days)}` : ''}${cStatusBadge}</div>
                 </div>
                 <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
                   ${callBtn}
@@ -13080,6 +15637,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       bodyEl.querySelectorAll('.q-tgt-filter-btn').forEach((b) => { b.addEventListener('click', () => { targetFilter = b.dataset.tf; state._targetDrillFilter = targetFilter; renderDailyTargetBody(); }); });
       bindContactActionListeners(bodyEl, renderDailyTargetBody);
     };
+    state._quotaDrillRenderFn = renderDailyTargetBody;
     renderDailyTargetBody();
   } else if (kind !== 'target') {
     const contactByAcct = new Map();
@@ -13116,13 +15674,18 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     }
 
     const renderCashBody = () => {
-      const list = cashFilter === 'REB' ? enrichedPays.filter((p) => p._reb > 0) : cashFilter === 'PEN' ? enrichedPays.filter((p) => p._pen > 0) : enrichedPays;
+      const q = (document.getElementById('quotaDrillSearch')?.value || '').trim();
+      document.getElementById('quotaDrillClearSearchBtn')?.classList.toggle('hidden', !q);
+      const matchedPays = q ? enrichedPays.filter((p) => matchesPersonQuery(q, { name: p.customer_name, acct: p.account_no, phone: p._phone })) : enrichedPays;
+      const mRebCount = matchedPays.filter((p) => p._reb > 0).length;
+      const mPenCount = matchedPays.filter((p) => p._pen > 0).length;
+      const list = cashFilter === 'REB' ? matchedPays.filter((p) => p._reb > 0) : cashFilter === 'PEN' ? matchedPays.filter((p) => p._pen > 0) : matchedPays;
       bodyEl.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
           <div style="display:flex;gap:5px;flex-wrap:wrap;">
-            <button type="button" class="secondary q-cash-fbtn" data-cf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${enrichedPays.length})</button>
-            <button type="button" class="secondary q-cash-fbtn" data-cf="REB" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'REB' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Rebates (${rebCount})</button>
-            <button type="button" class="secondary q-cash-fbtn" data-cf="PEN" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'PEN' ? 'border-color:rgba(176,91,91,0.65);background:rgba(176,91,91,0.18);color:#e29a9a;font-weight:700;' : ''}">Penalties (${penCount})</button>
+            <button type="button" class="secondary q-cash-fbtn" data-cf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${matchedPays.length})</button>
+            <button type="button" class="secondary q-cash-fbtn" data-cf="REB" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'REB' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Rebates (${mRebCount})</button>
+            <button type="button" class="secondary q-cash-fbtn" data-cf="PEN" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${cashFilter === 'PEN' ? 'border-color:rgba(176,91,91,0.65);background:rgba(176,91,91,0.18);color:#e29a9a;font-weight:700;' : ''}">Penalties (${mPenCount})</button>
           </div>
           <button type="button" id="qToggleCallAuditBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;${showCallAudit ? 'border-color:rgba(214,190,122,0.55);color:#dfd09b;' : ''}">${showCallAudit ? 'Hide Call Audit' : '📞 Call Audit'}</button>
         </div>
@@ -13185,6 +15748,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         });
       }
     };
+    state._quotaDrillRenderFn = renderCashBody;
     renderCashBody();
   } else if (kind === 'target') {
     const fulfilledMap = state.followupsData?.targetFulfilled || {};
@@ -13193,7 +15757,8 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       const acctRaw = String(p.account_no || p.customer_name || '').trim();
       const acctKey = acctRaw.toUpperCase();
       if (!acctKey) continue;
-      const cur = paidByAcct.get(acctKey) || { account_no: acctRaw, customer_name: p.customer_name || '', paid: 0, rebates: 0, lastDate: '' };
+      const cur = paidByAcct.get(acctKey) || { account_no: acctRaw, customer_name: p.customer_name || '', contact_no: p.contact_no || '', paid: 0, rebates: 0, lastDate: '' };
+      if (!cur.contact_no && p.contact_no) cur.contact_no = p.contact_no;
       cur.paid += Number(p.amount) || 0;
       cur.rebates += Number(p.rebates) || 0;
       if (!cur.lastDate || String(p.payment_date || '') > cur.lastDate) cur.lastDate = String(p.payment_date || '');
@@ -13273,6 +15838,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       items.push({
         acct: pm.account_no,
         customer: pm.customer_name || '',
+        contactNo: pm.contact_no || phoneByAcctM.get(acctKey) || '',
         dueAmt: pm.paid + pm.rebates,
         bal: 0,
         paidAmt: pm.paid,
@@ -13293,12 +15859,17 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     }
     let targetFilter = state._targetDrillFilter || 'UNPAID';
     const renderTargetBody = () => {
-      const list = targetFilter === 'PAID' ? paidItems : targetFilter === 'ALL' ? [...unpaidItems, ...paidItems] : unpaidItems;
+      const q = (document.getElementById('quotaDrillSearch')?.value || '').trim();
+      document.getElementById('quotaDrillClearSearchBtn')?.classList.toggle('hidden', !q);
+      const matchFn = (it) => matchesPersonQuery(q, { name: it.customer, acct: it.acct, phone: it.contactNo });
+      const uMatched = q ? unpaidItems.filter(matchFn) : unpaidItems;
+      const pMatched = q ? paidItems.filter(matchFn) : paidItems;
+      const list = targetFilter === 'PAID' ? pMatched : targetFilter === 'ALL' ? [...uMatched, ...pMatched] : uMatched;
       bodyEl.innerHTML = `
         <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${unpaidItems.length})</button>
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid (${paidItems.length})</button>
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${items.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${uMatched.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid (${pMatched.length})</button>
+          <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${uMatched.length + pMatched.length})</button>
         </div>
         ${list.length ? `
           <div style="display:grid;gap:6px;">
@@ -13323,11 +15894,19 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
               const callBtn = it.contactNo
                 ? renderContactActionGroup({ phone: it.contactNo, ck, smsText, isAuditor: state.userRole === 'AUDITOR', compact: true })
                 : '';
+              const cLog = (state.followupsData?.callLogs || {})[ck];
+              const cCalls = cLog ? (cLog.callCount != null ? (Number(cLog.callCount) || 0) : (Number(cLog.count) || 0)) : 0;
+              const cSms = cLog ? (Number(cLog.smsCount) || 0) : 0;
+              const cWho = cLog?.byRole ? ` • ${cLog.byRole}` : '';
+              const cWhen = cLog?.at ? ` ${fmtTime(cLog.at)}` : (cLog?.date ? ` ${cLog.date}` : '');
+              const cStatusBadge = (cCalls > 0 || cSms > 0)
+                ? `<span style="color:#8ecfb0;font-weight:700;"> • ${cCalls > 0 ? `📞${cCalls}` : ''}${cCalls > 0 && cSms > 0 ? ' ' : ''}${cSms > 0 ? `💬${cSms}` : ''}${cWho}${cWhen}</span>`
+                : (cLog?.cleared ? `<span style="color:#fbbf24;"> • Cleared${cWho}${cWhen}</span>` : '');
               return `
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;background:#151b23;border:1px solid ${it.isPaid ? 'rgba(77,158,122,0.45)' : '#28313e'};">
                 <div style="min-width:0;flex:1;">
                   <div style="font-size:12px;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${it.customer}</div>
-                  <div class="small muted">${it.acct} • Due: <strong style="color:#dfd09b;">${fmtCurrency(it.dueAmt)}</strong>${!it.isPaid && it.paidAmt > 0 ? ` • <span style="color:#8ecfb0;">Partial Paid: ${fmtWhole(it.paidAmt)}</span>` : ''}${it.days !== 0 ? ` • ${fmtDelay(it.days)}` : ''}</div>
+                  <div class="small muted">${it.acct} • Due: <strong style="color:#dfd09b;">${fmtCurrency(it.dueAmt)}</strong>${!it.isPaid && it.paidAmt > 0 ? ` • <span style="color:#8ecfb0;">Partial Paid: ${fmtWhole(it.paidAmt)}</span>` : ''}${it.days !== 0 ? ` • ${fmtDelay(it.days)}` : ''}${cStatusBadge}</div>
                 </div>
                 <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
                   ${callBtn}
@@ -13365,6 +15944,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         });
       });
     };
+    state._quotaDrillRenderFn = renderTargetBody;
     renderTargetBody();
   }
 
@@ -13391,6 +15971,39 @@ document.getElementById('quotaFollowUpModal')?.addEventListener('click', (e) => 
   if (e.target.id === 'quotaFollowUpModal') document.getElementById('quotaFollowUpModal').classList.add('hidden');
 });
 document.getElementById('quotaFollowUpSearch')?.addEventListener('input', renderQuotaFollowUpList);
+document.getElementById('quotaFollowUpSearch')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    document.getElementById('quotaFollowUpSearchBtn')?.click();
+  }
+});
+document.getElementById('quotaFollowUpSearchBtn')?.addEventListener('click', () => {
+  renderQuotaFollowUpList();
+  document.getElementById('quotaFollowUpShowAllMatchesBtn')?.click();
+});
+document.getElementById('quotaFollowUpClearSearchBtn')?.addEventListener('click', () => {
+  const inp = document.getElementById('quotaFollowUpSearch');
+  if (inp) { inp.value = ''; inp.focus(); }
+  if (activeFollowUpTier === 'MATCH_ALL') activeFollowUpTier = '1-44';
+  renderQuotaFollowUpList();
+});
+document.getElementById('quotaDrillSearch')?.addEventListener('input', () => {
+  if (typeof state._quotaDrillRenderFn === 'function') state._quotaDrillRenderFn();
+});
+document.getElementById('quotaDrillSearch')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    document.getElementById('quotaDrillSearchBtn')?.click();
+  }
+});
+document.getElementById('quotaDrillSearchBtn')?.addEventListener('click', () => {
+  if (typeof state._quotaDrillRenderFn === 'function') state._quotaDrillRenderFn();
+});
+document.getElementById('quotaDrillClearSearchBtn')?.addEventListener('click', () => {
+  const inp = document.getElementById('quotaDrillSearch');
+  if (inp) { inp.value = ''; inp.focus(); }
+  if (typeof state._quotaDrillRenderFn === 'function') state._quotaDrillRenderFn();
+});
 
 document.getElementById('quotaPreviewCopyBtn')?.addEventListener('click', async () => {
   if (activeQuotaPreviewCtx) {
@@ -13422,6 +16035,502 @@ document.getElementById('quotaTopCopyBtn')?.addEventListener('click', async () =
 });
 document.getElementById('quotaTopPreviewBtn')?.addEventListener('click', () => {
   if (state._lastQuotaTopCtx) openQuotaPreviewModal(state._lastQuotaTopCtx);
+});
+
+// --- Final Monthly Quota Report (Per-Branch, Mobile Full-Screen Screenshot Ready, Historical) ---
+const qfrState = { ym: '', branchId: 'br-molave', cleanMode: false };
+
+function getQuotaFinalHistoryMap() {
+  const raw = readLocalJson('ab_quota_final_history_v1', {});
+  return raw?.entries && typeof raw.entries === 'object' ? raw.entries : {};
+}
+
+function saveQuotaFinalHistorySnapshot(ym, branchId, snap) {
+  if (!ym || !branchId || !snap) return;
+  const key = `${ym}::${branchId}`;
+  const cur = getQuotaFinalHistoryMap();
+  const prev = cur[key];
+  if (
+    prev &&
+    prev.actRel === snap.actRel &&
+    Math.round(prev.actColl) === Math.round(snap.actColl) &&
+    Math.round(prev.effectiveBomQuota) === Math.round(snap.effectiveBomQuota) &&
+    prev.minRel === snap.minRel &&
+    prev.maxRel === snap.maxRel
+  ) {
+    return;
+  }
+  const next = { ...cur, [key]: { ...snap, savedAt: new Date().toISOString() } };
+  saveCloudKvState('quota_final_history', 'ab_quota_final_history_v1', { entries: next });
+}
+
+function computeBranchMonthlyQuotaReport(data, ym, branchId) {
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const branchName = branchNames[branchId] || branchId;
+  const curYm = todayStr.slice(0, 7);
+  const isFutureMonth = ym > curYm;
+  const isPastMonth = ym < curYm;
+  const isCurMonth = ym === curYm;
+
+  const [ymY, ymM] = String(ym || curYm).split('-').map(Number);
+  const targetYmIdx = (ymY || 2026) * 12 + ((ymM || 1) - 1);
+  const monthTargets = (data?.quotas?.months && data.quotas.months[ym]) || {};
+  const t = monthTargets[branchId] || {};
+  const ws = (data?.webSummaries || {})[branchId] || {};
+
+  const a = {
+    relCount: 0, relPrincipal: 0, relFinanced: 0, rel46: 0, rel712: 0,
+    collAmount: 0, collCount: 0, penaltiesAmount: 0, rebatesAmount: 0,
+    detectedRebateCredit: 0, repoCount: 0, repoAmount: 0, repoMonthlyDed: 0,
+    schedMonthlyDue: 0, activeBomCount: 0,
+  };
+
+  for (const i of data?.installments || []) {
+    if (i.branch_id !== branchId) continue;
+    const sd = String(i.sale_date || '');
+    const dt = sd.slice(0, 7);
+    const term = Number(i.term) || 0;
+    if (!isFutureMonth && dt === ym) {
+      const prin = Number(i.principal_amount) || 0;
+      const fin = Number(i.amount) || 0;
+      a.relCount++;
+      a.relPrincipal += prin;
+      a.relFinanced += fin;
+      if (term >= 4 && term <= 6) a.rel46 += fin;
+      else if (term >= 7 && term <= 12) a.rel712 += fin;
+    } else if (dt && dt < ym && term > 0) {
+      const [iy, im] = dt.split('-').map(Number);
+      if (iy && im && iy * 12 + (im - 1) + term >= targetYmIdx) {
+        a.activeBomCount++;
+        a.schedMonthlyDue += Number(i.monthly) || 0;
+      }
+    }
+  }
+
+  const pdByAcct = new Map((data?.pastDues || []).map((pd) => [`${pd.branch_id}::${String(pd.account_no || '').trim()}`, pd]));
+  const rebMap = buildRebateMap(data?.payments || []);
+  for (const p of (isFutureMonth ? [] : (data?.payments || []))) {
+    if (p.branch_id !== branchId || String(p.payment_date || '').slice(0, 7) !== ym) continue;
+    a.collCount++;
+    a.collAmount += Number(p.amount) || 0;
+    a.penaltiesAmount += Number(p.penalties) || 0;
+    a.rebatesAmount += Number(p.rebates) || 0;
+    a.detectedRebateCredit += rebMap.get(p) || 0;
+  }
+
+  const instByAcct = new Map();
+  for (const inst of data?.installments || []) {
+    const k = `${inst.branch_id || ''}::${String(inst.account_no || '').trim().toUpperCase()}`;
+    if (inst.account_no && !instByAcct.has(k)) instByAcct.set(k, inst);
+  }
+  const amortOverrides = getRepoAmortOverrides();
+  for (const r of data?.repos || []) {
+    if (r.branch_id !== branchId || String(r.repo_date || '').slice(0, 7) !== ym) continue;
+    a.repoCount++;
+    a.repoAmount += Number(r.amount) || 0;
+    const { ciAmort } = resolveRepoCiAmortization(r, pdByAcct, instByAcct, amortOverrides);
+    a.repoMonthlyDed += ciAmort;
+  }
+
+  const allMonthKeysDesc = Object.keys(data?.quotas?.months || {}).filter((m) => m < ym).sort((x, y) => y.localeCompare(x));
+  const savedCiCount = Number(t.ciCount) > 0 ? parseInt(t.ciCount, 10) : 0;
+  let prevCiCount = 0;
+  if (!savedCiCount) {
+    for (const pm of allMonthKeysDesc) {
+      const c = parseInt(data?.quotas?.months?.[pm]?.[branchId]?.ciCount, 10) || 0;
+      if (c > 0) { prevCiCount = c; break; }
+    }
+  }
+  const ciCount = Math.max(1, savedCiCount || prevCiCount || 1);
+  const savedMinRel = Number(t.minRelease) || 0;
+  const savedMaxRel = Number(t.maxRelease) || 0;
+  const autoRel = (savedMinRel <= 0 || savedMaxRel <= 0) ? computeAutoSuggestReleases(branchId, ym, ciCount, data) : null;
+  let minRel = savedMinRel > 0 ? savedMinRel : (autoRel?.sugMin || 0);
+  let maxRel = savedMaxRel > 0 ? savedMaxRel : (autoRel?.sugMax || 0);
+  const isEstRel = (savedMinRel <= 0 && minRel > 0) || (savedMaxRel <= 0 && maxRel > 0);
+
+  const savedBomQuota = Number(t.bomQuota) || 0;
+  const realSchedQuota = Number(a.schedMonthlyDue.toFixed(2));
+  const live46 = Number(ws.bal4to6) || 0;
+  const live712 = Number(ws.bal7to12) || 0;
+  const liveTot = live46 + live712;
+  const share46 = liveTot > 0 ? live46 / liveTot : 0.5;
+  const estBom46 = isCurMonth && liveTot > 0 ? Math.max(0, Math.round(live46 + a.collAmount * share46 - a.rel46)) : 0;
+  const estBom712 = isCurMonth && liveTot > 0 ? Math.max(0, Math.round(live712 + a.collAmount * (1 - share46) - a.rel712)) : 0;
+  const estBomQ = realSchedQuota > 0 ? realSchedQuota : Number((estBom46 * 0.275 + estBom712 * 0.11).toFixed(2));
+  let rawBomQuota = savedBomQuota > 0 ? savedBomQuota : estBomQ;
+  let repoDed = Math.round(a.repoMonthlyDed || 0);
+  let effectiveBomQuota = rawBomQuota > 0 ? Math.max(0, rawBomQuota - repoDed) : 0;
+  let rebateCredit = Math.round(a.detectedRebateCredit || 0);
+  let actColl = a.collAmount;
+  let collForQuota = actColl + rebateCredit;
+  let actRel = a.relCount;
+  let relPrincipal = a.relPrincipal;
+  let relFinanced = a.relFinanced;
+  let collCount = a.collCount;
+  let penaltiesAmount = a.penaltiesAmount;
+  let repoCount = a.repoCount;
+  let fromArchivedSnapshot = false;
+
+  // Historical fallback: if an older closed month has no live payments/releases in bundle, use archived snapshot if available
+  const histMap = getQuotaFinalHistoryMap();
+  const archived = histMap[`${ym}::${branchId}`];
+  if (isPastMonth && actColl <= 0 && actRel <= 0 && archived && (archived.actColl > 0 || archived.actRel > 0)) {
+    minRel = Number(archived.minRel) || minRel;
+    maxRel = Number(archived.maxRel) || maxRel;
+    rawBomQuota = Number(archived.rawBomQuota) || rawBomQuota;
+    repoDed = Number(archived.repoDed) || 0;
+    effectiveBomQuota = Number(archived.effectiveBomQuota) || Math.max(0, rawBomQuota - repoDed);
+    actColl = Number(archived.actColl) || 0;
+    rebateCredit = Number(archived.rebateCredit) || 0;
+    collForQuota = Number(archived.collForQuota) || (actColl + rebateCredit);
+    actRel = Number(archived.actRel) || 0;
+    relPrincipal = Number(archived.relPrincipal) || 0;
+    relFinanced = Number(archived.relFinanced) || 0;
+    collCount = Number(archived.collCount) || 0;
+    penaltiesAmount = Number(archived.penaltiesAmount) || 0;
+    repoCount = Number(archived.repoCount) || 0;
+    fromArchivedSnapshot = true;
+  } else if (isPastMonth && (actColl > 0 || actRel > 0)) {
+    saveQuotaFinalHistorySnapshot(ym, branchId, {
+      ym, branchId, minRel, maxRel, ciCount, rawBomQuota, repoDed, effectiveBomQuota,
+      actRel, relPrincipal, relFinanced, actColl, collCount, rebateCredit, collForQuota,
+      penaltiesAmount, repoCount,
+    });
+  }
+
+  const isEstBom = savedBomQuota <= 0 && estBomQ > 0 && !fromArchivedSnapshot;
+  const hitQuota = effectiveBomQuota > 0 && collForQuota >= effectiveBomQuota;
+  const hitMax = maxRel > 0 && actRel >= maxRel;
+  const hitMin = minRel > 0 && actRel >= minRel;
+  const collPct = effectiveBomQuota > 0 ? (collForQuota / effectiveBomQuota) * 100 : 0;
+  const collDiff = collForQuota - effectiveBomQuota;
+  const commRate = (hitQuota && hitMax) ? 0.005 : (hitQuota && hitMin) ? 0.0035 : 0;
+  const branchCommission = actColl * commRate;
+  const perCiCommission = branchCommission / ciCount;
+
+  let verdictClass = 'missed';
+  let verdictTitle = 'QUOTA NOT HIT';
+  let verdictSub = 'No Incentives Qualified';
+  if (isFutureMonth) {
+    verdictClass = 'pending';
+    verdictTitle = 'UPCOMING MONTH';
+    verdictSub = 'Target period has not started yet';
+  } else if (hitQuota && hitMax) {
+    verdictClass = 'hit-max';
+    verdictTitle = 'QUOTA & MAX RELEASE HIT';
+    verdictSub = 'Qualified for 0.50% Maximum Incentive Tier';
+  } else if (hitQuota && hitMin) {
+    verdictClass = 'hit-min';
+    verdictTitle = 'QUOTA & MIN RELEASE HIT';
+    verdictSub = 'Qualified for 0.35% Minimum Incentive Tier';
+  } else {
+    const misses = [];
+    if (effectiveBomQuota <= 0) misses.push('Collection Quota not set');
+    else if (!hitQuota) misses.push(`Collection short by ${fmtCurrency(Math.abs(collDiff))}`);
+    if (minRel <= 0) misses.push('Min Release target not set');
+    else if (!hitMin) misses.push(`Releases short by ${fmtNum(minRel - actRel)} order${minRel - actRel === 1 ? '' : 's'}`);
+    verdictSub = misses.length ? misses.join(' • ') : 'No Incentives Qualified';
+  }
+
+  const monthLabel = ymY && ymM
+    ? new Date(Date.UTC(ymY, ymM - 1, 1)).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+    : ym;
+
+  return {
+    ym, monthLabel, branchId, branchName, ciCount,
+    isPastMonth, isCurMonth, isFutureMonth, fromArchivedSnapshot,
+    minRel, maxRel, isEstRel, rawBomQuota, repoDed, effectiveBomQuota, isEstBom,
+    actRel, relPrincipal, relFinanced,
+    actColl, collCount, rebateCredit, collForQuota, penaltiesAmount, repoCount,
+    hitQuota, hitMin, hitMax, collPct, collDiff,
+    commRate, branchCommission, perCiCommission,
+    verdictClass, verdictTitle, verdictSub,
+  };
+}
+
+function getQuotaReportOpenMonths() {
+  const q = state.quotasData?.quotas || {};
+  return Array.from(new Set([
+    QUOTA_STAFF_MIN_MONTH,
+    ...Object.keys(q.visibleMonths || {}),
+    ...Object.keys(q.months || {}),
+  ])).filter((mo) => mo >= QUOTA_STAFF_MIN_MONTH && isMonthVisibleToStaff(mo, q)).sort();
+}
+
+function renderQuotaFinalReportModal() {
+  const modal = document.getElementById('quotaFinalReportModal');
+  const cardEl = document.getElementById('quotaFinalReportCard');
+  const monthLblEl = document.getElementById('qfrMonthLabel');
+  const tabsEl = document.getElementById('qfrBranchTabs');
+  const prevBtn = document.getElementById('qfrPrevMonthBtn');
+  const nextBtn = document.getElementById('qfrNextMonthBtn');
+  const cleanBtn = document.getElementById('qfrCleanToggleBtn');
+  const exitCleanBtn = document.getElementById('qfrExitCleanBtn');
+  if (!modal || !cardEl) return;
+
+  const isAdmin = state.userRole === 'ADMIN';
+  const branchDefs = [
+    { id: 'br-molave', name: 'Molave' },
+    { id: 'br-tambulig', name: 'Tambulig' },
+    { id: 'br-bonifacio', name: 'Bonifacio' },
+  ];
+  const allowedBranches = (!isAdmin && state.userBranchId)
+    ? branchDefs.filter((b) => b.id === state.userBranchId)
+    : branchDefs;
+  if (!allowedBranches.some((b) => b.id === qfrState.branchId)) {
+    qfrState.branchId = allowedBranches[0]?.id || 'br-molave';
+  }
+  const ym = qfrState.ym || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  qfrState.ym = ym;
+
+  if (IS_STATIC_GH && isAdmin && !ghBundleCache?._historyInstLoaded && state.quotasData) {
+    const cutoffYm = (state.quotasData?._instCutoff || new Date(Date.now() - 100 * 86400000).toISOString().slice(0, 10)).slice(0, 7);
+    if (ym < cutoffYm) {
+      ensureGhChunk(ghBundleCache, 'history-installments').then(() => {
+        if (state.quotasData && ghBundleCache?.allInstallments) {
+          state.quotasData.installments = ghBundleCache.allInstallments;
+          if (!modal.classList.contains('hidden')) renderQuotaFinalReportModal();
+        }
+      }).catch(() => {});
+    }
+  }
+
+  const r = computeBranchMonthlyQuotaReport(state.quotasData || {}, ym, qfrState.branchId);
+  if (monthLblEl) monthLblEl.textContent = r.monthLabel;
+
+  if (!isAdmin) {
+    const openMonths = getQuotaReportOpenMonths();
+    if (prevBtn) prevBtn.disabled = !openMonths.some((m) => m < ym);
+    if (nextBtn) nextBtn.disabled = !openMonths.some((m) => m > ym);
+  } else {
+    if (prevBtn) prevBtn.disabled = false;
+    if (nextBtn) nextBtn.disabled = false;
+  }
+
+  if (tabsEl) {
+    tabsEl.classList.toggle('hidden', allowedBranches.length <= 1);
+    tabsEl.innerHTML = allowedBranches.map((b) => `
+      <button type="button" class="qfr-branch-pill ${b.id === qfrState.branchId ? 'active' : ''}" data-qfr-branch="${b.id}">${b.name}</button>
+    `).join('');
+    tabsEl.querySelectorAll('.qfr-branch-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        qfrState.branchId = btn.dataset.qfrBranch;
+        renderQuotaFinalReportModal();
+      });
+    });
+  }
+
+  modal.classList.toggle('qfr-clean', qfrState.cleanMode);
+  if (exitCleanBtn) exitCleanBtn.classList.toggle('hidden', !qfrState.cleanMode);
+  if (cleanBtn) cleanBtn.textContent = qfrState.cleanMode ? '↩ Controls' : '📸 Screenshot View';
+
+  const statusTag = r.isPastMonth
+    ? `<span class="qfr-pill neutral">FINAL CLOSED${r.fromArchivedSnapshot ? ' • ARCHIVED' : ''}</span>`
+    : r.isCurMonth
+      ? `<span class="qfr-pill neutral" style="color:#fde68a;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.14);">MTD AS OF ${todayStr}</span>`
+      : `<span class="qfr-pill neutral">UPCOMING</span>`;
+
+  const collBarPct = Math.min(100, Math.max(0, r.collPct));
+  const collBarColor = r.hitQuota ? 'linear-gradient(90deg,#10b981,#34d399)' : 'linear-gradient(90deg,#f59e0b,#ef4444)';
+  const relDenom = r.maxRel > 0 ? r.maxRel : (r.minRel > 0 ? r.minRel : 1);
+  const relBarPct = Math.min(100, Math.max(0, (r.actRel / relDenom) * 100));
+  const relBarColor = r.hitMax ? 'linear-gradient(90deg,#10b981,#34d399)' : r.hitMin ? 'linear-gradient(90deg,#38bdf8,#34d399)' : 'linear-gradient(90deg,#f59e0b,#ef4444)';
+  const relPillHtml = r.hitMax
+    ? '<span class="qfr-pill hit">✓ MAX HIT (0.50%)</span>'
+    : r.hitMin
+      ? '<span class="qfr-pill hit" style="color:#7dd3fc;border-color:rgba(56,189,248,0.5);background:rgba(56,189,248,0.16);">✓ MIN HIT (0.35%)</span>'
+      : '<span class="qfr-pill miss">✕ BELOW MIN</span>';
+  const collPillHtml = r.effectiveBomQuota <= 0
+    ? '<span class="qfr-pill neutral">NOT SET</span>'
+    : r.hitQuota
+      ? `<span class="qfr-pill hit">✓ HIT (${r.collPct.toFixed(1)}%)</span>`
+      : `<span class="qfr-pill miss">✕ MISSED (${r.collPct.toFixed(1)}%)</span>`;
+
+  const verdictIcon = r.verdictClass === 'hit-max' ? '🏆' : r.verdictClass === 'hit-min' ? '✅' : r.verdictClass === 'pending' ? '📅' : '❌';
+  const verdictColor = r.verdictClass === 'hit-max' ? '#6ee7b7' : r.verdictClass === 'hit-min' ? '#7dd3fc' : r.verdictClass === 'pending' ? '#cbd5e1' : '#fca5a5';
+  const ratePctLabel = r.commRate > 0 ? `${(r.commRate * 100).toFixed(2)}%` : '0.00% (No Incentives)';
+  const relStatusLine = r.hitMax
+    ? `+${fmtNum(r.actRel - r.maxRel)} over Max Target`
+    : r.hitMin
+      ? `${fmtNum(Math.max(0, r.maxRel - r.actRel))} order${r.maxRel - r.actRel === 1 ? '' : 's'} away from Max (0.50%)`
+      : r.minRel > 0
+        ? `Short by ${fmtNum(r.minRel - r.actRel)} order${r.minRel - r.actRel === 1 ? '' : 's'} to reach Min`
+        : 'Release target not set';
+
+  cardEl.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:10px;margin-bottom:11px;border-bottom:1px solid rgba(214,190,122,0.32);">
+      <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+        <img src="${LOGO_SQUARE_SRC}" alt="AB Gadgetz" style="width:38px;height:38px;border-radius:10px;object-fit:cover;border:1.5px solid rgba(214,190,122,0.65);flex-shrink:0;" />
+        <div style="min-width:0;">
+          <div style="font-size:9.5px;font-weight:800;letter-spacing:1px;color:#d6be7a;text-transform:uppercase;">AB-GADGETZ • FINAL MONTHLY REPORT</div>
+          <div style="font-size:17px;font-weight:800;color:#ffffff;line-height:1.15;">${r.branchName.toUpperCase()} BRANCH</div>
+          <div style="font-size:12px;font-weight:700;color:#cbd5e1;margin-top:1px;">${r.monthLabel}</div>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0;">
+        ${statusTag}
+        <span style="font-size:10px;font-weight:700;color:#d6be7a;">${r.ciCount} Collector${r.ciCount > 1 ? 's' : ''} (CI)</span>
+      </div>
+    </div>
+
+    <div class="qfr-verdict ${r.verdictClass}">
+      <div style="font-size:16px;font-weight:900;letter-spacing:0.4px;color:${verdictColor};">${verdictIcon} ${r.verdictTitle}</div>
+      <div style="font-size:11.5px;font-weight:600;color:#e2e8f0;margin-top:3px;">${r.verdictSub}</div>
+    </div>
+
+    <div class="qfr-sec">
+      <div class="qfr-sec-head">
+        <span class="qfr-sec-title">1. Collection Quota Qualification</span>
+        ${collPillHtml}
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Initial Monthly Target${r.isEstBom ? ' (Est.)' : ''}</span>
+        <span style="font-weight:700;color:#e2e8f0;">${r.rawBomQuota > 0 ? fmtCurrency(r.rawBomQuota) : 'Not set'}</span>
+      </div>
+      ${r.repoDed > 0 ? `
+        <div class="qfr-kv-row">
+          <span style="color:#94a3b8;">Less: Same-Month Repo Ded. (${fmtNum(r.repoCount)} unit${r.repoCount === 1 ? '' : 's'})</span>
+          <span style="font-weight:700;color:#dfd09b;">−${fmtCurrency(r.repoDed)}</span>
+        </div>` : ''}
+      <div class="qfr-kv-row" style="border-bottom:1px dashed #253040;padding-bottom:6px;margin-bottom:4px;">
+        <span style="font-weight:700;color:#cbd5e1;">Final Target Quota</span>
+        <span style="font-weight:800;color:#ffffff;">${r.effectiveBomQuota > 0 ? fmtCurrency(r.effectiveBomQuota) : 'Not set'}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Actual Cash Collected (${fmtNum(r.collCount)} pmts)</span>
+        <span style="font-weight:700;color:#86efac;">${fmtCurrency(r.actColl)}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Plus: 2.5% On-Time Rebate Credit</span>
+        <span style="font-weight:700;color:#86efac;">+${fmtCurrency(r.rebateCredit)}</span>
+      </div>
+      <div class="qfr-kv-row total">
+        <span style="color:#f8fafc;">Total Credited to Quota</span>
+        <span style="color:${r.hitQuota ? '#6ee7b7' : '#fde68a'};">${fmtCurrency(r.collForQuota)}</span>
+      </div>
+      <div class="qfr-bar-track"><div class="qfr-bar-fill" style="width:${collBarPct.toFixed(1)}%;background:${collBarColor};"></div></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;gap:6px;flex-wrap:wrap;">
+        <span style="font-weight:700;color:${r.hitQuota ? '#86efac' : '#fca5a5'};">${r.effectiveBomQuota > 0 ? (r.collDiff >= 0 ? `+${fmtCurrency(r.collDiff)} Over Target` : `${fmtCurrency(Math.abs(r.collDiff))} Short of Target`) : 'Set target to evaluate'}</span>
+        ${r.penaltiesAmount > 0 ? `<span style="color:#94a3b8;font-size:10px;">Penalties: ${fmtCurrency(r.penaltiesAmount)} (excl.)</span>` : ''}
+      </div>
+    </div>
+
+    <div class="qfr-sec">
+      <div class="qfr-sec-head">
+        <span class="qfr-sec-title">2. Installment Release Qualification</span>
+        ${relPillHtml}
+      </div>
+      <div class="qfr-rel-grid">
+        <div class="qfr-rel-box">
+          <div class="qfr-rel-box-lbl">Min (0.35%)</div>
+          <div class="qfr-rel-box-val">${r.minRel > 0 ? fmtNum(r.minRel) : '—'}</div>
+        </div>
+        <div class="qfr-rel-box">
+          <div class="qfr-rel-box-lbl">Max (0.50%)</div>
+          <div class="qfr-rel-box-val">${r.maxRel > 0 ? fmtNum(r.maxRel) : '—'}</div>
+        </div>
+        <div class="qfr-rel-box" style="border-color:${r.hitMin ? 'rgba(52,211,153,0.5)' : 'rgba(248,113,113,0.45)'};">
+          <div class="qfr-rel-box-lbl">Actual</div>
+          <div class="qfr-rel-box-val" style="color:${r.hitMin ? '#6ee7b7' : '#fde68a'};">${fmtNum(r.actRel)}</div>
+        </div>
+      </div>
+      <div class="qfr-bar-track"><div class="qfr-bar-fill" style="width:${relBarPct.toFixed(1)}%;background:${relBarColor};"></div></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;gap:6px;flex-wrap:wrap;">
+        <span style="font-weight:700;color:${r.hitMin ? '#86efac' : '#fca5a5'};">${relStatusLine}</span>
+        <span style="color:#94a3b8;font-size:10.5px;">Principal: ${fmtCurrency(r.relPrincipal)}</span>
+      </div>
+    </div>
+
+    <div class="qfr-incentive-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+        <span style="font-size:10.5px;font-weight:800;letter-spacing:0.6px;color:#f3e2a2;text-transform:uppercase;">3. Final Incentive Qualification</span>
+        <span style="font-size:11px;font-weight:800;color:${r.commRate > 0 ? '#6ee7b7' : '#fca5a5'};">${ratePctLabel}</span>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11px;margin-bottom:7px;padding-bottom:7px;border-bottom:1px dashed rgba(214,190,122,0.28);">
+        <span style="font-weight:700;color:${r.hitQuota ? '#86efac' : '#fca5a5'};">${r.hitQuota ? '✓' : '✕'} Collection Quota</span>
+        <span style="font-weight:700;color:${r.hitMin ? '#86efac' : '#fca5a5'};">${r.hitMax ? '✓ Max Release' : r.hitMin ? '✓ Min Release' : '✕ Min Release'}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#cbd5e1;">Branch Incentive (on Cash Collected)</span>
+        <span style="font-size:14px;font-weight:900;color:${r.branchCommission > 0 ? '#6ee7b7' : '#94a3b8'};">${fmtCurrency(r.branchCommission)}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#cbd5e1;">Per Collector Share (÷ ${r.ciCount} CI${r.ciCount > 1 ? 's' : ''})</span>
+        <span style="font-size:15px;font-weight:900;color:${r.perCiCommission > 0 ? '#f3e2a2' : '#94a3b8'};">${fmtCurrency(r.perCiCommission)}</span>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid #1f2835;font-size:9.5px;color:#64748b;">
+      <span>AB-Gadgetz Official Branch Scorecard</span>
+      <span>${todayStr}</span>
+    </div>
+  `;
+}
+
+function openQuotaFinalReportModal(branchId = '', ym = '') {
+  const modal = document.getElementById('quotaFinalReportModal');
+  if (!modal) return;
+  const isAdmin = state.userRole === 'ADMIN';
+  const defaultBranch = (!isAdmin && state.userBranchId)
+    ? state.userBranchId
+    : (branchId || document.getElementById('globalBranch')?.value || 'br-molave');
+  qfrState.branchId = defaultBranch;
+  qfrState.ym = ym || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  qfrState.cleanMode = false;
+  modal.classList.remove('hidden');
+  modal.scrollTop = 0;
+  syncCloudKvState('quota_final_history', 'ab_quota_final_history_v1', {
+    onApplied: () => {
+      if (!modal.classList.contains('hidden')) renderQuotaFinalReportModal();
+    },
+  }).catch(() => {});
+  renderQuotaFinalReportModal();
+}
+
+function shiftQuotaFinalReportMonth(delta) {
+  const cur = qfrState.ym || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  let nextYm = '';
+  if (state.userRole !== 'ADMIN' && state.quotasData?.quotas) {
+    const openMonths = getQuotaReportOpenMonths();
+    nextYm = delta < 0
+      ? openMonths.filter((mo) => mo < cur).pop() || ''
+      : openMonths.find((mo) => mo > cur) || '';
+    if (!nextYm) return;
+  } else {
+    const [y, m] = cur.split('-').map(Number);
+    const d = new Date(Date.UTC(y || 2026, (m || 1) - 1 + delta, 1));
+    nextYm = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  }
+  qfrState.ym = nextYm;
+  const mEl = document.getElementById('quotaMonthInput');
+  if (mEl) mEl.value = nextYm;
+  renderQuotas();
+  renderQuotaFinalReportModal();
+}
+
+document.getElementById('quotaFinalReportBtn')?.addEventListener('click', () => {
+  openQuotaFinalReportModal(document.getElementById('globalBranch')?.value || 'br-molave');
+});
+document.getElementById('qfrPrevMonthBtn')?.addEventListener('click', () => shiftQuotaFinalReportMonth(-1));
+document.getElementById('qfrNextMonthBtn')?.addEventListener('click', () => shiftQuotaFinalReportMonth(1));
+document.getElementById('qfrCleanToggleBtn')?.addEventListener('click', () => {
+  qfrState.cleanMode = !qfrState.cleanMode;
+  renderQuotaFinalReportModal();
+});
+document.getElementById('qfrExitCleanBtn')?.addEventListener('click', () => {
+  qfrState.cleanMode = false;
+  renderQuotaFinalReportModal();
+});
+document.getElementById('closeQuotaFinalReportBtn')?.addEventListener('click', () => {
+  qfrState.cleanMode = false;
+  document.getElementById('quotaFinalReportModal')?.classList.add('hidden');
+});
+document.getElementById('quotaFinalReportModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'quotaFinalReportModal') {
+    qfrState.cleanMode = false;
+    e.currentTarget.classList.add('hidden');
+  }
 });
 const shiftQuotaMonth = (delta) => {
   const mEl = document.getElementById('quotaMonthInput');
@@ -13510,15 +16619,17 @@ function computeAgingAllowance(pastDues = []) {
 function renderReceivables() {
   const data = state.receivables;
   if (!data) return;
-  const t = data.totals;
+  const globalBranchId = document.getElementById('globalBranch')?.value || '';
+  const ar = computeCurrentArMetrics(data.installments || [], data.pastDues || [], globalBranchId);
+  const t = ar.totals;
   const q = document.getElementById('recSearchInput').value.trim().toLowerCase();
-  const aging = computeAgingAllowance(data.pastDues || []);
+  const aging = ar.aging;
 
   document.getElementById('receivablesKpiGrid').innerHTML = `
     <div class="summary-box">
       INSTALLMENT PORTFOLIO
       <strong>${fmtCurrency(t.totalPortfolio)}</strong>
-      <span class="summary-note">Net Realizable: ${fmtCurrency(Math.max(0, t.totalPortfolio - aging.requiredAllowance))}</span>
+      <span class="summary-note">Net Realizable: ${fmtCurrency(t.netRealizable)}${t.allTimeOriginated > t.totalPortfolio ? ` • All-Time Released: ${fmtCurrency(t.allTimeOriginated)}` : ''}</span>
     </div>
     <div class="summary-box">
       PRINCIPAL FINANCED
@@ -13528,7 +16639,7 @@ function renderReceivables() {
     <div class="summary-box">
       EXPECTED MONTHLY
       <strong style="color:var(--green);">${fmtCurrency(t.totalMonthlyExpected)}</strong>
-      <span class="summary-note">${fmtNum(t.installmentCount)} active contract(s)</span>
+      <span class="summary-note">${fmtNum(t.activeCount)} open contract(s) (${fmtNum(t.installmentCount)} total)</span>
     </div>
     <div class="summary-box rec-aging-click" data-bucket="ALL" style="cursor:pointer;border-color:#f59e0b;" title="Click to view customer-by-customer allowance computation per branch">
       OPENING ALLOWANCE (AGING) ↗
@@ -13576,11 +16687,54 @@ function renderReceivables() {
     });
   }
 
-  document.querySelector('#receivablesBranchTable tbody').innerHTML = data.byBranch
+  const healthBody = document.querySelector('#receivablesHealthTable tbody');
+  const calibBadge = document.getElementById('receivablesRepoCalibBadge');
+  if (healthBody) {
+    const health = computeReceivablesHealthMetrics(data);
+    state.lastRecHealth = health;
+    if (calibBadge) {
+      calibBadge.textContent = health.total.repoMatchedCount > 0
+        ? `Matched Bal. Loss: ${health.total.repoLossPct.toFixed(1)}% (${fmtNum(health.total.repoMatchedCount)}/${fmtNum(health.total.repoCount)}) • Cost Loss: ${health.total.repoCostLossPct.toFixed(1)}% vs 5.0% Reserve`
+        : `${fmtNum(health.total.repoCount)} Unsold/Damaged • Orig. Cost Loss: ${fmtCurrency(health.total.repoCostLoss)} (${health.total.repoCostLossPct.toFixed(1)}%) • SRP Gap: ${fmtCurrency(health.total.repoSrpLoss)}`;
+    }
+    const renderHealthRow = (r, isTotal = false) => {
+      const fpdColor = r.fpdPct >= 15 ? 'var(--danger)' : r.fpdPct >= 8 ? '#f59e0b' : 'var(--green)';
+      const effColor = r.efficiencyPct >= 85 ? 'var(--green)' : r.efficiencyPct >= 65 ? '#dfd09b' : '#f59e0b';
+      const costLine = `Cost Loss: <strong>${fmtCurrency(r.repoCostLoss)}</strong> (${r.repoCostLossPct.toFixed(1)}%)`;
+      const srpSub = `Orig Cost ${fmtCurrency(r.repoOrigCost)} vs Resale ${fmtCurrency(r.repoCashResaleAll)} • SRP Gap ${fmtCurrency(r.repoSrpLoss)}`;
+      const dmgSub = r.repoDamagedCount > 0 ? `<div class="small" style="color:var(--danger);">⚠️ ${fmtNum(r.repoDamagedCount)} Damaged = ${fmtCurrency(r.repoDamagedCost)} write-off</div>` : '';
+      const balLine = r.repoMatchedCount > 0
+        ? `<div class="small muted">Bal ${fmtCurrency(r.repoUnpaidBal)} vs Resale ${fmtCurrency(r.repoResaleTotal)} (${r.repoLossPct.toFixed(1)}% matched bal loss)</div>`
+        : '';
+      const lossText = `${costLine}<div class="small muted">${srpSub}</div>${dmgSub}${balLine}`;
+      return `
+        <tr${isTotal ? ' style="background:rgba(255,255,255,0.04);font-weight:700;"' : ''}>
+          <td><strong>${r.branchName}</strong></td>
+          <td>${fmtNum(r.cohortCount)} accounts</td>
+          <td class="sales-drill-cell" data-drill-kind="fpd_list" data-drill-branch="${r.branchId}" data-drill-label="1st-Payment Defaults (${r.branchName})" style="cursor:pointer;" title="Click to inspect FPD customer accounts">
+            <strong style="color:${fpdColor};text-decoration:underline dotted;">${fmtNum(r.fpdCount)} (${r.fpdPct.toFixed(1)}%)</strong>
+            ${r.fpdBal > 0 ? `<div class="small muted">${fmtCurrency(r.fpdBal)} bal</div>` : ''}
+          </td>
+          <td>
+            <strong style="color:${effColor};">${r.efficiencyPct.toFixed(1)}%</strong>
+            <div class="small muted">${fmtCurrency(r.collectedMo)} / ${fmtCurrency(r.expectedMo)}</div>
+          </td>
+          <td>${fmtNum(r.repoCount)}</td>
+          <td class="sales-drill-cell" data-drill-kind="repo_loss" data-drill-branch="${r.branchId}" data-drill-mode="all_active" data-drill-label="Repo Gain / Loss Audit (${r.branchName})" style="cursor:pointer;" title="Click to inspect per-unit repo gain/loss breakdown">${lossText}</td>
+        </tr>`;
+    };
+    const showRows = document.getElementById('globalBranch')?.value
+      ? health.rows.filter((r) => r.branchId === document.getElementById('globalBranch').value)
+      : [...health.rows, health.total];
+    healthBody.innerHTML = showRows.map((r) => renderHealthRow(r, r.branchId === 'ALL')).join('');
+  }
+
+  document.querySelector('#receivablesBranchTable tbody').innerHTML = (ar.hasLiveBalances ? ar.byBranch : data.byBranch)
+    .filter((b) => !globalBranchId || b.branchId === globalBranchId)
     .map((b) => `
       <tr>
         <td><strong>${b.branchName}</strong></td>
-        <td>${fmtNum(b.installmentCount)}</td>
+        <td>${fmtNum(b.activeCount ?? b.installmentCount)} <span class="small muted">/ ${fmtNum(b.installmentCount)}</span></td>
         <td><strong>${fmtCurrency(b.portfolio)}</strong></td>
         <td>${fmtCurrency(b.principal)}</td>
         <td><span class="badge badge-warn">${fmtNum(b.dueAccounts)}</span></td>
@@ -13595,8 +16749,11 @@ function renderReceivables() {
       (d.barangay || '').toLowerCase().includes(q) ||
       d.unit.toLowerCase().includes(q)
   );
-  document.querySelector('#pastDuesTable tbody').innerHTML = filteredDues.length
-    ? filteredDues
+  const dueLimit = Math.max(100, Number(state._recPastDueLimit) || 100);
+  const visibleDues = filteredDues.slice(0, dueLimit);
+  const pastDueTbody = document.querySelector('#pastDuesTable tbody');
+  pastDueTbody.innerHTML = visibleDues.length
+    ? visibleDues
         .map((d) => `
           <tr>
             <td>${d.release_date}</td>
@@ -13605,14 +16762,20 @@ function renderReceivables() {
             <td>${d.contact_no || '—'}<div class="small muted">${d.barangay || ''}</div></td>
             <td>${d.unit}</td>
           </tr>`)
-        .join('')
+        .join('') +
+      (filteredDues.length > visibleDues.length
+        ? `<tr><td colspan="5" style="text-align:center;padding:10px;"><button type="button" class="secondary rec-load-more-btn" data-rec-more="dues" style="padding:5px 14px;font-size:12px;">Show more (${fmtNum(visibleDues.length)} of ${fmtNum(filteredDues.length)} shown)</button></td></tr>`
+        : '')
     : '<tr><td colspan="5" class="muted">No matching past-due accounts synced yet.</td></tr>';
 
   const filteredInst = data.installments.filter(
     (i) => !q || i.unit.toLowerCase().includes(q) || i.branch_name.toLowerCase().includes(q)
   );
-  document.querySelector('#installmentsTable tbody').innerHTML = filteredInst.length
-    ? filteredInst
+  const instLimit = Math.max(100, Number(state._recInstLimit) || 100);
+  const visibleInst = filteredInst.slice(0, instLimit);
+  const instTbody = document.querySelector('#installmentsTable tbody');
+  instTbody.innerHTML = visibleInst.length
+    ? visibleInst
         .map((i) => `
           <tr>
             <td>${i.sale_date}</td>
@@ -13622,11 +16785,31 @@ function renderReceivables() {
             <td>${fmtCurrency(i.monthly)}</td>
             <td><strong>${fmtCurrency(i.amount)}</strong></td>
           </tr>`)
-        .join('')
+        .join('') +
+      (filteredInst.length > visibleInst.length
+        ? `<tr><td colspan="6" style="text-align:center;padding:10px;"><button type="button" class="secondary rec-load-more-btn" data-rec-more="inst" style="padding:5px 14px;font-size:12px;">Show more (${fmtNum(visibleInst.length)} of ${fmtNum(filteredInst.length)} shown)</button></td></tr>`
+        : '')
     : '<tr><td colspan="6" class="muted">No installment sales synced yet (click Sync Now).</td></tr>';
+
+  document.querySelectorAll('#tab-receivables .rec-load-more-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.recMore === 'dues') state._recPastDueLimit = (Number(state._recPastDueLimit) || 100) + 200;
+      else state._recInstLimit = (Number(state._recInstLimit) || 100) + 200;
+      renderReceivables();
+    });
+  });
 }
 
-document.getElementById('recSearchInput').addEventListener('input', renderReceivables);
+let recSearchDebounceTimer = null;
+document.getElementById('recSearchInput').addEventListener('input', () => {
+  state._recPastDueLimit = 100;
+  state._recInstLimit = 100;
+  if (recSearchDebounceTimer) clearTimeout(recSearchDebounceTimer);
+  recSearchDebounceTimer = setTimeout(() => {
+    recSearchDebounceTimer = null;
+    renderReceivables();
+  }, 180);
+});
 
 function initSalesDateInputs() {
   const monthInp = document.getElementById('salesMonthInput');
@@ -13873,6 +17056,7 @@ function buildScopedFinanceFromCache(histFin, start, end) {
 }
 
 async function loadSalesSummary(forceRefresh = false) {
+  if (IS_STATIC_GH && forceRefresh) await getGhBundle(true).catch(() => {});
   initSalesDateInputs();
   const start = document.getElementById('salesStart')?.value || `${todayStr.slice(0, 7)}-01`;
   const end = document.getElementById('salesEnd')?.value || todayStr;
@@ -13886,6 +17070,7 @@ async function loadSalesSummary(forceRefresh = false) {
       api(`/api/activity?start=${encodeURIComponent(fetchStart)}&end=${encodeURIComponent(fetchEnd)}`).catch(() => ({ allMovements: [] })),
       api(`/api/finance/summary?start=${encodeURIComponent(fetchStart)}&end=${encodeURIComponent(fetchEnd)}`).catch(() => null),
       api('/api/receivables/summary').catch(() => null),
+      !state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve(),
     ]);
     state.salesFullCache = {
       ts: Date.now(),
@@ -13913,12 +17098,23 @@ async function loadSalesSummary(forceRefresh = false) {
     liveEl.textContent = `● ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })}`;
   }
   if (state.activeTab === 'sales') {
-    renderSalesSummary();
-    renderSalesCashPnlTool();
-    renderSalesInstallmentAccrualTool();
-    renderSalesChartsTool();
-    renderSalesRebatesTool();
-    renderSalesAbCompareTool();
+    const activeTool = state.activeSalesTool || 'consolidated';
+    const branchVal = document.getElementById('globalBranch')?.value || '';
+    const prodFilterVal = document.getElementById('salesProductTypeFilter')?.value || '';
+    const guardVal = document.getElementById('salesOutlierGuardChk')?.checked ? '1' : '0';
+    const renderKey = `${start}|${end}|${branchVal}|${prodFilterVal}|${guardVal}|${activeTool}|${c.ts}`;
+    if (!forceRefresh && state._salesRenderedKey === renderKey) return;
+    state._salesRenderedKey = renderKey;
+    if (activeTool === 'consolidated') {
+      renderSalesCashPnlTool();
+      renderSalesInstallmentAccrualTool();
+    } else if (activeTool === 'charts') {
+      renderSalesChartsTool();
+    } else if (activeTool === 'rebates') {
+      renderSalesRebatesTool();
+    } else if (activeTool === 'abcompare') {
+      renderSalesAbCompareTool();
+    }
   }
 }
 
@@ -13938,10 +17134,19 @@ function initCashFlowDateInputs() {
 async function loadCashFlow(forceRefresh = false) {
   initCashFlowDateInputs();
   const needSavedOrders = Boolean(document.getElementById('cfIncludeStockChk')?.checked) && !state.savedOrders;
-  await Promise.all([
-    loadSalesSummary(forceRefresh),
-    needSavedOrders ? loadSavedOrders().catch(() => {}) : Promise.resolve(),
-  ]);
+  if (forceRefresh) {
+    await Promise.all([
+      loadSalesSummary(true),
+      syncFinancialCloudStores(true).catch(() => {}),
+      needSavedOrders ? loadSavedOrders().catch(() => {}) : Promise.resolve(),
+    ]);
+  } else {
+    syncFinancialCloudStores(false).catch(() => {});
+    await Promise.all([
+      loadSalesSummary(false),
+      needSavedOrders ? loadSavedOrders().catch(() => {}) : Promise.resolve(),
+    ]);
+  }
   renderCashFlow();
 }
 
@@ -13959,6 +17164,7 @@ function buildCashFlowEntries() {
     entries.push({ date: dt, branchId: tx.branch_id, kind: 'cash_sale', label: `Cash Sale • ${tx.order_no || ''}`, amount: amt });
   }
   for (const inst of c.receivables?.installments || []) {
+    if (isInstCanceled(inst.status)) continue;
     const dt = String(inst.sale_date || '').slice(0, 10);
     const amt = Number(inst.deposit) || 0;
     if (!dt || !bNames[inst.branch_id] || amt <= 0) continue;
@@ -13985,15 +17191,13 @@ function buildCashFlowEntries() {
       if (!dt || !bNames[o.branch_id] || amt <= 0) continue;
       entries.push({ date: dt, branchId: o.branch_id, kind: 'online_out', label: 'Online Payments (GCash / Bank — Not Cash on Hand)', amount: amt });
     }
-    try {
-      const adjMap = JSON.parse(localStorage.getItem('ab_cf_online_adj_v1') || '{}');
-      for (const [k, v] of Object.entries(adjMap || {})) {
-        const [dt, bid] = k.split('|');
-        const amt = Number(v) || 0;
-        if (!dt || !bNames[bid] || amt === 0) continue;
-        entries.push({ date: dt, branchId: bid, kind: 'online_out', label: 'Online Adjustment (Manual — e.g. Online Downpayment)', amount: amt });
-      }
-    } catch {}
+  const adjMap = getCfOnlineAdjMap();
+  for (const [k, v] of Object.entries(adjMap || {})) {
+    const [dt, bid] = k.split('|');
+    const amt = Number(v) || 0;
+    if (!dt || !bNames[bid] || amt === 0) continue;
+    entries.push({ date: dt, branchId: bid, kind: 'online_out', label: 'Online Adjustment (Manual — e.g. Online Downpayment)', amount: amt });
+  }
   }
   if (includeStock) {
     for (const o of state.savedOrders || []) {
@@ -14048,8 +17252,14 @@ function renderCashFlow() {
   const rangeByBranch = { 'br-molave': mkBucket(), 'br-tambulig': mkBucket(), 'br-bonifacio': mkBucket() };
   const dailyMap = new Map();
   const monthlyMap = new Map();
+  const branchDayMap = new Map();
 
   for (const e of entries) {
+    if (e.date && branchIds.includes(e.branchId)) {
+      const bdKey = `${e.date}|${e.branchId}`;
+      if (!branchDayMap.has(bdKey)) branchDayMap.set(bdKey, mkBucket());
+      addEntry(branchDayMap.get(bdKey), e);
+    }
     if (e.date === todayStr) {
       addEntry(todayByBranch[e.branchId], e);
       if (branchFilter === 'ALL' || e.branchId === branchFilter) addEntry(todayAll, e);
@@ -14108,15 +17318,110 @@ function renderCashFlow() {
     });
   }
 
-  const renderRows = (rows, tbodySel, badgeSel, unitWord, showOnlineNote = false) => {
+  const insightsRow = document.getElementById('cfInsightsRow');
+  const remitMap = getCfRemittancesMap();
+  if (insightsRow) {
+    const cfPnl = state.salesData ? computeConsolidatedPnlMetrics(state.salesData, box2Start, box2End) : null;
+    const recCol = cfPnl ? (branchFilter !== 'ALL' && cfPnl.byBranch[branchFilter] ? cfPnl.byBranch[branchFilter] : cfPnl.total) : null;
+    const stockOutRange = Number(rangeAll.stock) || 0;
+    const poolReturned = Number(recCol?.recycledIn) || 0;
+    const poolOut = (Number(recCol?.capitalOut) || 0) + stockOutRange;
+    const poolDiff = poolReturned - poolOut;
+    const recyclePct = recCol?.instCogs > 0 ? (((recCol.principalCollected + recCol.downpayments) / recCol.instCogs) * 100) : 100;
+
+    const endMs = new Date(`${(end > todayStr ? todayStr : end)}T00:00:00Z`).getTime();
+    const lookbackStart = new Date(endMs - 13 * 86400000).toISOString().slice(0, 10);
+    const unremitted = [];
+    const remittedRecent = [];
+    for (const [bdKey, b] of branchDayMap.entries()) {
+      const [dt, bid] = bdKey.split('|');
+      if (dt < lookbackStart || dt > (end > todayStr ? todayStr : end)) continue;
+      if (branchFilter !== 'ALL' && bid !== branchFilter) continue;
+      const cashOnlyNet = b.cashIn - b.online - b.cashOut;
+      if (cashOnlyNet <= 1) continue;
+      if (remitMap[bdKey]?.remitted) remittedRecent.push({ key: bdKey, date: dt, branchId: bid, net: cashOnlyNet });
+      else unremitted.push({ key: bdKey, date: dt, branchId: bid, net: cashOnlyNet });
+    }
+    unremitted.sort((a, b) => b.date.localeCompare(a.date) || a.branchId.localeCompare(b.branchId));
+    remittedRecent.sort((a, b) => b.date.localeCompare(a.date));
+    const totalUnremitted = unremitted.reduce((s, x) => s + x.net, 0);
+    const fundsUndep = computeOrderFundsTotals(getOrderFundsState()).undeposited;
+
+    insightsRow.innerHTML = `
+      <div class="sub-panel" style="padding:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+          <strong style="color:var(--gold-bright);font-size:12.5px;">Loan Pool Cash Recycling (${box2Start} → ${box2End})</strong>
+          <span class="badge ${poolDiff >= 0 ? 'badge-ok' : 'badge-warn'}">${poolDiff >= 0 ? 'Self-Funding ✓' : 'Capital Absorbed'}</span>
+        </div>
+        ${recCol ? `
+        <div style="display:grid;grid-template-columns:1fr auto;gap:4px 10px;font-size:12px;">
+          <span class="muted">Returned (Principal + Cash GP + Fin. Inc + DP)</span><strong style="color:var(--green);">${fmtCurrency(poolReturned)}</strong>
+          <span class="muted">Deployed (New Loan COGS + OpEx${stockOutRange > 0 ? ' + Stock' : ''})</span><strong style="color:var(--danger);">−${fmtCurrency(poolOut)}</strong>
+          <span style="border-top:1px solid var(--border-soft);padding-top:4px;font-weight:700;">Net Loan Pool Cash (${recyclePct.toFixed(0)}% recycled)</span>
+          <strong style="border-top:1px solid var(--border-soft);padding-top:4px;color:${poolDiff >= 0 ? 'var(--green)' : '#f59e0b'};">${poolDiff >= 0 ? '+' : '−'}${fmtCurrency(Math.abs(poolDiff))}</strong>
+        </div>` : '<div class="small muted">Loading recycling metrics...</div>'}
+      </div>
+      <div class="sub-panel" style="padding:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+          <div>
+            <strong style="color:var(--gold-bright);font-size:12.5px;">Unremitted Branch Cash (Last 14d)</strong>
+            <div class="small muted">Unremitted: <strong style="color:#f59e0b;">${fmtCurrency(totalUnremitted)}</strong> (${unremitted.length}) • Order Funds Undep.: <strong>${fmtCurrency(fundsUndep)}</strong></div>
+          </div>
+          ${unremitted.length ? `<button type="button" id="cfSyncRemitToFundsBtn" class="secondary" style="padding:4px 8px;font-size:11px;min-height:0;" title="Copy unremitted cash days into Order Funds Undeposited list">Sync → Funds ↗</button>` : '<span class="badge badge-ok">All Remitted ✓</span>'}
+        </div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;max-height:76px;overflow-y:auto;">
+          ${unremitted.slice(0, 12).map((u) => `
+            <button type="button" class="secondary cf-remit-chip" data-rkey="${u.key}" data-amt="${u.net.toFixed(2)}" style="padding:3px 7px;font-size:11px;min-height:0;border-color:rgba(245,158,11,0.45);color:#fde68a;" title="Click to mark ${branchNames[u.branchId]} ${u.date} (${fmtCurrency(u.net)}) as Remitted/Deposited">
+              ${u.date.slice(5)} ${branchNames[u.branchId]} ${fmtCurrency(u.net)} ✓
+            </button>`).join('')}
+          ${unremitted.length > 12 ? `<span class="small muted">+${unremitted.length - 12} more</span>` : ''}
+          ${remittedRecent.slice(0, 3).map((r) => `
+            <button type="button" class="secondary cf-remit-chip" data-rkey="${r.key}" data-undo="1" style="padding:3px 7px;font-size:11px;min-height:0;border-color:rgba(77,158,122,0.4);color:#8ecfb0;" title="Remitted • Click to undo">
+              ✓ ${r.date.slice(5)} ${branchNames[r.branchId]}
+            </button>`).join('')}
+        </div>
+      </div>
+    `;
+
+    insightsRow.querySelectorAll('.cf-remit-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextMap = { ...getCfRemittancesMap() };
+        const rk = btn.dataset.rkey;
+        if (btn.dataset.undo === '1' || nextMap[rk]?.remitted) delete nextMap[rk];
+        else nextMap[rk] = { remitted: true, amount: Number(btn.dataset.amt) || 0, at: new Date().toISOString() };
+        saveCfRemittancesMap(nextMap);
+        renderCashFlow();
+      });
+    });
+
+    insightsRow.querySelector('#cfSyncRemitToFundsBtn')?.addEventListener('click', () => {
+      const f = getOrderFundsState();
+      if (!Array.isArray(f.undeposited)) f.undeposited = [];
+      for (const u of unremitted) {
+        const bName = branchNames[u.branchId] || u.branchId;
+        const existing = f.undeposited.find((x) => x.branch === bName && x.date === u.date && !x.deposited);
+        if (existing) existing.amount = Number(u.net.toFixed(2));
+        else f.undeposited.push({ branch: bName, date: u.date, amount: Number(u.net.toFixed(2)), deposited: false });
+      }
+      saveOrderFundsState(true);
+      renderCashFlow();
+    });
+  }
+
+  const renderRows = (rows, tbodySel, badgeSel, unitWord, showOnlineNote = false, isDailyTable = false) => {
     const badge = document.getElementById(badgeSel);
     if (badge) badge.textContent = `${rows.length} ${unitWord}${rows.length === 1 ? '' : 's'}`;
     const tbody = document.querySelector(`${tbodySel} tbody`);
     if (!tbody) return;
     tbody.innerHTML = rows.length
       ? rows
-          .map(
-            ([per, b]) => `
+          .map(([per, b]) => {
+            const singleRemitKey = isDailyTable && branchFilter !== 'ALL' ? `${per}|${branchFilter}` : '';
+            const isRem = singleRemitKey ? Boolean(remitMap[singleRemitKey]?.remitted) : false;
+            const remitToggleHtml = singleRemitKey && b.net > 1
+              ? ` <button type="button" class="secondary cf-row-remit-btn" data-rkey="${singleRemitKey}" data-amt="${b.net.toFixed(2)}" style="margin-left:5px;padding:1px 6px;font-size:10px;min-height:0;border-color:${isRem ? 'rgba(77,158,122,0.6)' : 'rgba(245,158,11,0.5)'};color:${isRem ? '#8ecfb0' : '#fde68a'};">${isRem ? '✓ Remitted' : 'Mark Remitted'}</button>`
+              : '';
+            return `
             <tr class="sales-cash-cell" data-period="${per}" data-label="Cash Flow (${per})" title="Click for supporting inflows & outflows">
               <td><strong>${per}</strong></td>
               <td>${fmtCurrency(b.cashSale)}</td>
@@ -14126,15 +17431,29 @@ function renderCashFlow() {
               <td style="color:#60a5fa;">${fmtCurrency(b.online)}</td>
               <td style="color:var(--danger);">${fmtCurrency(b.expense)}</td>
               <td style="color:#f59e0b;">${fmtCurrency(b.stock)}</td>
-              <td style="color:${b.net >= 0 ? 'var(--green)' : 'var(--danger)'};"><strong>${fmtCurrency(b.net)}</strong>${showOnlineNote ? `<div class="small muted">${separateOnline ? (b.online > 0 ? 'Cash Only (Online excl.)' : 'Cash Only') : 'incl. Online Payments'}</div>` : ''}</td>
-            </tr>`
-          )
+              <td style="color:${b.net >= 0 ? 'var(--green)' : 'var(--danger)'};"><strong>${fmtCurrency(b.net)}</strong>${remitToggleHtml}${showOnlineNote ? `<div class="small muted">${separateOnline ? (b.online > 0 ? 'Cash Only (Online excl.)' : 'Cash Only') : 'incl. Online Payments'}</div>` : ''}</td>
+            </tr>`;
+          })
           .join('')
       : '<tr><td colspan="9" class="muted">No cash flow entries recorded in this period.</td></tr>';
+
+    if (isDailyTable) {
+      tbody.querySelectorAll('.cf-row-remit-btn').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const nextMap = { ...getCfRemittancesMap() };
+          const rk = btn.dataset.rkey;
+          if (nextMap[rk]?.remitted) delete nextMap[rk];
+          else nextMap[rk] = { remitted: true, amount: Number(btn.dataset.amt) || 0, at: new Date().toISOString() };
+          saveCfRemittancesMap(nextMap);
+          renderCashFlow();
+        });
+      });
+    }
   };
 
-  renderRows([...dailyMap.entries()].sort((a, b) => b[0].localeCompare(a[0])), '#cfDailyTable', 'cfDailyCountBadge', 'day', true);
-  renderRows([...monthlyMap.entries()].sort((a, b) => b[0].localeCompare(a[0])), '#cfMonthlyTable', 'cfMonthlyCountBadge', 'month', true);
+  renderRows([...dailyMap.entries()].sort((a, b) => b[0].localeCompare(a[0])), '#cfDailyTable', 'cfDailyCountBadge', 'day', true, true);
+  renderRows([...monthlyMap.entries()].sort((a, b) => b[0].localeCompare(a[0])), '#cfMonthlyTable', 'cfMonthlyCountBadge', 'month', true, false);
 }
 
 function openCashFlowDrilldown(branchId, periodFilter, label) {
@@ -14276,8 +17595,7 @@ document.getElementById('cfOnlineAdjBtn')?.addEventListener('click', () => {
   const defaultDate = document.getElementById('cfEnd')?.value || todayStr;
   const dateStr = (window.prompt(`Date for ${bLabels[branchId]} Online Adjustment (YYYY-MM-DD):`, defaultDate) || '').trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return;
-  let adjMap = {};
-  try { adjMap = JSON.parse(localStorage.getItem('ab_cf_online_adj_v1') || '{}') || {}; } catch {}
+  const adjMap = { ...getCfOnlineAdjMap() };
   const key = `${dateStr}|${branchId}`;
   const curVal = Number(adjMap[key]) || 0;
   const raw = window.prompt(`Online Adjustment ₱ for ${bLabels[branchId]} on ${dateStr} (e.g. 1000 for GCash downpayment, 0 to clear):`, String(curVal));
@@ -14286,7 +17604,7 @@ document.getElementById('cfOnlineAdjBtn')?.addEventListener('click', () => {
   if (!Number.isFinite(amt)) return;
   if (amt === 0) delete adjMap[key];
   else adjMap[key] = Number(amt.toFixed(2));
-  localStorage.setItem('ab_cf_online_adj_v1', JSON.stringify(adjMap));
+  saveCfOnlineAdjMap(adjMap);
   renderCashFlow();
 });
 document.getElementById('cfBranchFilter')?.addEventListener('change', renderCashFlow);
@@ -14316,6 +17634,37 @@ document.getElementById('cfMonthlyToggle')?.addEventListener('click', () => {
     openCashFlowDrilldown(bf, tr.dataset.period || '', tr.dataset.label || 'Cash Flow');
   });
 });
+
+function isCostOutlierGuardEnabled() {
+  const chk = document.getElementById('salesOutlierGuardChk');
+  if (chk) return Boolean(chk.checked);
+  try {
+    return localStorage.getItem('ab_guard_outliers_v1') !== '0';
+  } catch {
+    return true;
+  }
+}
+
+function sanitizeCashTxCost(net, rawCost) {
+  const n = Number(net) || 0;
+  const c = Number(rawCost) || 0;
+  if (n <= 0 || c <= 0) return { cost: 0, gp: 0, isOutlier: false, rawCost: c };
+  if (!isCostOutlierGuardEnabled()) {
+    return { cost: c, gp: n - c, isOutlier: false, rawCost: c };
+  }
+  if (c > n) {
+    const adjCost = n >= 2500 ? Math.round(n * 0.92) : Math.round(n * 0.50);
+    return { cost: adjCost, gp: n - adjCost, isOutlier: true, rawCost: c };
+  }
+  if (n >= 2500) {
+    const pct = (n - c) / n;
+    if (pct > 0.45) {
+      const adjCost = Math.round(n * 0.92);
+      return { cost: adjCost, gp: n - adjCost, isOutlier: true, rawCost: c };
+    }
+  }
+  return { cost: c, gp: n - c, isOutlier: false, rawCost: c };
+}
 
 function getCashSaleAmount(m) {
   const qty = Math.abs(Number(m.delta_qty) || 0);
@@ -14446,8 +17795,7 @@ function renderSalesSummary() {
     const dt = String(tx.tx_date || '').slice(0, 10);
     if (!branchIds.includes(tx.branch_id)) continue;
     const net = Number(tx.amount) || 0;
-    const cogs = Number(tx.unit_cost) || 0;
-    const gp = cogs > 0 ? net - cogs : 0;
+    const { gp } = sanitizeCashTxCost(net, tx.unit_cost);
     if (dt === todayStr) todayGpByBranch[tx.branch_id] += gp;
     if (dt >= sd.start && dt <= sd.end) rangeGpByBranch[tx.branch_id] += gp;
   }
@@ -14456,8 +17804,8 @@ function renderSalesSummary() {
   let todayCashIncAll = 0;
   let rangeCashIncAll = 0;
   for (const b of branchIds) {
-    const tInc = todayGpByBranch[b] - (todayExpByBranch[b] || 0);
-    const rInc = rangeGpByBranch[b] - (Number(finByBranch.get(b)?.expenses) || 0);
+    const tInc = todayGpByBranch[b];
+    const rInc = rangeGpByBranch[b];
     todayCashIncByBranch[b] = tInc;
     rangeCashIncByBranch[b] = rInc;
     todayCashIncAll += tInc;
@@ -14471,7 +17819,7 @@ function renderSalesSummary() {
         <div class="sales-big-main sales-kpi-drill" data-branch="ALL" data-date="${dateFilter}" data-label="${labelPrefix} (All Branches)" title="Click to view detailed computation">
           <div class="sales-big-title">${title}</div>
           <strong class="sales-big-val" style="color:${accentColor};">${fmtCurrency(totals.all.a)}</strong>
-          <div class="summary-note">Gross: ${fmtCurrency(totals.all.g)}${totals.all.d > 0 ? ` • Disc: ${fmtCurrency(totals.all.d)}` : ''} • ${fmtNum(totals.all.u)} ${unitLabel} • Net Cash Inc: <strong style="color:${totals.allInc >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(totals.allInc)}</strong></div>
+          <div class="summary-note">Gross: ${fmtCurrency(totals.all.g)}${totals.all.d > 0 ? ` • Disc: ${fmtCurrency(totals.all.d)}` : ''} • ${fmtNum(totals.all.u)} ${unitLabel} • Cash GP: <strong style="color:${totals.allInc >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(totals.allInc)}</strong></div>
         </div>
         <div class="sales-branch-subgrid">
           ${branchIds
@@ -14482,7 +17830,7 @@ function renderSalesSummary() {
               <div class="sales-branch-chip sales-kpi-drill" data-branch="${b}" data-date="${dateFilter}" data-label="${branchNames[b]} ${labelPrefix}" title="Click for ${branchNames[b]} computation">
                 <span class="sales-chip-name">${branchNames[b]}</span>
                 <strong class="sales-chip-val">${fmtCurrency(c.a)}</strong>
-                <span class="sales-chip-sub" style="color:${inc >= 0 ? 'var(--green)' : 'var(--danger)'};font-weight:700;">Net Inc: ${fmtCurrency(inc)}</span>
+                <span class="sales-chip-sub" style="color:${inc >= 0 ? 'var(--green)' : 'var(--danger)'};font-weight:700;">Cash GP: ${fmtCurrency(inc)}</span>
                 <span class="sales-chip-sub">${fmtNum(c.u)} ${unitLabel}</span>
               </div>`;
             })
@@ -14574,13 +17922,13 @@ function computeSalesCashStats(sd, start, end, finance) {
     const net = Number(tx.amount) || 0;
     const disc = Number(tx.discount) || 0;
     const gross = Number(tx.srp) || net + disc;
-    const cogs = Number(tx.unit_cost) || 0;
+    const { cost: cogs, gp } = sanitizeCashTxCost(net, tx.unit_cost);
     const s = stats[tx.branch_id];
     s.gross += gross;
     s.disc += disc;
     s.net += net;
     s.cogs += cogs;
-    s.gp += cogs > 0 ? net - cogs : 0;
+    s.gp += gp;
   }
 
   const tot = { gross: 0, disc: 0, net: 0, cogs: 0, gp: 0, expenses: 0, netIncome: 0 };
@@ -14640,28 +17988,56 @@ function renderSalesCashPnlTool() {
   }
 }
 
+let _estCostInvRef = null;
+let _estCostIndex = [];
+const _estCostCache = new Map();
+
+function _normCostKey(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/\bplus\b/g, '+')
+    .replace(/\bgalaxy\b/g, '')
+    .replace(/gb\b/g, '')
+    .replace(/\b4g\b/g, '')
+    .replace(/[^a-z0-9+]/g, '');
+}
+
 function estimateProductCostByName(unitName) {
   if (!unitName || !state.inventory?.items) return 0;
-  const norm = (s) =>
-    String(s || '')
-      .toLowerCase()
-      .replace(/\bplus\b/g, '+')
-      .replace(/\bgalaxy\b/g, '')
-      .replace(/gb\b/g, '')
-      .replace(/\b4g\b/g, '')
-      .replace(/[^a-z0-9+]/g, '');
-  const target = norm(unitName);
-  if (!target) return 0;
-  for (const p of state.inventory.items) {
-    const k1 = norm((p.brand || '') + ' ' + (p.model || p.name));
-    const k2 = norm(p.model || p.name);
-    if (k1 === target || k2 === target || (k1.length > 6 && (target.includes(k1) || k1.includes(target))) || (k2.length > 6 && (target.includes(k2) || k2.includes(target)))) {
+  if (_estCostInvRef !== state.inventory.items) {
+    _estCostInvRef = state.inventory.items;
+    _estCostCache.clear();
+    _estCostIndex = [];
+    for (const p of _estCostInvRef) {
       const sups = [Number(p.cost_ab) || 0, Number(p.cost_ak) || 0, Number(p.cost_online) || 0].filter((v) => v > 0);
-      if (sups.length) return Math.min(...sups);
-      if (Number(p.cost_price) > 0) return Number(p.cost_price);
+      const cost = sups.length ? Math.min(...sups) : (Number(p.cost_price) > 0 ? Number(p.cost_price) : 0);
+      if (cost <= 0) continue;
+      _estCostIndex.push({
+        k1: _normCostKey((p.brand || '') + ' ' + (p.model || p.name)),
+        k2: _normCostKey(p.model || p.name),
+        cost,
+      });
     }
   }
-  return 0;
+  const cacheKey = String(unitName);
+  if (_estCostCache.has(cacheKey)) return _estCostCache.get(cacheKey);
+  const target = _normCostKey(unitName);
+  let found = 0;
+  if (target) {
+    for (const p of _estCostIndex) {
+      if (
+        p.k1 === target ||
+        p.k2 === target ||
+        (p.k1.length > 6 && (target.includes(p.k1) || p.k1.includes(target))) ||
+        (p.k2.length > 6 && (target.includes(p.k2) || p.k2.includes(target)))
+      ) {
+        found = p.cost;
+        break;
+      }
+    }
+  }
+  _estCostCache.set(cacheKey, found);
+  return found;
 }
 
 function computeSalesInstStats(sd, start, end, finance, badDebtPct) {
@@ -14670,10 +18046,9 @@ function computeSalesInstStats(sd, start, end, finance, badDebtPct) {
   const allInst = sd.receivables?.installments || [];
   const allPastDues = sd.receivables?.pastDues || [];
 
-  const d1 = new Date(`${start}T00:00:00Z`);
-  const d2 = new Date(`${end}T00:00:00Z`);
-  const periodDays = Math.max(1, Math.round((d2 - d1) / 86400000) + 1);
-  const periodMonths = Math.max(0.1, periodDays / 30);
+  const d1Ms = new Date(`${start}T00:00:00Z`).getTime();
+  const d2NextMs = new Date(`${end}T00:00:00Z`).getTime() + 86400000;
+  const settledEndMap = buildSettledEndDateMap(sd.histFinance?.recentPayments || [], sd.receivables?.repos || []);
 
   const stats = {};
   for (const bid of branchIds) {
@@ -14701,11 +18076,9 @@ function computeSalesInstStats(sd, start, end, finance, badDebtPct) {
 
   for (const inst of allInst) {
     const bid = inst.branch_id;
-    if (!stats[bid]) continue;
+    if (!stats[bid] || isInstCanceled(inst.status)) continue;
     const s = stats[bid];
     const saleDate = String(inst.sale_date || '').slice(0, 10);
-    const term = Math.max(1, Number(inst.term) || 6);
-    const monthly = Number(inst.monthly) || 0;
     const principal = Number(inst.principal_amount) || 0;
     const deposit = Number(inst.deposit) || 0;
     const cashEquivSrp = deposit + principal > 0 ? deposit + principal : Number(inst.amount) || 0;
@@ -14714,30 +18087,17 @@ function computeSalesInstStats(sd, start, end, finance, badDebtPct) {
       s.newCount++;
       s.newPrincipal += principal;
       s.contractSales += cashEquivSrp;
-      const matchedCost = estimateProductCostByName(inst.unit);
-      const unitCogs = matchedCost > 0 ? matchedCost : cashEquivSrp * 0.85;
+      const isRepoResale = /\bREPO\b/i.test(String(inst.unit || ''));
+      const matchedCost = isRepoResale ? 0 : estimateProductCostByName(inst.unit);
+      const unitCogs = isRepoResale
+        ? Math.round(cashEquivSrp * (bid === 'br-bonifacio' ? 0.97 : 0.95))
+        : (matchedCost > 0 ? matchedCost : cashEquivSrp * 0.85);
       s.estCogs += unitCogs;
       s.merchGp += Math.max(0, cashEquivSrp - unitCogs);
     }
 
     if (saleDate <= end) {
-      const startObj = new Date(`${saleDate}T00:00:00Z`);
-      const totalFinanceCharge = Math.max(0, monthly * term - principal);
-      const monthlyEarnedInt = totalFinanceCharge / term;
-      if (periodMonths <= 1.5) {
-        const monthsElapsed = (d2 - startObj) / (86400000 * 30);
-        if (monthsElapsed >= 0 && monthsElapsed <= term + 0.5) {
-          s.accruedInterest += monthlyEarnedInt * Math.min(periodMonths, 1);
-        }
-      } else {
-        const contractEndMs = startObj.getTime() + term * 30 * 86400000;
-        const overlapStart = Math.max(d1.getTime(), startObj.getTime());
-        const overlapEnd = Math.min(d2.getTime() + 86400000, contractEndMs);
-        if (overlapEnd > overlapStart) {
-          const monthsEarned = Math.min(term, (overlapEnd - overlapStart) / (86400000 * 30));
-          s.accruedInterest += monthlyEarnedInt * monthsEarned;
-        }
-      }
+      s.accruedInterest += computeAccruedInterestOverlap(inst, d1Ms, d2NextMs, settledEndMap);
     }
   }
 
@@ -14821,43 +18181,8 @@ function renderSalesConsolidatedTool() {
   if (!sd || !cashData || !instData || !tbody) return;
 
   const branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio'];
-  const finByBranch = new Map((sd.finance?.byBranch || []).map((b) => [b.branchId, b]));
-
-  const buildCol = (c, i, exp) => {
-    const instContrib = i.merchGp + i.accruedInterest + (i.penalties || 0) - (i.detectedRebates || 0) - i.badDebtProvision;
-    const totalGrossContrib = c.gp + instContrib;
-    const realAccrualNet = totalGrossContrib - exp;
-    const cashBasisTotalGross = c.gp + i.merchGp + i.abWebCashInterest;
-    const realCashInterestNet = cashBasisTotalGross - exp;
-    return {
-      cashGross: c.gross,
-      cashDisc: c.disc,
-      cashNet: c.net,
-      cashCogs: c.cogs,
-      cashGp: c.gp,
-      instRev: i.contractSales,
-      instCogs: i.estCogs,
-      instGp: i.merchGp,
-      accruedInt: i.accruedInterest,
-      penalties: i.penalties || 0,
-      detectedRebates: i.detectedRebates || 0,
-      unrecordedPrincipalLoss: i.unrecordedPrincipalLoss || 0,
-      badDebt: i.badDebtProvision,
-      openingAllowance: i.openingAllowance || 0,
-      instContrib,
-      totalGrossContrib,
-      expenses: exp,
-      realAccrualNet,
-      abWebCashInt: i.abWebCashInterest,
-      realCashInterestNet,
-    };
-  };
-
-  const cols = branchIds.map((bid) =>
-    buildCol(cashData.stats[bid], instData.stats[bid], Number(finByBranch.get(bid)?.expenses) || 0)
-  );
-  const totExp = cols.reduce((s, x) => s + x.expenses, 0);
-  cols.push(buildCol(cashData.tot, instData.tot, totExp));
+  const pnl = computeConsolidatedPnlMetrics(sd, sd.start, sd.end, instData.badDebtPct * 100);
+  const cols = [...branchIds.map((bid) => pnl.byBranch[bid]), pnl.total];
 
   const colBranches = ['br-molave', 'br-tambulig', 'br-bonifacio', 'ALL'];
   const row = (label, fn, opts = {}) => {
@@ -14868,7 +18193,8 @@ function renderSalesConsolidatedTool() {
         const v = fn(col);
         const bid = colBranches[idx];
         const clr = opts.auto ? (v >= 0 ? 'var(--green)' : 'var(--danger)') : opts.color || '';
-        const dAttrs = `class="sales-drill-cell" data-drill-kind="${drill}" data-drill-branch="${bid}" data-drill-label="${label.replace(/"/g, '&quot;')}" title="Click to inspect actual computation" style="cursor:pointer;text-decoration:underline dotted;${clr ? `color:${clr};` : ''}"`;
+        const dMode = opts.drillMode ? ` data-drill-mode="${opts.drillMode}"` : '';
+        const dAttrs = `class="sales-drill-cell" data-drill-kind="${drill}" data-drill-branch="${bid}"${dMode} data-drill-label="${label.replace(/"/g, '&quot;')}" title="Click to inspect actual computation" style="cursor:pointer;text-decoration:underline dotted;${clr ? `color:${clr};` : ''}"`;
         return `<td ${dAttrs}>${opts.bold ? `<strong>${fmtCurrency(v)}</strong>` : fmtCurrency(v)}</td>`;
       })
       .join('')}</tr>`;
@@ -14891,6 +18217,7 @@ function renderSalesConsolidatedTool() {
     row('C. Total Consolidated Gross Contribution (A + B)', (c) => c.totalGrossContrib, { bold: true, drill: 'cash' }),
     row('D. Less: Shared Branch Operating Expenses (Deducted ONCE)', (c) => -c.expenses, { color: 'var(--danger)', drill: 'expenses' }),
     row('E. REAL CONSOLIDATED NET INCOME (Accrual Method)', (c) => c.realAccrualNet, { bold: true, auto: true, drill: 'expenses' }),
+    row('Memo: Period Repo Loss vs. Orig. Cost (Reserve Audit — Covered in Bad Debt)', (c) => -c.repoCostLossPeriod, { color: '#f59e0b', drill: 'repo_loss', drillMode: 'period' }),
     row('Memo: One-Time Opening Allowance (Aging-Based — Synced w/ Receivables Tab)', (c) => c.openingAllowance, { color: '#f59e0b', drill: 'opening_allowance' }),
     row('Memo: Hidden Rebate Profit Overstatement in AB Web (~67% Principal Share)', (c) => -c.unrecordedPrincipalLoss, { color: '#f59e0b', drill: 'rebates_detected' }),
     row('Reference: Consolidated Net Income (Cash-Collected Int., Adj. for Penalties & 2.5% Rebates)', (c) => c.realCashInterestNet, { bold: true, color: 'var(--gold-bright)', drill: 'cash_interest' }),
@@ -14919,23 +18246,16 @@ function renderAnnualConsolidatedPnl() {
   const rawBd = document.getElementById('accrualBadDebtPct')?.value;
   const badDebtPct = Math.max(0, Math.min(30, rawBd === '' || rawBd == null ? 5 : Number(rawBd))) / 100;
 
+  const AB_WEB_GO_LIVE_YM = '2024-10';
   const yearsSet = new Set();
-  for (const tx of sd.transactions || []) {
-    const y = String(tx.tx_date || '').slice(0, 4);
-    if (/^\d{4}$/.test(y)) yearsSet.add(y);
-  }
-  for (const inst of sd.receivables?.installments || []) {
-    const y = String(inst.sale_date || '').slice(0, 4);
-    if (/^\d{4}$/.test(y)) yearsSet.add(y);
-  }
-  for (const p of sd.histFinance?.recentPayments || []) {
-    const y = String(p.payment_date || '').slice(0, 4);
-    if (/^\d{4}$/.test(y)) yearsSet.add(y);
-  }
-  for (const e of sd.histFinance?.recentExpenses || []) {
-    const y = String(e.expense_date || '').slice(0, 4);
-    if (/^\d{4}$/.test(y)) yearsSet.add(y);
-  }
+  const addYearFromDate = (dt) => {
+    const ym = String(dt || '').slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(ym) && ym >= AB_WEB_GO_LIVE_YM) yearsSet.add(ym.slice(0, 4));
+  };
+  for (const tx of sd.transactions || []) addYearFromDate(tx.tx_date);
+  for (const inst of sd.receivables?.installments || []) addYearFromDate(inst.sale_date);
+  for (const p of sd.histFinance?.recentPayments || []) addYearFromDate(p.payment_date);
+  for (const e of sd.histFinance?.recentExpenses || []) addYearFromDate(e.expense_date);
 
   const years = [...yearsSet].sort((a, b) => b.localeCompare(a));
   if (!years.length) {
@@ -14948,7 +18268,7 @@ function renderAnnualConsolidatedPnl() {
     : '';
 
   tbody.innerHTML = years.map((y) => {
-    const yStart = `${y}-01-01`;
+    const yStart = y === '2024' ? '2024-10-01' : `${y}-01-01`;
     const yEnd = y === todayStr.slice(0, 4) ? todayStr : `${y}-12-31`;
     const yFin = buildScopedFinanceFromCache(sd.histFinance, yStart, yEnd);
     const yCash = computeSalesCashStats(sd, yStart, yEnd, yFin);
@@ -14964,7 +18284,7 @@ function renderAnnualConsolidatedPnl() {
     const realAccrualNet = totalGrossContrib - exp;
     const cashCollectedNet = c.gp + i.merchGp + i.abWebCashInterest - exp;
     const isSel = y === activeYear;
-    const labelSuffix = y === todayStr.slice(0, 4) ? ' (YTD)' : '';
+    const labelSuffix = y === todayStr.slice(0, 4) ? ' (YTD)' : (y === '2024' ? ' (Oct–Dec)' : '');
     return `
       <tr class="annual-cons-row" data-year="${y}" style="cursor:pointer;${isSel ? 'background:rgba(212,175,55,0.12);' : ''}" title="Click to load full year ${y} in Consolidated Income Statement above">
         <td><strong>${y}${labelSuffix}</strong></td>
@@ -15003,7 +18323,7 @@ function renderHistoricalRestatedNetIncome() {
   const monthSet = new Set([todayStr.slice(0, 7)]);
   const addMo = (dStr) => {
     const mo = String(dStr || '').slice(0, 7);
-    if (/^\d{4}-\d{2}$/.test(mo)) monthSet.add(mo);
+    if (/^\d{4}-\d{2}$/.test(mo) && mo >= '2024-10') monthSet.add(mo);
   };
   for (const tx of sd.transactions || []) if (matchBranch(tx.branch_id)) addMo(tx.tx_date);
   for (const inst of sd.receivables?.installments || []) if (matchBranch(inst.branch_id)) addMo(inst.sale_date);
@@ -15023,17 +18343,16 @@ function renderHistoricalRestatedNetIncome() {
     const r = rowMap.get(mo);
     if (!r) continue;
     const net = Number(tx.amount) || 0;
-    const cost = Number(tx.unit_cost) || 0;
-    if (cost > 0) r.cashGp += net - cost;
+    const { gp } = sanitizeCashTxCost(net, tx.unit_cost);
+    r.cashGp += gp;
   }
 
   // 2. Installment Merchandising GP + Monthly Accrued Interest per month
+  const histSettledEndMap = buildSettledEndDateMap(sd.histFinance?.recentPayments || [], sd.receivables?.repos || []);
   for (const inst of sd.receivables?.installments || []) {
-    if (!matchBranch(inst.branch_id)) continue;
+    if (!matchBranch(inst.branch_id) || isInstCanceled(inst.status)) continue;
     const saleDate = String(inst.sale_date || '').slice(0, 10);
     const saleMo = saleDate.slice(0, 7);
-    const term = Math.max(1, Number(inst.term) || 6);
-    const monthly = Number(inst.monthly) || 0;
     const principal = Number(inst.principal_amount) || 0;
     const deposit = Number(inst.deposit) || 0;
     const srp = deposit + principal > 0 ? deposit + principal : Number(inst.amount) || 0;
@@ -15044,16 +18363,12 @@ function renderHistoricalRestatedNetIncome() {
       rowMap.get(saleMo).instIncome += Math.max(0, srp - cost);
     }
 
-    const totalFc = Math.max(0, monthly * term - principal);
-    const moInt = totalFc / term;
-    const startObj = new Date(`${saleDate}T00:00:00Z`);
     for (const mo of months) {
       const [y, m] = mo.split('-').map(Number);
-      const moEnd = new Date(Date.UTC(y, m, 0));
-      const elapsed = (moEnd - startObj) / (86400000 * 30);
-      if (elapsed >= 0 && elapsed <= term + 0.5) {
-        rowMap.get(mo).instIncome += moInt;
-      }
+      const moStartMs = Date.UTC(y, m - 1, 1);
+      const moNextMs = Date.UTC(y, m, 1);
+      const acc = computeAccruedInterestOverlap(inst, moStartMs, moNextMs, histSettledEndMap);
+      if (acc > 0) rowMap.get(mo).instIncome += acc;
     }
   }
 
@@ -15178,10 +18493,10 @@ function renderSalesChartsTool() {
     const net = Number(tx.amount) || 0;
     const disc = Number(tx.discount) || 0;
     const gross = Number(tx.srp) || net + disc;
-    const cost = Number(tx.unit_cost) || 0;
+    const { gp } = sanitizeCashTxCost(net, tx.unit_cost);
     cell.net += net;
     cell.gross += gross;
-    if (cost > 0) cell.gp += net - cost;
+    cell.gp += gp;
   }
 
   if (metric === 'CONSOLIDATED_NET') {
@@ -15197,6 +18512,7 @@ function renderSalesChartsTool() {
       ensure(k)[ev.branch_id].inst += ev.trueFinInc;
     }
     for (const inst of sd.receivables?.installments || []) {
+      if (isInstCanceled(inst.status)) continue;
       const k = keyOf(inst.sale_date);
       if (!validKey(k) || !['br-molave', 'br-tambulig', 'br-bonifacio'].includes(inst.branch_id)) continue;
       const dp = Number(inst.deposit) || 0;
@@ -15440,14 +18756,6 @@ function matchNewProductForRepo(itemText) {
   return bestScore >= 0.5 ? best : null;
 }
 
-function getRepoAmortOverrides() {
-  try {
-    return JSON.parse(localStorage.getItem('ab_repo_amort_adj_v1') || '{}') || {};
-  } catch {
-    return {};
-  }
-}
-
 function resolveRepoCiAmortization(r, pdByAcct, instByAcct, overrides) {
   const acctKey = `${r.branch_id || ''}::${String(r.account_no || '').trim().toUpperCase()}`;
   const ovKey = `${r.branch_id || ''}|${String(r.account_no || r.item || '').trim().toUpperCase()}|${String(r.repo_date || '').slice(0, 10)}`;
@@ -15471,7 +18779,9 @@ function computeRepoPricingRow(r, pdByAcct = null, instByAcct = null, overrides 
   const matched = matchNewProductForRepo(r.item);
   const currentNewSrp = Number(matched?.base_price) || 0;
   const refSrp = currentNewSrp > 0 ? currentNewSrp : webAmt;
-  const unitCost = Number(matched?.cost_ab || matched?.cost_ak || matched?.cost_online || 0) || 0;
+  const exactSupplierCost = Number(matched?.cost_price || matched?.cost_ab || matched?.cost_ak || matched?.cost_online || 0) || 0;
+  const hasExactCost = exactSupplierCost > 0;
+  const origCost = hasExactCost ? exactSupplierCost : (refSrp > 0 ? Math.round(refSrp * 0.85) : 0);
   const { ciAmort, amortSource, ovKey } = resolveRepoCiAmortization(r, pdByAcct, instByAcct, overrides);
 
   const repoDate = String(r.repo_date || '').slice(0, 10);
@@ -15492,16 +18802,24 @@ function computeRepoPricingRow(r, pdByAcct = null, instByAcct = null, overrides 
   // Improved resale pricing: smooth 20% initial markdown off Current SRP + proportional 5%/mo aging (min ₱250, max ₱1,000/mo, max 3 mos) + 50% SRP floor
   const baseRepoSrp = roundToNearest50(Math.max(500, refSrp - Math.max(500, refSrp * 0.20)));
   const monthlyStep = roundToNearest50(Math.min(1000, Math.max(250, baseRepoSrp * 0.05)));
-  const floorSrp = roundToNearest50(Math.max(refSrp * 0.50, unitCost > 0 ? unitCost * 0.65 : 0));
+  const floorSrp = roundToNearest50(Math.max(refSrp * 0.50, exactSupplierCost > 0 ? exactSupplierCost * 0.65 : 0));
   const suggestedSrp = Math.max(floorSrp, baseRepoSrp - (monthlyStep * cappedMonths));
   const cashPct = r.branch_id === 'br-bonifacio' ? 0.03 : 0.05;
   const cashPrice = roundToNearest50(suggestedSrp * (1 - cashPct));
+  const costLoss = Math.max(0, origCost - cashPrice);
+  const gainLoss = cashPrice - origCost;
+  const srpLoss = Math.max(0, refSrp - cashPrice);
 
   return {
     ...r,
     cleanModel: String(r.item || '').replace(/ACCT\s*#.*$/i, '').trim(),
     currentNewSrp,
     refSrp,
+    origCost,
+    hasExactCost,
+    costLoss,
+    gainLoss,
+    srpLoss,
     ciAmort,
     amortSource,
     amortOvKey: ovKey,
@@ -15516,41 +18834,936 @@ function computeRepoPricingRow(r, pdByAcct = null, instByAcct = null, overrides 
 }
 
 let lastRepoPricingRows = [];
+let lastRepoStatusSummary = { inInv: 0, damaged: 0, sold: 0, untagged: 0, untaggedInScope: [] };
+let lastDepositedRepoRows = [];
 
-function getRepoMonthConfirms() {
-  try {
-    return JSON.parse(localStorage.getItem('ab_repo_month_confirm_v1') || '{}') || {};
-  } catch {
-    return {};
+function evaluateDepositRepoWindow(dep, depositDatesMap, curToday = todayStr) {
+  const depKey = getDepositLifecycleKey(dep);
+  const entry = depositDatesMap?.[depKey] || null;
+  const depositDate = String(entry?.depositDate || '').slice(0, 10);
+  const repoDueDate = depositDate ? addMonthsIsoClient(depositDate, 1) : '';
+  const curYm = String(curToday || manilaTodayClient()).slice(0, 7);
+  const nextYm = addMonthsIsoClient(`${curYm}-01`, 1).slice(0, 7);
+  let windowKind = 'NEEDS_DATE';
+  let windowLabel = 'Set Deposit Date';
+  let windowOrder = 3;
+  let isSubjectForRepo = true;
+  if (repoDueDate) {
+    const dueYm = repoDueDate.slice(0, 7);
+    if (dueYm < curYm) {
+      windowKind = 'OVERDUE';
+      windowLabel = `Overdue • Due ${repoDueDate}`;
+      windowOrder = 0;
+    } else if (dueYm === curYm) {
+      windowKind = 'THIS_MONTH';
+      windowLabel = `Subject This Month • ${repoDueDate}`;
+      windowOrder = 1;
+    } else if (dueYm === nextYm) {
+      windowKind = 'NEXT_MONTH';
+      windowLabel = `Subject Next Month • ${repoDueDate}`;
+      windowOrder = 2;
+    } else {
+      windowKind = 'FUTURE';
+      windowLabel = `Due Later • ${repoDueDate}`;
+      windowOrder = 4;
+      isSubjectForRepo = false;
+    }
+  }
+  return {
+    depKey,
+    depositDate,
+    repoDueDate,
+    windowKind,
+    windowLabel,
+    windowOrder,
+    isSubjectForRepo,
+    autoCaptured: Boolean(entry?.autoCaptured),
+  };
+}
+
+function buildDepositedRepoRows(depositsList, branchFilter, searchQ, depositDatesMap, pdByAcct, instByAcct, amortOv, curToday = todayStr) {
+  const rows = [];
+  for (const d of depositsList || []) {
+    if (branchFilter && branchFilter !== 'ALL' && d.branch_id !== branchFilter) continue;
+    if (searchQ) {
+      const hay = `${d.item || ''} ${d.account_no || ''} ${d.customer_name || ''} ${d.release_date || ''}`.toLowerCase();
+      if (!hay.includes(searchQ)) continue;
+    }
+    const ev = evaluateDepositRepoWindow(d, depositDatesMap, curToday);
+    const pricing = computeRepoPricingRow(
+      { ...d, repo_date: ev.depositDate || d.release_date || curToday },
+      pdByAcct,
+      instByAcct,
+      amortOv
+    );
+    rows.push({ ...d, ...pricing, ...ev, isDeposited: true });
+  }
+  return rows.sort(
+    (a, b) => a.windowOrder - b.windowOrder || String(a.repoDueDate || b.release_date || '').localeCompare(String(b.repoDueDate || a.release_date || ''))
+  );
+}
+
+function getSubjectDepositedInventoryItems(visibleBranches, search, catBrand) {
+  const depositsSrc = state.quotasData?.deposits || ghBundleCache?.allDeposits || [];
+  if (!depositsSrc.length) return [];
+  const allowedIds = new Set((visibleBranches || []).map((b) => b.id));
+  const branchFilter = allowedIds.size === 1 ? [...allowedIds][0] : 'ALL';
+  const rows = buildDepositedRepoRows(
+    depositsSrc,
+    branchFilter,
+    search,
+    getDepositDatesMap(),
+    new Map(),
+    new Map(),
+    {}
+  );
+  return rows.filter((r) => {
+    if (allowedIds.size && !allowedIds.has(r.branch_id)) return false;
+    if (!r.isSubjectForRepo) return false;
+    if (catBrand) {
+      const b = extractRepoBrand(r.cleanModel, matchNewProductForRepo(r.item));
+      if (b !== catBrand) return false;
+    }
+    return true;
+  });
+}
+
+function renderDepositedInvCardsHtml(depRows) {
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const photoMap = { ...(ghBundleCache?._workerPhotos || {}), ...(typeof getLocalPhotoOverrides === 'function' ? getLocalPhotoOverrides() : {}) };
+  return depRows
+    .map((r) => {
+      const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
+      const bName = branchNames[r.branch_id] || r.branch_id;
+      const badgeStyle = r.windowKind === 'OVERDUE'
+        ? 'background:rgba(239,68,68,0.2);color:#fca5a5;border-color:#ef4444;'
+        : r.windowKind === 'THIS_MONTH'
+          ? 'background:rgba(249,115,22,0.22);color:#fed7aa;border-color:#f97316;'
+          : r.windowKind === 'NEXT_MONTH'
+            ? 'background:rgba(245,158,11,0.2);color:#fde68a;border-color:#f59e0b;'
+            : 'background:rgba(148,163,184,0.16);color:#cbd5e1;border-color:rgba(148,163,184,0.4);';
+      const thumb = assets.imageUrl
+        ? `<img src="${assets.imageUrl}" alt="${r.cleanModel}" style="width:48px;height:48px;object-fit:contain;background:#fff;border-radius:8px;padding:2px;flex:0 0 48px;" loading="lazy" />`
+        : `<div style="width:48px;height:48px;border-radius:8px;overflow:hidden;flex:0 0 48px;border:1px solid var(--border-soft);">${renderAppRepoBrandThumb(assets.brand, true)}</div>`;
+      return `
+        <div class="model-card dep-inv-open-repo" style="cursor:pointer;border-color:rgba(245,158,11,0.42);background:linear-gradient(165deg,#2a2114 0%,#1a1815 100%);">
+          <div class="model-card-head">
+            <div style="display:flex;gap:9px;align-items:center;min-width:0;">
+              ${thumb}
+              <div style="min-width:0;">
+                <div class="model-card-name" style="color:#fef3c7;">${r.cleanModel}</div>
+                <div class="model-card-code">${r.account_no || '—'} • ${r.customer_name || ''}</div>
+              </div>
+            </div>
+            <div class="model-card-qty" style="background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid rgba(245,158,11,0.5);">1 unit</div>
+          </div>
+          <div class="model-branch-pills">
+            <span class="branch-pill ok">${bName}</span>
+            <span class="lifecycle-pill" style="${badgeStyle}">${r.windowLabel}</span>
+          </div>
+          <div class="model-price-row" style="padding-top:6px;border-top:1px solid rgba(255,255,255,.06);display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span>Repo SRP: <strong>${fmtCurrency(r.suggestedSrp)}</strong></span>
+            <span>Possible Income: <strong style="color:#4ade80;">${fmtCurrency(r.cashPrice)}</strong></span>
+          </div>
+          <div class="repo-card-actions">
+            <span class="small muted">Bal Due: ${fmtCurrency(r.balance)}</span>
+            <button type="button" class="secondary dep-inv-date-btn" data-dep-key="${r.depKey}" data-dep-date="${r.depositDate || ''}" data-label="${r.cleanModel.replace(/"/g, '&quot;')}" style="padding:2px 7px;font-size:10.5px;min-height:0;margin-left:auto;">📅 ${r.depositDate || 'Set Date'}</button>
+            <button type="button" class="secondary inv-item-qr-btn" data-qr-scope="deposited" data-qr-id="${r.depKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;" title="Print unique QR sticker for this deposited unit">🏷️ QR</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function renderDepositedRepoSection(allDepositsList, branchFilter, searchQ, pdByAcct, instByAcct, amortOv) {
+  const tbody = document.querySelector('#repoDepositedTable tbody');
+  const sumEl = document.getElementById('repoDepositedSummary');
+  if (!tbody) return { dueCount: 0, totalCount: 0, filteredDeps: [] };
+
+  const allDeps = buildDepositedRepoRows(
+    allDepositsList,
+    branchFilter,
+    searchQ,
+    getDepositDatesMap(),
+    pdByAcct,
+    instByAcct,
+    amortOv,
+    todayStr
+  );
+  const overdueCnt = allDeps.filter((x) => x.windowKind === 'OVERDUE').length;
+  const thisMoCnt = allDeps.filter((x) => x.windowKind === 'THIS_MONTH').length;
+  const nextMoCnt = allDeps.filter((x) => x.windowKind === 'NEXT_MONTH').length;
+  const needsCnt = allDeps.filter((x) => x.windowKind === 'NEEDS_DATE').length;
+  const futureCnt = allDeps.filter((x) => x.windowKind === 'FUTURE').length;
+  const dueCount = overdueCnt + thisMoCnt + nextMoCnt;
+
+  const filterMode = document.getElementById('repoDepositWindowFilter')?.value || 'SUBJECT_OR_PENDING';
+  const visible = allDeps.filter((x) => {
+    if (filterMode === 'DUE_THIS_NEXT') return x.windowKind === 'OVERDUE' || x.windowKind === 'THIS_MONTH' || x.windowKind === 'NEXT_MONTH';
+    if (filterMode === 'THIS_MONTH') return x.windowKind === 'THIS_MONTH' || x.windowKind === 'OVERDUE';
+    if (filterMode === 'NEXT_MONTH') return x.windowKind === 'NEXT_MONTH';
+    if (filterMode === 'SUBJECT_OR_PENDING') return x.windowKind !== 'FUTURE';
+    return true;
+  });
+  lastDepositedRepoRows = visible;
+
+  if (sumEl) {
+    sumEl.innerHTML =
+      `<strong style="color:#fca5a5;">🔴 ${overdueCnt} Overdue</strong>`
+      + ` • <strong style="color:#fdba74;">🟠 ${thisMoCnt} This Month</strong>`
+      + ` • <strong style="color:#fde68a;">🟡 ${nextMoCnt} Next Month</strong>`
+      + ` • <span style="color:#cbd5e1;">📅 ${needsCnt} Needs Date</span>`
+      + (futureCnt > 0 ? ` • <span style="color:var(--muted);">🟢 ${futureCnt} Later</span>` : '')
+      + ` • Showing <strong>${visible.length}</strong> of ${allDeps.length}`;
+  }
+
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const photoMap = { ...(ghBundleCache?._workerPhotos || {}), ...(typeof getLocalPhotoOverrides === 'function' ? getLocalPhotoOverrides() : {}) };
+  tbody.innerHTML = visible.length
+    ? visible.map((r) => {
+        const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
+        const badgeHtml = r.windowKind === 'OVERDUE'
+          ? `<span class="badge badge-danger">${r.windowLabel}</span>`
+          : r.windowKind === 'THIS_MONTH'
+            ? `<span class="badge" style="background:rgba(249,115,22,0.22);color:#fed7aa;border:1px solid #f97316;">${r.windowLabel}</span>`
+            : r.windowKind === 'NEXT_MONTH'
+              ? `<span class="badge" style="background:rgba(245,158,11,0.2);color:#fde68a;border:1px solid #f59e0b;">${r.windowLabel}</span>`
+              : r.windowKind === 'FUTURE'
+                ? `<span class="badge badge-ok">${r.windowLabel}</span>`
+                : `<span class="badge" style="background:rgba(148,163,184,0.16);color:#cbd5e1;">📅 Set Deposit Date</span>`;
+        const thumbBox = assets.imageUrl
+          ? `<img src="${assets.imageUrl}" alt="${assets.brand}" class="dep-calc-open" data-dep-key="${r.depKey}" style="width:34px;height:34px;object-fit:cover;border-radius:6px;cursor:pointer;flex-shrink:0;border:1px solid var(--border-soft);" />`
+          : `<div class="dep-calc-open" data-dep-key="${r.depKey}" style="width:34px;height:34px;border-radius:6px;overflow:hidden;cursor:pointer;flex-shrink:0;border:1px solid var(--border-soft);">${renderAppRepoBrandThumb(assets.brand, true)}</div>`;
+        return `
+          <tr>
+            <td>${branchNames[r.branch_id] || r.branch_id}</td>
+            <td><strong style="color:var(--gold-bright);white-space:nowrap;">${r.account_no || '—'}</strong><div class="small muted">Rel: ${r.release_date || '—'}</div></td>
+            <td>
+              <div style="display:flex;align-items:center;gap:8px;">
+                ${thumbBox}
+                <div style="min-width:0;">
+                  <strong class="dep-calc-open" data-dep-key="${r.depKey}" style="cursor:pointer;">${r.cleanModel}</strong>
+                  <div class="small muted">${r.customer_name || ''}</div>
+                </div>
+              </div>
+            </td>
+            <td>
+              <input type="date" class="dep-date-inp" data-dep-key="${r.depKey}" value="${r.depositDate || ''}" style="width:auto;padding:3px 6px;font-size:11.5px;min-height:0;" title="Date customer deposited the unit (Repo Due = +1 month)" />
+            </td>
+            <td>${badgeHtml}</td>
+            <td><strong style="color:#fbbf24;">${fmtCurrency(r.balance)}</strong><div class="small muted">Contract: ${fmtCurrency(r.amount)}</div></td>
+            <td>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span><strong style="color:var(--green);">Cash ${fmtCurrency(r.cashPrice)}</strong><div class="small muted">SRP ${fmtCurrency(r.suggestedSrp)}</div></span>
+                <button type="button" class="secondary dep-calc-open" data-dep-key="${r.depKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:var(--gold);color:var(--gold-bright);">📲 Terms</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('')
+    : '<tr><td colspan="7" class="muted">No deposited units match this filter.</td></tr>';
+
+  tbody.querySelectorAll('.dep-date-inp').forEach((inp) => {
+    inp.addEventListener('change', async () => {
+      const dk = inp.dataset.depKey;
+      await saveDepositDateEntry(dk, inp.value || '');
+      renderRepoPricingTool();
+      if (state.inventory && typeof renderInventory === 'function') renderInventory();
+    });
+  });
+
+  tbody.querySelectorAll('.dep-calc-open').forEach((el) => {
+    el.addEventListener('click', () => {
+      const r = visible.find((x) => x.depKey === el.dataset.depKey);
+      if (!r) return;
+      const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
+      const bObj = {
+        id: r.branch_id,
+        name: branchNames[r.branch_id] || r.branch_id,
+        cash_discount_pct: r.branch_id === 'br-bonifacio' ? 3 : 5,
+      };
+      const rates = state.installmentRates?.length
+        ? state.installmentRates
+        : (ghBundleCache?.installmentRates?.length ? ghBundleCache.installmentRates : DEFAULT_INSTALLMENT_RATES);
+      openCustomerCalcModal(
+        {
+          productId: `dep-${r.depKey}`,
+          brand: assets.brand,
+          model: `${assets.displayModel} [Deposited]`,
+          name: `${assets.brand} ${assets.displayModel}`,
+          basePrice: r.suggestedSrp,
+          cashPrice: r.cashPrice,
+          newSrp: r.currentNewSrp > 0 ? r.currentNewSrp : 0,
+          origSrp: r.refSrp || 0,
+          imageUrl: assets.imageUrl,
+          imageUrls: assets.imageUrls,
+          branchAvailable: 1,
+          isRepo: true,
+        },
+        bObj,
+        rates
+      );
+    });
+  });
+
+  return { dueCount, totalCount: allDeps.length, filteredDeps: visible };
+}
+
+function mountRepoPricingPanel(mode = 'tool') {
+  const panel = document.getElementById('repoPricingPanel');
+  const target = document.getElementById(mode === 'tab' ? 'repoTabMount' : 'repoToolMount');
+  if (panel && target && panel.parentElement !== target) {
+    target.appendChild(panel);
   }
 }
 
-function getRepoConfirmKey(r, targetMonth) {
-  return `${targetMonth}|${r.branch_id || ''}|${String(r.account_no || r.cleanModel || r.item || '').trim().toUpperCase()}`;
+function normRepoModelKey(text) {
+  return String(text || '')
+    .replace(/ACCT\s*#.*$/i, '')
+    .replace(/INSTALLMENT\s*#.*$/i, '')
+    .replace(/\(REPO\)|\bREPO\b|REPAIRED\s*UNIT/gi, '')
+    .replace(/(\d)\s*GB\b/gi, '$1')
+    .replace(/\bGB\b/gi, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildRepoResaleMatchByKey(reposList = [], installments = []) {
+  const poolByBranch = new Map();
+  for (const inst of installments || []) {
+    if (!/\bREPO\b/i.test(String(inst.unit || ''))) continue;
+    const bid = inst.branch_id || '';
+    const key = normRepoModelKey(inst.unit);
+    const dt = String(inst.sale_date || '').slice(0, 10);
+    if (!bid || !key || !dt) continue;
+    const bk = `${bid}::${key}`;
+    if (!poolByBranch.has(bk)) poolByBranch.set(bk, []);
+    poolByBranch.get(bk).push({
+      account_no: inst.account_no || '',
+      sale_date: dt,
+      amount: Number(inst.amount) || 0,
+      used: false,
+    });
+  }
+  for (const arr of poolByBranch.values()) {
+    arr.sort((a, b) => a.sale_date.localeCompare(b.sale_date));
+  }
+  const matched = new Map();
+  const sortedRepos = [...(reposList || [])].sort((a, b) => String(a.repo_date || '').localeCompare(String(b.repo_date || '')));
+  for (const r of sortedRepos) {
+    const rk = getRepoLifecycleKey(r);
+    const bk = `${r.branch_id || ''}::${normRepoModelKey(r.item)}`;
+    const candidates = poolByBranch.get(bk);
+    if (!candidates?.length) continue;
+    const rDate = String(r.repo_date || '').slice(0, 10);
+    const hit = candidates.find((c) => !c.used && (!rDate || c.sale_date >= rDate));
+    if (hit) {
+      hit.used = true;
+      matched.set(rk, hit);
+    }
+  }
+  return matched;
+}
+
+const REPO_STATUS_META = {
+  in_inventory: { label: 'In Inventory', sortOrder: 0 },
+  untagged: { label: 'New / Review', sortOrder: 1 },
+  damaged: { label: 'Damaged', sortOrder: 2 },
+  sold: { label: 'Sold', sortOrder: 3 },
+};
+
+let lastRepoModalContext = {
+  inScopeRows: [],
+  groupKey: '',
+  branchNames: { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' },
+  isOwnerView: false,
+  photoMap: {},
+};
+
+function updateRepoHeaderKpis({
+  inInvCount = 0,
+  inInvModelCount = 0,
+  inInvOrigCost = 0,
+  inInvResaleCash = 0,
+  inInvSrpTotal = 0,
+  inInvGainLoss = 0,
+  depDueCount = 0,
+  isOwnerView = false,
+} = {}) {
+  const isRepoView = (state.activeTab === 'inventory' && state.activeInvTool === 'repo') || state.activeTab === 'repos';
+  if (!isRepoView) return;
+  const grid = document.getElementById('inventorySummaryGrid');
+  if (!grid) return;
+  const netSign = inInvGainLoss >= 0 ? '+' : '−';
+  grid.innerHTML = `
+    <div class="mini-kpi">
+      <div class="mini-kpi-top">
+        <span class="mini-kpi-label">REPO IN INVENTORY</span>
+        <span class="mini-kpi-val">${fmtNum(inInvCount)} ${inInvCount === 1 ? 'unit' : 'units'}</span>
+      </div>
+      <div class="mini-kpi-sub">${fmtNum(inInvModelCount)} models${isOwnerView ? ` • Cost: ${fmtCurrency(inInvOrigCost)}` : ''}${depDueCount > 0 ? ` • <span style="color:#fbbf24;">+${fmtNum(depDueCount)} deposited</span>` : ''}</div>
+    </div>
+    <div class="mini-kpi">
+      <div class="mini-kpi-top">
+        <span class="mini-kpi-label">POSSIBLE INCOME IF SOLD</span>
+        <span class="mini-kpi-val" style="color:var(--green);">${fmtCurrency(inInvResaleCash)}</span>
+      </div>
+      <div class="mini-kpi-sub">Cash resale${inInvSrpTotal > 0 ? ` • Repo SRP: ${fmtCurrency(inInvSrpTotal)}` : ''}${isOwnerView && inInvCount > 0 ? ` • vs Cost: ${netSign}${fmtCurrency(Math.abs(inInvGainLoss))}` : ''}</div>
+    </div>
+  `;
+}
+
+function buildRepoGroupedCards(rows = [], photoMap = {}) {
+  const groups = new Map();
+  for (const r of rows) {
+    const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
+    const brand = extractRepoBrand(r.cleanModel, matchNewProductForRepo(r.item)) || assets.brand || 'Other';
+    const cleanModel = (typeof window.ABMathCore?.cleanRepoDisplayModel === 'function'
+      ? window.ABMathCore.cleanRepoDisplayModel(r.cleanModel)
+      : r.cleanModel) || r.cleanModel || 'Repo Unit';
+    const groupKey = typeof window.ABMathCore?.normalizeRepoCatalogGroupKey === 'function'
+      ? window.ABMathCore.normalizeRepoCatalogGroupKey(brand, cleanModel)
+      : `${brand}::${cleanModel}`.toUpperCase().replace(/[^A-Z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!groups.has(groupKey)) {
+      groups.set(groupKey, {
+        groupKey,
+        brand,
+        displayModel: assets.displayModel || cleanModel,
+        assets,
+        units: [],
+        byBranch: { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 },
+        possibleIncomeCash: 0,
+        possibleIncomeSrp: 0,
+        refResaleCash: 0,
+        inInvCnt: 0,
+        untaggedCnt: 0,
+        damagedCnt: 0,
+        soldCnt: 0,
+        finalCnt: 0,
+        maxMonths: 0,
+        minCash: Infinity,
+        maxCash: 0,
+        minSrp: Infinity,
+        maxSrp: 0,
+        minNewSrp: Infinity,
+      });
+    }
+    const g = groups.get(groupKey);
+    const enriched = { ...r, groupKey, assets };
+    g.units.push(enriched);
+    g.byBranch[r.branch_id] = (g.byBranch[r.branch_id] || 0) + 1;
+    const cp = Number(r.cashPrice) || 0;
+    const sp = Number(r.suggestedSrp) || 0;
+    g.refResaleCash += cp;
+    if (r.lifecycleStatus !== 'damaged' && r.lifecycleStatus !== 'sold') {
+      g.possibleIncomeCash += cp;
+      g.possibleIncomeSrp += sp;
+    }
+    if (r.lifecycleStatus === 'in_inventory') g.inInvCnt++;
+    else if (r.lifecycleStatus === 'damaged') g.damagedCnt++;
+    else if (r.lifecycleStatus === 'sold') g.soldCnt++;
+    else g.untaggedCnt++;
+    if (r.needsCashierFinal && r.lifecycleStatus !== 'sold' && r.lifecycleStatus !== 'damaged') g.finalCnt++;
+    if ((Number(r.monthsElapsed) || 0) > g.maxMonths) g.maxMonths = Number(r.monthsElapsed) || 0;
+    if (cp > 0 && cp < g.minCash) g.minCash = cp;
+    if (cp > g.maxCash) g.maxCash = cp;
+    if (sp > 0 && sp < g.minSrp) g.minSrp = sp;
+    if (sp > g.maxSrp) g.maxSrp = sp;
+    if (r.currentNewSrp > 0 && r.currentNewSrp < g.minNewSrp) g.minNewSrp = r.currentNewSrp;
+    if (!g.assets.imageUrl && assets.imageUrl) g.assets = assets;
+  }
+  return Array.from(groups.values()).sort((a, b) => {
+    const ba = a.brand.localeCompare(b.brand);
+    return ba !== 0 ? ba : (a.minSrp || 0) - (b.minSrp || 0) || a.displayModel.localeCompare(b.displayModel);
+  });
+}
+
+function openRepoInstallmentTermsForRow(r, photoMap = {}, branchNames = {}) {
+  if (!r) return;
+  const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
+  const bObj = {
+    id: r.branch_id,
+    name: branchNames[r.branch_id] || r.branch_id,
+    cash_discount_pct: r.branch_id === 'br-bonifacio' ? 3 : 5,
+  };
+  const rates = state.installmentRates?.length
+    ? state.installmentRates
+    : (ghBundleCache?.installmentRates?.length ? ghBundleCache.installmentRates : DEFAULT_INSTALLMENT_RATES);
+  openCustomerCalcModal(
+    {
+      productId: `repo-${r.repoKey}`,
+      brand: assets.brand,
+      model: assets.displayModel,
+      name: `${assets.brand} ${assets.displayModel}`,
+      basePrice: r.suggestedSrp,
+      cashPrice: r.cashPrice,
+      newSrp: r.currentNewSrp > 0 ? r.currentNewSrp : 0,
+      origSrp: r.refSrp || 0,
+      imageUrl: assets.imageUrl,
+      imageUrls: assets.imageUrls,
+      branchAvailable: r.lifecycleStatus === 'damaged' ? 0 : 1,
+      isRepo: true,
+    },
+    bObj,
+    rates
+  );
+}
+
+function renderRepoUnitDetailModal(groupKey) {
+  const modal = document.getElementById('repoUnitDetailModal');
+  const titleEl = document.getElementById('repoUnitModalTitle');
+  const subEl = document.getElementById('repoUnitModalSub');
+  const thumbEl = document.getElementById('repoUnitModalThumb');
+  const incEl = document.getElementById('repoUnitModalIncome');
+  const bodyEl = document.getElementById('repoUnitModalBody');
+  if (!modal || !bodyEl) return;
+
+  const { inScopeRows, branchNames, isOwnerView, photoMap } = lastRepoModalContext;
+  const matchingUnits = [];
+  for (const r of inScopeRows || []) {
+    const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
+    const brand = extractRepoBrand(r.cleanModel, matchNewProductForRepo(r.item)) || assets.brand || 'Other';
+    const cleanModel = (typeof window.ABMathCore?.cleanRepoDisplayModel === 'function'
+      ? window.ABMathCore.cleanRepoDisplayModel(r.cleanModel)
+      : r.cleanModel) || r.cleanModel || 'Repo Unit';
+    const gk = typeof window.ABMathCore?.normalizeRepoCatalogGroupKey === 'function'
+      ? window.ABMathCore.normalizeRepoCatalogGroupKey(brand, cleanModel)
+      : `${brand}::${cleanModel}`.toUpperCase().replace(/[^A-Z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (gk === groupKey) matchingUnits.push({ ...r, brand, cleanModel, assets });
+  }
+
+  if (!matchingUnits.length) {
+    modal.classList.add('hidden');
+    return;
+  }
+
+  lastRepoModalContext.groupKey = groupKey;
+  const first = matchingUnits[0];
+  const activeSellable = matchingUnits.filter((u) => u.lifecycleStatus !== 'damaged' && u.lifecycleStatus !== 'sold');
+  const possibleCash = activeSellable.reduce((s, u) => s + (Number(u.cashPrice) || 0), 0);
+  const possibleSrp = activeSellable.reduce((s, u) => s + (Number(u.suggestedSrp) || 0), 0);
+
+  if (titleEl) titleEl.textContent = `${first.brand} ${first.cleanModel}`;
+  if (subEl) subEl.textContent = `${matchingUnits.length} repo unit(s) in current branch/date scope`;
+  if (thumbEl) {
+    thumbEl.innerHTML = first.assets.imageUrl
+      ? `<img src="${first.assets.imageUrl}" alt="${first.cleanModel}" style="width:48px;height:48px;object-fit:contain;background:#fff;border-radius:8px;padding:2px;" />`
+      : `<div style="width:48px;height:48px;border-radius:8px;overflow:hidden;border:1px solid var(--border-soft);">${renderAppRepoBrandThumb(first.brand, true)}</div>`;
+  }
+  if (incEl) {
+    incEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span><strong style="color:#4ade80;">Possible Income if Sold: ${fmtCurrency(possibleCash)}</strong> <span class="small muted">(${activeSellable.length} active ${activeSellable.length === 1 ? 'unit' : 'units'} @ Cash Resale)</span></span>
+        <span class="small" style="color:var(--gold-bright);">Installment Repo SRP Total: <strong>${fmtCurrency(possibleSrp)}</strong></span>
+      </div>
+    `;
+  }
+
+  bodyEl.innerHTML = matchingUnits.map((r) => {
+    const ev = evaluateRepoUnitLoss(r, r.lifecycleStatus, r);
+    const glColor = ev.gainLoss >= 0 ? 'var(--green)' : 'var(--danger)';
+    const glSign = ev.gainLoss >= 0 ? '+' : '−';
+    const stageBadge = r.lifecycleStatus === 'sold'
+      ? `<span class="badge" style="background:rgba(148,163,184,0.16);color:#cbd5e1;">Sold${r.lifecycleEntry?.byRole ? ` · ${r.lifecycleEntry.byRole}` : ''}</span>`
+      : r.lifecycleStatus === 'damaged'
+        ? `<span class="badge badge-danger">Damaged · Write-Off</span>`
+        : r.needsCashierFinal
+          ? `<span class="badge" style="background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid #f59e0b;">3+ mos • Cashier Final</span>`
+          : r.monthsElapsed === 0
+            ? `<span class="badge badge-ok">New Repo (Mo 0)</span>`
+            : `<span class="badge" style="background:rgba(96,165,250,0.18);color:#93c5fd;">Month ${r.monthsElapsed} (${r.daysOnDisplay}d)</span>`;
+    const resaleHint = r.resaleMatch
+      ? `<div class="small" style="color:#4ade80;">Hint: Web AB (REPO) sale ${r.resaleMatch.sale_date}${r.resaleMatch.account_no ? ` • ${r.resaleMatch.account_no}` : ` • ${fmtCurrency(r.resaleMatch.amount)}`}</div>`
+      : '';
+    return `
+      <div class="repo-detail-unit-card">
+        <div class="repo-detail-unit-head">
+          <div>
+            <strong style="color:var(--gold-bright);">${r.account_no || '—'}</strong>
+            <span class="branch-pill ok" style="margin-left:6px;">${branchNames[r.branch_id] || r.branch_id}</span>
+            <span class="small muted" style="margin-left:6px;">Repo: ${r.repo_date || '—'}</span>
+            <div class="small muted" style="margin-top:2px;">Customer: ${r.customer_name || '—'}</div>
+            ${resaleHint}
+          </div>
+          <div>${stageBadge}</div>
+        </div>
+        <div class="repo-detail-metrics">
+          <span>New SRP: <strong>${r.currentNewSrp > 0 ? fmtCurrency(r.currentNewSrp) : '—'}</strong></span>
+          <span>Suggested Repo SRP: <strong style="color:var(--green);">${fmtCurrency(r.suggestedSrp)}</strong></span>
+          <span>Cash / Income if Sold: <strong style="color:var(--gold-bright);">${fmtCurrency(r.cashPrice)}</strong></span>
+          ${isOwnerView ? `<span>Web AB Amt: <strong>${fmtCurrency(r.amount)}</strong></span>` : ''}
+          ${isOwnerView ? `<span style="text-decoration:line-through;">Old Rule: ${fmtCurrency(r.oldPrice)}</span>` : ''}
+          ${isOwnerView ? `<span class="repo-modal-amort-btn" data-ov-key="${r.amortOvKey}" data-cur-amort="${r.ciAmort}" data-label="${r.cleanModel.replace(/"/g, '&quot;')}" style="cursor:pointer;text-decoration:underline dotted;color:#93c5fd;" title="Click to reconcile 1-month CI Amortization">Amort (CI Ded.): <strong>${fmtCurrency(r.ciAmort)}</strong> (${r.amortSource})</span>` : ''}
+          ${isOwnerView ? `<span>Gain/Loss vs Cost: <strong style="color:${glColor};">${glSign}${fmtCurrency(Math.abs(ev.gainLoss))}</strong> (${r.hasExactCost ? 'Orig' : 'Est'} ${fmtCurrency(ev.origCost)})</span>` : ''}
+        </div>
+        <div class="repo-detail-actions">
+          <div class="repo-tag-group">
+            <button type="button" class="repo-tag-btn${r.lifecycleStatus === 'in_inventory' ? ' is-ininv' : ''}" data-repo-key="${r.repoKey}" data-tag="in_inventory">📦 In Inv.</button>
+            <button type="button" class="repo-tag-btn${r.lifecycleStatus === 'damaged' ? ' is-damaged' : ''}" data-repo-key="${r.repoKey}" data-tag="damaged">⚠️ Damaged</button>
+            <button type="button" class="repo-tag-btn${r.lifecycleStatus === 'sold' ? ' is-sold' : ''}" data-repo-key="${r.repoKey}" data-tag="sold">✅ Sold</button>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button type="button" class="secondary repo-modal-terms-btn" data-repo-key="${r.repoKey}" style="padding:3px 9px;font-size:11px;min-height:0;border-color:var(--gold);color:var(--gold-bright);">📲 Terms</button>
+            <button type="button" class="secondary repo-row-qr-btn" data-qr-id="${r.repoKey}" style="padding:3px 9px;font-size:11px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;">🏷️ QR</button>
+            ${isOwnerView && r.assets.photoTargetId ? `<button type="button" class="secondary repo-modal-photo-btn" data-pid="${r.assets.photoTargetId}" style="padding:3px 8px;font-size:11px;min-height:0;" title="Upload/edit unit photo">📷</button>` : ''}
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  bodyEl.querySelectorAll('.repo-tag-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rk = btn.dataset.repoKey;
+      const tag = btn.dataset.tag;
+      if (!rk || !tag) return;
+      const curRow = matchingUnits.find((x) => x.repoKey === rk);
+      const curStatus = curRow?.lifecycleStatus || String(getRepoLifecycleMap()[rk]?.status || 'untagged').trim().toLowerCase();
+      const nextStatus = curStatus === tag ? 'untagged' : tag;
+      saveRepoLifecycleUpdates({
+        [rk]: { status: nextStatus, byRole: state.userRole || 'ADMIN', at: new Date().toISOString() },
+      });
+      renderRepoPricingTool();
+    });
+  });
+
+  bodyEl.querySelectorAll('.repo-modal-terms-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const row = matchingUnits.find((x) => x.repoKey === btn.dataset.repoKey);
+      if (row) openRepoInstallmentTermsForRow(row, photoMap, branchNames);
+    });
+  });
+
+  bodyEl.querySelectorAll('.repo-row-qr-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.qrId) window.ABQrInventory?.openQrStickerModal('repo', { focusId: btn.dataset.qrId });
+    });
+  });
+
+  bodyEl.querySelectorAll('.repo-modal-photo-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.pid && typeof openAdminPhotoModal === 'function') openAdminPhotoModal(btn.dataset.pid);
+    });
+  });
+
+  bodyEl.querySelectorAll('.repo-modal-amort-btn').forEach((el) => {
+    el.addEventListener('click', () => {
+      const ovKey = el.dataset.ovKey;
+      const curVal = Number(el.dataset.curAmort) || 0;
+      const label = el.dataset.label || 'Repo Unit';
+      const raw = window.prompt(`Reconcile 1-Month Amortization ₱ for "${label}" (included in Credit Investigator Target).\nLeave blank to reset to auto:`, String(curVal));
+      if (raw === null) return;
+      if (raw.trim() === '') {
+        saveRepoAmortOverride(ovKey, null);
+      } else {
+        const val = Number(String(raw).replace(/[^0-9.-]/g, ''));
+        if (!Number.isFinite(val) || val < 0) return;
+        saveRepoAmortOverride(ovKey, val);
+      }
+      renderRepoPricingTool();
+    });
+  });
+
+  modal.classList.remove('hidden');
+}
+
+function renderRepoCardHtml(g, visibleBranches, isOwnerView) {
+  const thumb = g.assets.imageUrl
+    ? `<img src="${g.assets.imageUrl}" alt="${g.displayModel}" style="width:52px;height:52px;object-fit:contain;background:#fff;border-radius:9px;padding:2px;flex:0 0 52px;box-shadow:0 2px 8px rgba(0,0,0,.3);" loading="lazy" />`
+    : `<div style="width:52px;height:52px;border-radius:9px;overflow:hidden;flex:0 0 52px;border:1px solid var(--border-soft);">${renderAppRepoBrandThumb(g.brand, true)}</div>`;
+  const totalCount = g.units.length;
+  const firstUnit = g.units[0];
+  const singleOrder = totalCount === 1 ? (firstUnit?.account_no || '—') : '';
+  const codeLine = totalCount === 1
+    ? `${singleOrder} • ${firstUnit?.repo_date || ''}`
+    : `${g.inInvCnt > 0 ? `${g.inInvCnt} In Inv.` : ''}${g.untaggedCnt > 0 ? `${g.inInvCnt > 0 ? ' • ' : ''}${g.untaggedCnt} Review` : ''}${g.damagedCnt > 0 ? ` • ${g.damagedCnt} Dmg` : ''}${g.soldCnt > 0 ? ` • ${g.soldCnt} Sold` : ''}` || `${totalCount} units`;
+  const pills = visibleBranches
+    .map((b) => {
+      const n = g.byBranch[b.id] || 0;
+      const cls = n > 0 ? 'ok' : 'zero';
+      return `<span class="branch-pill ${cls}">${b.name}: ${fmtNum(n)}</span>`;
+    })
+    .join('');
+
+  const allDamaged = g.damagedCnt === totalCount;
+  const allSold = g.soldCnt === totalCount;
+  const qtyStyle = g.untaggedCnt > 0 && g.inInvCnt === 0
+    ? 'background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid rgba(245,158,11,0.5);'
+    : allSold
+      ? 'background:rgba(148,163,184,0.2);color:#cbd5e1;'
+      : '';
+  const qtyCls = allDamaged ? 'model-card-qty zero' : 'model-card-qty';
+
+  const srpLabel = Number.isFinite(g.minSrp) && g.minSrp > 0
+    ? (g.minSrp === g.maxSrp ? fmtCurrency(g.minSrp) : `${fmtCurrency(g.minSrp)}–${fmtCurrency(g.maxSrp)}`)
+    : '—';
+  const cashLabel = Number.isFinite(g.minCash) && g.minCash > 0
+    ? (g.minCash === g.maxCash ? fmtCurrency(g.minCash) : `${fmtCurrency(g.minCash)}–${fmtCurrency(g.maxCash)}`)
+    : '—';
+
+  const incomeLabel = allDamaged
+    ? `<span class="muted">Income if Sold</span><strong style="color:var(--danger);">₱0.00 (Damaged)</strong>`
+    : allSold
+      ? `<span class="muted">Sold Resale Ref</span><strong style="color:#cbd5e1;">${fmtCurrency(g.refResaleCash)}</strong>`
+      : `<span>Possible Income</span><strong>${fmtCurrency(g.possibleIncomeCash)}</strong>`;
+
+  const statusTag = g.finalCnt > 0
+    ? `<span class="lifecycle-pill" style="margin-top:0;background:rgba(245,158,11,0.2);color:#fbbf24;border-color:#f59e0b;">${g.finalCnt} at 3+ mos</span>`
+    : g.untaggedCnt > 0
+      ? `<span class="lifecycle-pill" style="margin-top:0;background:rgba(245,158,11,0.18);color:#fde68a;">Needs Review</span>`
+      : '';
+
+  return `
+    <div class="model-card repo-model-card" data-group-key="${g.groupKey.replace(/"/g, '&quot;')}">
+      <div class="model-card-head">
+        <div style="display:flex;gap:9px;align-items:center;min-width:0;">
+          ${thumb}
+          <div style="min-width:0;">
+            <div class="model-card-name">${g.displayModel}</div>
+            <div class="model-card-code">${codeLine}</div>
+          </div>
+        </div>
+        <div class="${qtyCls}" style="${qtyStyle}">${fmtNum(totalCount)} ${totalCount === 1 ? 'unit' : 'units'}</div>
+      </div>
+      <div class="model-branch-pills">${pills}</div>
+      <div class="model-price-row">
+        <span>Repo SRP: <strong style="color:var(--gold-bright);">${srpLabel}</strong></span>
+        <span>Cash: <strong style="color:var(--text);">${cashLabel}</strong></span>
+      </div>
+      <div class="repo-card-income-row">${incomeLabel}</div>
+      <div class="repo-card-actions">
+        ${statusTag}
+        <button type="button" class="secondary repo-card-terms-btn" data-group-key="${g.groupKey.replace(/"/g, '&quot;')}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:var(--gold);color:var(--gold-bright);" title="View installment terms">📲 Terms</button>
+        <button type="button" class="secondary repo-row-qr-btn" data-group-key="${g.groupKey.replace(/"/g, '&quot;')}" data-qr-id="${firstUnit?.repoKey || ''}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;" title="${totalCount === 1 ? 'Print unique QR sticker' : 'Choose unit QR sticker'}">🏷️ QR</button>
+        <button type="button" class="secondary repo-card-open-btn" data-group-key="${g.groupKey.replace(/"/g, '&quot;')}" style="padding:2px 8px;font-size:10.5px;min-height:0;margin-left:auto;border-color:rgba(96,165,250,0.5);color:#93c5fd;" title="Manage unit status, Order #, and details">${isOwnerView ? 'Details / Tag' : 'Units / Tag'} ›</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderRepoBrandGrid({
+  modelCards,
+  visibleBranches,
+  depRows,
+  searchQ,
+  viewMode,
+  isOwnerView,
+  photoMap,
+  branchNames,
+}) {
+  const grid = document.getElementById('repoBrandGrid');
+  if (!grid) return;
+
+  if (viewMode === 'table') {
+    grid.classList.add('hidden');
+    grid.innerHTML = '';
+    return;
+  }
+  grid.classList.remove('hidden');
+
+  const hasCards = modelCards.length > 0 || depRows.length > 0;
+  if (!hasCards) {
+    grid.innerHTML = '<div class="muted small">No repo units match this filter. Switch status filter to "All Statuses" to see Sold/Damaged history.</div>';
+    return;
+  }
+
+  if (viewMode === 'flat') {
+    const depIncome = depRows.reduce((s, d) => s + (Number(d.cashPrice) || 0), 0);
+    grid.innerHTML = `
+      <div class="brand-group expanded">
+        <div class="brand-tile" style="cursor:default;">
+          <span class="brand-tile-name">REPO PRODUCT CARDS (${modelCards.length})</span>
+        </div>
+        ${modelCards.map((g) => renderRepoCardHtml(g, visibleBranches, isOwnerView)).join('') || '<div class="muted small">No active repo product cards for this filter.</div>'}
+      </div>
+      ${depRows.length ? `
+        <div class="brand-group expanded" style="margin-top:10px;border-color:rgba(245,158,11,0.45);">
+          <div class="brand-tile" style="cursor:default;--brand-accent:#f59e0b;--brand-bg:#2d1f0e;">
+            <span class="brand-tile-name" style="color:#fbbf24;">⏳ DEPOSITED — SUBJECT FOR REPO (${depRows.length})</span>
+            <span class="repo-tile-income">If Sold: ${fmtCurrency(depIncome)}</span>
+          </div>
+          ${renderDepositedInvCardsHtml(depRows)}
+        </div>` : ''}
+    `;
+  } else {
+    const byBrand = new Map();
+    for (const card of modelCards) {
+      const b = card.brand || 'Other';
+      if (!byBrand.has(b)) byBrand.set(b, []);
+      byBrand.get(b).push(card);
+    }
+    const sortedBrands = Array.from(byBrand.entries()).sort((a, b) => {
+      const ra = INVENTORY_BRAND_ORDER.indexOf(a[0].toLowerCase());
+      const rb = INVENTORY_BRAND_ORDER.indexOf(b[0].toLowerCase());
+      const oa = ra < 0 ? INVENTORY_BRAND_ORDER.length : ra;
+      const ob = rb < 0 ? INVENTORY_BRAND_ORDER.length : rb;
+      return oa - ob || a[0].localeCompare(b[0]);
+    });
+
+    const depExpanded = state.expandedRepoBrands.has('__DEPOSITED_REPO__') || Boolean(searchQ);
+    const depIncome = depRows.reduce((s, d) => s + (Number(d.cashPrice) || 0), 0);
+
+    grid.innerHTML = sortedBrands.map(([brand, list]) => {
+      const unitTotal = list.reduce((s, x) => s + x.units.length, 0);
+      const brandIncome = list.reduce((s, x) => s + x.possibleIncomeCash, 0);
+      const isExpanded = state.expandedRepoBrands.has(brand) || Boolean(searchQ);
+      const theme = INVENTORY_BRAND_THEMES[brand.toLowerCase()] || { label: brand, accent: '#e7c55f', bg: '#252c35', style: '' };
+      return `
+        <div class="brand-group ${isExpanded ? 'expanded' : ''}">
+          <button type="button" class="brand-tile repo-brand-tile" data-repo-brand="${brand}" style="--brand-accent:${theme.accent};--brand-bg:${theme.bg};">
+            <span class="brand-tile-name" style="${theme.style}">${theme.label}</span>
+            <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;">
+              <span class="brand-tile-meta">${fmtNum(list.length)} ${list.length === 1 ? 'model' : 'models'} • ${fmtNum(unitTotal)} ${unitTotal === 1 ? 'unit' : 'units'} ${isExpanded ? '▲' : '▼'}</span>
+              ${brandIncome > 0 ? `<span class="repo-tile-income">If Sold: ${fmtCurrency(brandIncome)}</span>` : ''}
+            </span>
+          </button>
+          ${isExpanded ? list.map((g) => renderRepoCardHtml(g, visibleBranches, isOwnerView)).join('') : ''}
+        </div>
+      `;
+    }).join('') + (depRows.length ? `
+      <div class="brand-group ${depExpanded ? 'expanded' : ''}" style="border-color:rgba(245,158,11,0.45);">
+        <button type="button" class="brand-tile repo-brand-tile" data-repo-brand="__DEPOSITED_REPO__" style="--brand-accent:#f59e0b;--brand-bg:#2a1d0d;">
+          <span class="brand-tile-name" style="color:#fbbf24;">⏳ DEPOSITED — SUBJECT FOR REPO</span>
+          <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;">
+            <span class="brand-tile-meta" style="color:#fde68a;">${fmtNum(depRows.length)} ${depRows.length === 1 ? 'unit' : 'units'} ${depExpanded ? '▲' : '▼'}</span>
+            ${depIncome > 0 ? `<span class="repo-tile-income">If Sold: ${fmtCurrency(depIncome)}</span>` : ''}
+          </span>
+        </button>
+        ${depExpanded ? renderDepositedInvCardsHtml(depRows) : ''}
+      </div>
+    ` : '');
+
+    grid.querySelectorAll('.repo-brand-tile').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const b = btn.dataset.repoBrand;
+        if (!b) return;
+        if (state.expandedRepoBrands.has(b)) state.expandedRepoBrands.delete(b);
+        else state.expandedRepoBrands.add(b);
+        renderRepoBrandGrid({ modelCards, visibleBranches, depRows, searchQ, viewMode, isOwnerView, photoMap, branchNames });
+      });
+    });
+  }
+
+  grid.querySelectorAll('.repo-card-terms-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const card = modelCards.find((x) => x.groupKey === btn.dataset.groupKey);
+      if (card?.units?.[0]) openRepoInstallmentTermsForRow(card.units[0], photoMap, branchNames);
+    });
+  });
+
+  grid.querySelectorAll('.repo-row-qr-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const card = modelCards.find((x) => x.groupKey === btn.dataset.groupKey);
+      if (card && card.units.length > 1) {
+        renderRepoUnitDetailModal(card.groupKey);
+      } else if (btn.dataset.qrId) {
+        window.ABQrInventory?.openQrStickerModal('repo', { focusId: btn.dataset.qrId });
+      }
+    });
+  });
+
+  grid.querySelectorAll('.repo-model-card, .repo-card-open-btn').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if (el.classList.contains('repo-model-card') && (e.target.closest('.repo-card-terms-btn') || e.target.closest('.repo-row-qr-btn') || e.target.closest('.repo-card-open-btn'))) {
+        return;
+      }
+      e.stopPropagation();
+      const gk = el.dataset.groupKey;
+      if (gk) renderRepoUnitDetailModal(gk);
+    });
+  });
+
+  grid.querySelectorAll('.dep-inv-date-btn').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const dk = btn.dataset.depKey;
+      const curDate = btn.dataset.depDate || todayStr;
+      const label = btn.dataset.label || 'Deposited Unit';
+      const entered = window.prompt(`Enter exact Deposit Date (YYYY-MM-DD) for "${label}".\nRepo starts 1 month after Deposit Date. Leave blank to clear:`, curDate);
+      if (entered === null) return;
+      const clean = entered.trim();
+      if (clean && !/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+        alert('Please enter date as YYYY-MM-DD (e.g. 2026-11-20).');
+        return;
+      }
+      await saveDepositDateEntry(dk, clean);
+      renderRepoPricingTool();
+    });
+  });
+
+  grid.querySelectorAll('.inv-item-qr-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const scope = btn.dataset.qrScope || 'deposited';
+      const id = btn.dataset.qrId || '';
+      if (id) window.ABQrInventory?.openQrStickerModal(scope, { focusId: id });
+    });
+  });
 }
 
 async function renderRepoPricingTool() {
   const tbody = document.querySelector('#repoPricingTable tbody');
   const sumEl = document.getElementById('repoPricingSummary');
+  const markBtn = document.getElementById('markRestSoldBtn');
   if (!tbody) return;
 
-  if (!state.quotasData) {
-    try {
-      state.quotasData = await api('/api/quotas');
-    } catch {}
+  const jobs = [];
+  if (!state.quotasData && !ghBundleCache?.allRepos?.length) {
+    jobs.push(api('/api/quotas').then((d) => { state.quotasData = d; }).catch(() => {}));
   }
-  const allRepos = state.quotasData?.repos || [];
+  if (!state.inventory?.items?.length) {
+    jobs.push(api('/api/inventory').then((inv) => { if (inv) state.inventory = inv; }).catch(() => {}));
+  }
+  if (jobs.length) await Promise.all(jobs);
+
+  const nowMs = Date.now();
+  if (!state._repoCloudSyncedAt || (nowMs - state._repoCloudSyncedAt > 60000)) {
+    state._repoCloudSyncedAt = nowMs;
+    const reRenderIfStillOpen = () => {
+      if (state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) {
+        renderRepoPricingTool();
+      }
+    };
+    Promise.all([
+      syncTimestampedCloudMap('repo_lifecycle', 'ab_repo_lifecycle_v1', { onApplied: reRenderIfStillOpen }).catch(() => {}),
+      syncTimestampedCloudMap('repo_amort_adj', 'ab_repo_amort_adj_v1', { normalizeFn: normalizeRepoAmortEntries, onApplied: reRenderIfStillOpen }).catch(() => {}),
+      syncTimestampedCloudMap('deposit_dates', 'ab_deposit_dates_v1', { onApplied: reRenderIfStillOpen }).catch(() => {}),
+    ]).catch(() => {});
+  }
+
+  if (IS_STATIC_GH && ghBundleCache && !state._repoHistRequested && typeof ensureGhChunk === 'function') {
+    state._repoHistRequested = true;
+    ensureGhChunk(ghBundleCache, 'history-installments')
+      .then(() => {
+        if (state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) {
+          renderRepoPricingTool();
+        }
+      })
+      .catch(() => {});
+  }
+
+  const allRepos = state.quotasData?.repos || ghBundleCache?.allRepos || [];
+  const allDeposits = state.quotasData?.deposits || ghBundleCache?.allDeposits || [];
+  const allInsts = ghBundleCache?.allInstallments || state.quotasData?.installments || [];
   const pdByAcct = new Map();
-  for (const pd of state.quotasData?.pastDues || []) {
+  for (const pd of state.quotasData?.pastDues || ghBundleCache?.allPastDues || []) {
     const k = `${pd.branch_id || ''}::${String(pd.account_no || '').trim().toUpperCase()}`;
     if (pd.account_no && !pdByAcct.has(k)) pdByAcct.set(k, pd);
   }
   const instByAcct = new Map();
-  for (const inst of state.quotasData?.installments || []) {
+  for (const inst of allInsts) {
     const k = `${inst.branch_id || ''}::${String(inst.account_no || '').trim().toUpperCase()}`;
     if (inst.account_no && !instByAcct.has(k)) instByAcct.set(k, inst);
   }
   const amortOverrides = getRepoAmortOverrides();
+  const lifecycleMap = getRepoLifecycleMap();
+  const resaleMatchByKey = buildRepoResaleMatchByKey(allRepos, allInsts);
+
   const scope = document.getElementById('repoScopeFilter')?.value || 'ALL_ACTIVE';
   const monthInp = document.getElementById('repoMonthInput');
   if (monthInp) {
@@ -15560,81 +19773,245 @@ async function renderRepoPricingTool() {
   const branchFilter = document.getElementById('globalBranch')?.value || 'ALL';
   const thisMonth = todayStr.slice(0, 7);
   const pickedMonth = monthInp?.value || thisMonth;
-  const confirmTargetMonth = scope === 'MONTH' ? pickedMonth : thisMonth;
   const searchQ = String(document.getElementById('repoSearchInput')?.value || '').trim().toLowerCase();
-  const confirmFilter = document.getElementById('repoConfirmFilter')?.value || 'ALL';
-  const confirms = getRepoMonthConfirms();
+  const statusFilter = document.getElementById('repoConfirmFilter')?.value || 'ACTIVE_VIEW';
+  const viewMode = document.getElementById('repoViewMode')?.value || 'brands';
 
-  const filtered = allRepos
+  const inScopeRows = allRepos
     .filter((r) => {
       if (branchFilter !== 'ALL' && r.branch_id !== branchFilter) return false;
       const dt = String(r.repo_date || '').slice(0, 10);
       if (scope === 'THIS_MONTH' && !dt.startsWith(thisMonth)) return false;
       if (scope === 'MONTH' && !dt.startsWith(pickedMonth)) return false;
+      return true;
+    })
+    .map((r) => {
+      const row = computeRepoPricingRow(r, pdByAcct, instByAcct, amortOverrides);
+      const repoKey = getRepoLifecycleKey(row);
+      const lifecycleStatus = getRepoLifecycleStatus(row, lifecycleMap);
+      const lifecycleEntry = lifecycleMap[repoKey] || null;
+      const resaleMatch = resaleMatchByKey.get(repoKey) || null;
+      return { ...row, repoKey, lifecycleStatus, lifecycleEntry, resaleMatch };
+    });
+
+  const inInvRows = inScopeRows.filter((x) => x.lifecycleStatus === 'in_inventory');
+  const damagedRows = inScopeRows.filter((x) => x.lifecycleStatus === 'damaged');
+  const soldRows = inScopeRows.filter((x) => x.lifecycleStatus === 'sold');
+  const untaggedInScope = inScopeRows.filter((x) => x.lifecycleStatus === 'untagged');
+  lastRepoStatusSummary = { inInv: inInvRows.length, damaged: damagedRows.length, sold: soldRows.length, untagged: untaggedInScope.length, untaggedInScope };
+
+  if (markBtn) {
+    markBtn.textContent = untaggedInScope.length > 0 ? `✅ Mark Rest as Sold (${untaggedInScope.length})` : '✅ All Tagged';
+    markBtn.disabled = untaggedInScope.length === 0;
+  }
+
+  const filtered = inScopeRows
+    .filter((r) => {
+      if (statusFilter === 'ACTIVE_VIEW' && r.lifecycleStatus !== 'in_inventory' && r.lifecycleStatus !== 'untagged') return false;
+      if (statusFilter === 'IN_INVENTORY' && r.lifecycleStatus !== 'in_inventory') return false;
+      if (statusFilter === 'UNREVIEWED' && r.lifecycleStatus !== 'untagged') return false;
+      if (statusFilter === 'DAMAGED' && r.lifecycleStatus !== 'damaged') return false;
+      if (statusFilter === 'SOLD' && r.lifecycleStatus !== 'sold') return false;
       if (searchQ) {
         const hay = `${r.item || ''} ${r.account_no || ''} ${r.customer_name || ''} ${r.repo_date || ''}`.toLowerCase();
         if (!hay.includes(searchQ)) return false;
       }
       return true;
     })
-    .map((r) => {
-      const row = computeRepoPricingRow(r, pdByAcct, instByAcct, amortOverrides);
-      const confirmKey = getRepoConfirmKey(row, confirmTargetMonth);
-      const isConfirmed = Boolean(confirms[confirmKey]);
-      return { ...row, confirmKey, isConfirmed };
-    })
-    .filter((r) => {
-      if (confirmFilter === 'CONFIRMED') return r.isConfirmed;
-      if (confirmFilter === 'UNCONFIRMED') return !r.isConfirmed;
-      return true;
-    })
-    .sort((a, b) => Number(b.isConfirmed) - Number(a.isConfirmed) || String(b.repo_date || '').localeCompare(String(a.repo_date || '')));
+    .sort((a, b) => {
+      const oa = REPO_STATUS_META[a.lifecycleStatus]?.sortOrder ?? 9;
+      const ob = REPO_STATUS_META[b.lifecycleStatus]?.sortOrder ?? 9;
+      return oa - ob || String(b.repo_date || '').localeCompare(String(a.repo_date || ''));
+    });
 
   lastRepoPricingRows = filtered;
+  const isOwnerView = state.userRole === 'ADMIN';
+  ['repoWebAmtTh', 'repoCiAmortTh', 'repoOldRuleTh', 'repoGainLossTh'].forEach((thId) => {
+    document.getElementById(thId)?.classList.toggle('hidden', !isOwnerView);
+  });
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
-  const finalCount = filtered.filter((x) => x.needsCashierFinal).length;
-  const confirmedCount = filtered.filter((x) => x.isConfirmed).length;
-  const unconfirmedCount = filtered.length - confirmedCount;
-  const totalCiAmort = filtered.reduce((s, x) => s + (Number(x.ciAmort) || 0), 0);
-  const confirmedCiAmort = filtered.filter((x) => x.isConfirmed).reduce((s, x) => s + (Number(x.ciAmort) || 0), 0);
+  const allBranches = state.inventory?.branches?.length
+    ? state.inventory.branches
+    : [
+        { id: 'br-molave', name: 'Molave' },
+        { id: 'br-tambulig', name: 'Tambulig' },
+        { id: 'br-bonifacio', name: 'Bonifacio' },
+      ];
+  const visibleBranches = branchFilter !== 'ALL' ? allBranches.filter((b) => b.id === branchFilter) : allBranches;
+
+  const photoMap = { ...(ghBundleCache?._workerPhotos || {}), ...(typeof getLocalPhotoOverrides === 'function' ? getLocalPhotoOverrides() : {}) };
+  const inInvCardsForCount = buildRepoGroupedCards(inInvRows, photoMap);
+  const inInvResaleCash = inInvRows.reduce((s, x) => s + (Number(x.cashPrice) || 0), 0);
+  const inInvSrpTotal = inInvRows.reduce((s, x) => s + (Number(x.suggestedSrp) || 0), 0);
+  const inInvOrigCost = inInvRows.reduce((s, x) => s + (Number(x.origCost) || 0), 0);
+  const inInvGainLoss = inInvResaleCash - inInvOrigCost;
+  const damagedOrigCost = damagedRows.reduce((s, x) => s + (Number(x.origCost) || 0), 0);
+  const activeForCi = filtered.filter((x) => x.lifecycleStatus === 'in_inventory' || x.lifecycleStatus === 'untagged');
+  const totalCiAmort = activeForCi.reduce((s, x) => s + (Number(x.ciAmort) || 0), 0);
+  const depStat = renderDepositedRepoSection(allDeposits, branchFilter, searchQ, pdByAcct, instByAcct, amortOverrides);
+
+  updateRepoHeaderKpis({
+    inInvCount: inInvRows.length,
+    inInvModelCount: inInvCardsForCount.length,
+    inInvOrigCost,
+    inInvResaleCash,
+    inInvSrpTotal,
+    inInvGainLoss,
+    depDueCount: depStat.dueCount,
+    isOwnerView,
+  });
 
   if (sumEl) {
-    sumEl.innerHTML = `Showing <strong>${filtered.length}</strong> repo unit(s)`
-      + ` • <strong style="color:var(--green);">${confirmedCount} confirmed (${confirmTargetMonth})</strong>`
-      + ` • <span style="color:var(--muted);">${unconfirmedCount} unconfirmed/other</span>`
-      + ` • <strong>CI Target Amort.: ${fmtCurrency(totalCiAmort)}</strong>`
-      + (confirmedCount > 0 ? ` (<span style="color:var(--green);">Confirmed: ${fmtCurrency(confirmedCiAmort)}</span>)` : '')
-      + (scope === 'THIS_MONTH' && filtered.length === 0 ? ` (switch filter to <strong>All Active Repos</strong> to see prior months)` : '')
-      + (finalCount > 0 ? ` • <strong style="color:#fbbf24;">${finalCount} at 3+ mos → Cashier Final</strong>` : '');
+    sumEl.innerHTML = `
+      <button type="button" class="repo-summary-chip${statusFilter === 'ACTIVE_VIEW' || statusFilter === 'IN_INVENTORY' ? ' active' : ''}" data-repo-filter="IN_INVENTORY" style="color:#4ade80 !important;">📦 In Inv: ${fmtNum(inInvRows.length)}</button>
+      ${untaggedInScope.length > 0 ? `<button type="button" class="repo-summary-chip${statusFilter === 'UNREVIEWED' ? ' active' : ''}" data-repo-filter="UNREVIEWED" style="color:var(--gold-bright) !important;">🆕 Review: ${fmtNum(untaggedInScope.length)}</button>` : ''}
+      <button type="button" class="repo-summary-chip${statusFilter === 'DAMAGED' ? ' active' : ''}" data-repo-filter="DAMAGED" style="color:#f87171 !important;">⚠️ Damaged: ${fmtNum(damagedRows.length)}${isOwnerView && damagedOrigCost > 0 ? ` (${fmtCurrency(damagedOrigCost)})` : ''}</button>
+      <button type="button" class="repo-summary-chip${statusFilter === 'SOLD' ? ' active' : ''}" data-repo-filter="SOLD" style="color:#cbd5e1 !important;">✅ Sold: ${fmtNum(soldRows.length)}</button>
+      ${depStat.totalCount > 0 ? `<button type="button" class="repo-summary-chip" id="repoDepScrollChip" style="color:#fbbf24 !important;border-color:rgba(245,158,11,0.45) !important;">⏳ ${fmtNum(depStat.dueCount)} Deposited Due / ${fmtNum(depStat.totalCount)}</button>` : ''}
+      ${isOwnerView ? `<span class="small muted">CI Amort Ded.: <strong style="color:var(--text);">${fmtCurrency(totalCiAmort)}</strong></span>` : ''}
+      <span class="repo-income-chip">💰 Possible Income: ${fmtCurrency(inInvResaleCash)}</span>
+    `;
+    sumEl.querySelectorAll('.repo-summary-chip[data-repo-filter]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const sel = document.getElementById('repoConfirmFilter');
+        if (!sel) return;
+        const targetVal = chip.dataset.repoFilter;
+        sel.value = sel.value === targetVal ? 'ACTIVE_VIEW' : targetVal;
+        renderRepoPricingTool();
+      });
+    });
+    sumEl.querySelector('#repoDepScrollChip')?.addEventListener('click', () => {
+      if ((document.getElementById('repoViewMode')?.value || 'brands') === 'table') {
+        document.getElementById('repoDepositedSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        state.expandedRepoBrands.add('__DEPOSITED_REPO__');
+        renderRepoPricingTool();
+        setTimeout(() => {
+          document.querySelector('[data-repo-brand="__DEPOSITED_REPO__"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      }
+    });
+  }
+
+  document.getElementById('repoTableWrap')?.classList.toggle('hidden', viewMode !== 'table');
+  document.getElementById('repoDepositedSection')?.classList.toggle('hidden', viewMode !== 'table');
+
+  const modelCards = buildRepoGroupedCards(filtered, photoMap);
+  lastRepoModalContext = { inScopeRows, groupKey: lastRepoModalContext.groupKey, branchNames, isOwnerView, photoMap };
+  const activeModal = document.getElementById('repoUnitDetailModal');
+  if (activeModal && !activeModal.classList.contains('hidden') && lastRepoModalContext.groupKey) {
+    renderRepoUnitDetailModal(lastRepoModalContext.groupKey);
+  }
+
+  renderRepoBrandGrid({
+    modelCards,
+    visibleBranches,
+    depRows: depStat.filteredDeps || [],
+    searchQ,
+    viewMode,
+    isOwnerView,
+    photoMap,
+    branchNames,
+  });
+
+  if (viewMode !== 'table') {
+    tbody.innerHTML = '';
+    return;
   }
 
   tbody.innerHTML = filtered.length
     ? filtered.map((r) => {
-        const stageBadge = r.needsCashierFinal
-          ? `<span class="badge" style="background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid #f59e0b;">3+ mos • Cashier Final</span>`
-          : r.monthsElapsed === 0
-            ? `<span class="badge badge-ok">New Repo (Mo 0)</span>`
-            : `<span class="badge" style="background:rgba(96,165,250,0.18);color:#93c5fd;">Month ${r.monthsElapsed} (${r.daysOnDisplay}d)</span>`;
-        const rowBg = r.isConfirmed ? 'background:rgba(34,197,94,0.08);' : '';
+        const ev = evaluateRepoUnitLoss(r, r.lifecycleStatus, r);
+        const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
+        const stageBadge = r.lifecycleStatus === 'sold'
+          ? `<span class="badge" style="background:rgba(148,163,184,0.16);color:#cbd5e1;">Sold${r.lifecycleEntry?.byRole ? ` · ${r.lifecycleEntry.byRole}` : ''}</span>`
+          : r.lifecycleStatus === 'damaged'
+            ? `<span class="badge badge-danger">Damaged · Write-Off</span>`
+            : r.needsCashierFinal
+              ? `<span class="badge" style="background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid #f59e0b;">3+ mos • Cashier Final</span>`
+              : r.monthsElapsed === 0
+                ? `<span class="badge badge-ok">New Repo (Mo 0)</span>`
+                : `<span class="badge" style="background:rgba(96,165,250,0.18);color:#93c5fd;">Month ${r.monthsElapsed} (${r.daysOnDisplay}d)</span>`;
+        const rowStyle = r.lifecycleStatus === 'in_inventory'
+          ? 'background:rgba(34,197,94,0.08);'
+          : r.lifecycleStatus === 'damaged'
+            ? 'background:rgba(239,68,68,0.08);'
+            : r.lifecycleStatus === 'sold'
+              ? 'opacity:0.65;'
+              : '';
+        const resaleHint = r.resaleMatch
+          ? `<div class="small" style="color:#4ade80;">Hint: Web AB (REPO) sale ${r.resaleMatch.sale_date}${r.resaleMatch.account_no ? ` • ${r.resaleMatch.account_no}` : ` • ${fmtCurrency(r.resaleMatch.amount)}`}</div>`
+          : '';
+        const thumbBox = assets.imageUrl
+          ? `<img src="${assets.imageUrl}" alt="${assets.brand}" class="repo-calc-open" data-repo-key="${r.repoKey}" style="width:36px;height:36px;object-fit:cover;border-radius:6px;cursor:pointer;flex-shrink:0;border:1px solid var(--border-soft);" title="Tap to view photo & installment terms" />`
+          : `<div class="repo-calc-open" data-repo-key="${r.repoKey}" style="width:36px;height:36px;border-radius:6px;overflow:hidden;cursor:pointer;flex-shrink:0;border:1px solid var(--border-soft);" title="Tap to view installment terms">${renderAppRepoBrandThumb(assets.brand, true)}</div>`;
+        const glColor = ev.gainLoss >= 0 ? 'var(--green)' : 'var(--danger)';
+        const glSign = ev.gainLoss >= 0 ? '+' : '−';
+        const gainLossCell = isOwnerView
+          ? `<td><strong style="color:${glColor};">${glSign}${fmtCurrency(Math.abs(ev.gainLoss))}</strong>${ev.isDamaged ? ' <span class="small" style="color:var(--danger);">(Write-Off)</span>' : ''}<div class="small muted">${r.hasExactCost ? 'Orig Cost' : 'Est Cost ~85%'}: ${fmtCurrency(ev.origCost)} • SRP Gap: ${ev.srpLoss > 0 ? `−${fmtCurrency(ev.srpLoss)}` : '₱0.00'}</div></td>`
+          : '<td class="hidden"></td>';
         return `
-          <tr style="${rowBg}">
-            <td style="text-align:center;">
-              <input type="checkbox" class="repo-confirm-chk" data-confirm-key="${r.confirmKey}" ${r.isConfirmed ? 'checked' : ''} style="width:16px;height:16px;cursor:pointer;accent-color:var(--green);" title="Confirm this unit is a repo for ${confirmTargetMonth}" />
+          <tr style="${rowStyle}">
+            <td>
+              <div class="repo-tag-group">
+                <button type="button" class="repo-tag-btn${r.lifecycleStatus === 'in_inventory' ? ' is-ininv' : ''}" data-repo-key="${r.repoKey}" data-tag="in_inventory" title="Unit is physically in branch inventory/showcase">📦 In Inv.</button>
+                <button type="button" class="repo-tag-btn${r.lifecycleStatus === 'damaged' ? ' is-damaged' : ''}" data-repo-key="${r.repoKey}" data-tag="damaged" title="Unit is damaged / unsellable">⚠️ Damaged</button>
+                <button type="button" class="repo-tag-btn${r.lifecycleStatus === 'sold' ? ' is-sold' : ''}" data-repo-key="${r.repoKey}" data-tag="sold" title="Mark this unit Sold">✅ Sold</button>
+              </div>
             </td>
             <td>${branchNames[r.branch_id] || r.branch_id}</td>
             <td>${r.repo_date || ''}</td>
-            <td><strong>${r.cleanModel}</strong><div class="small muted">${r.account_no || ''} • ${r.customer_name || ''}</div></td>
-            <td>${fmtCurrency(r.amount)}</td>
-            <td class="repo-amort-cell" data-ov-key="${r.amortOvKey}" data-cur-amort="${r.ciAmort}" data-label="${r.cleanModel.replace(/"/g, '&quot;')}" style="cursor:pointer;text-decoration:underline dotted;color:#93c5fd;" title="Click to reconcile 1-month amortization included in CI Target"><strong>${fmtCurrency(r.ciAmort)}</strong><div class="small muted">${r.amortSource}</div></td>
+            <td><strong style="color:var(--gold-bright);white-space:nowrap;">${r.account_no || '—'}</strong><div class="small muted">Orig. Order #</div></td>
+            <td>
+              <div style="display:flex;align-items:center;gap:8px;">
+                ${thumbBox}
+                <div style="min-width:0;">
+                  <strong class="repo-calc-open" data-repo-key="${r.repoKey}" style="cursor:pointer;" title="Tap to view photo & installment terms">${r.cleanModel}</strong>
+                  <div class="small muted">${r.customer_name || ''}</div>
+                  ${resaleHint}
+                </div>
+              </div>
+            </td>
+            <td class="${isOwnerView ? '' : 'hidden'}">${fmtCurrency(r.amount)}</td>
+            <td class="repo-amort-cell${isOwnerView ? '' : ' hidden'}" data-ov-key="${r.amortOvKey}" data-cur-amort="${r.ciAmort}" data-label="${r.cleanModel.replace(/"/g, '&quot;')}" style="cursor:pointer;text-decoration:underline dotted;color:#93c5fd;" title="Click to reconcile 1-month amortization included in CI Target"><strong>${fmtCurrency(r.ciAmort)}</strong><div class="small muted">${r.amortSource}</div></td>
             <td>${r.currentNewSrp > 0 ? fmtCurrency(r.currentNewSrp) : '<span class="muted">Not matched</span>'}</td>
-            <td style="color:var(--muted);text-decoration:line-through;">${fmtCurrency(r.oldPrice)}</td>
+            <td class="${isOwnerView ? '' : 'hidden'}" style="color:var(--muted);text-decoration:line-through;">${fmtCurrency(r.oldPrice)}</td>
             <td style="color:var(--green);"><strong>${fmtCurrency(r.suggestedSrp)}</strong></td>
             <td style="color:var(--gold-bright);"><strong>${fmtCurrency(r.cashPrice)}</strong></td>
-            <td>${stageBadge}</td>
+            ${gainLossCell}
+            <td>
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                ${stageBadge}
+                <button type="button" class="secondary repo-calc-open" data-repo-key="${r.repoKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:var(--gold);color:var(--gold-bright);" title="Show brand photo & installment terms (4/6/9/12 mos)">📲 Terms</button>
+                <button type="button" class="secondary repo-row-qr-btn" data-qr-id="${r.repoKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;" title="Print unique QR sticker for this exact Repo unit">🏷️ QR</button>
+                ${isOwnerView && assets.photoTargetId ? `<button type="button" class="secondary repo-photo-edit" data-pid="${assets.photoTargetId}" style="padding:2px 6px;font-size:10.5px;min-height:0;" title="Upload/edit unit photo">📷</button>` : ''}
+              </div>
+            </td>
           </tr>
         `;
       }).join('')
-    : '<tr><td colspan="11" class="muted">No repo units found for this filter.</td></tr>';
+    : `<tr><td colspan="${isOwnerView ? 13 : 9}" class="muted">No repo units found for this filter. Switch status filter to "All Statuses" to see Sold/Damaged history.</td></tr>`;
+
+  tbody.querySelectorAll('.repo-calc-open').forEach((el) => {
+    el.addEventListener('click', () => {
+      const r = filtered.find((x) => x.repoKey === el.dataset.repoKey);
+      if (r) openRepoInstallmentTermsForRow(r, photoMap, branchNames);
+    });
+  });
+
+  tbody.querySelectorAll('.repo-photo-edit').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (btn.dataset.pid && typeof openAdminPhotoModal === 'function') openAdminPhotoModal(btn.dataset.pid);
+    });
+  });
+
+  tbody.querySelectorAll('.repo-row-qr-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (btn.dataset.qrId) window.ABQrInventory?.openQrStickerModal('repo', { focusId: btn.dataset.qrId });
+    });
+  });
 
   tbody.querySelectorAll('.repo-amort-cell').forEach((cell) => {
     cell.addEventListener('click', () => {
@@ -15643,38 +20020,82 @@ async function renderRepoPricingTool() {
       const label = cell.dataset.label || 'Repo Unit';
       const raw = window.prompt(`Reconcile 1-Month Amortization ₱ for "${label}" (included in Credit Investigator Target).\nLeave blank to reset to auto:`, String(curVal));
       if (raw === null) return;
-      const map = getRepoAmortOverrides();
       if (raw.trim() === '') {
-        delete map[ovKey];
+        saveRepoAmortOverride(ovKey, null);
       } else {
         const val = Number(String(raw).replace(/[^0-9.-]/g, ''));
         if (!Number.isFinite(val) || val < 0) return;
-        map[ovKey] = Number(val.toFixed(2));
+        saveRepoAmortOverride(ovKey, val);
       }
-      try {
-        localStorage.setItem('ab_repo_amort_adj_v1', JSON.stringify(map));
-      } catch {}
       renderRepoPricingTool();
     });
   });
 
-  tbody.querySelectorAll('.repo-confirm-chk').forEach((chk) => {
-    chk.addEventListener('change', () => {
-      const map = getRepoMonthConfirms();
-      const k = chk.dataset.confirmKey;
-      if (chk.checked) map[k] = new Date().toISOString();
-      else delete map[k];
-      try {
-        localStorage.setItem('ab_repo_month_confirm_v1', JSON.stringify(map));
-      } catch {}
+  tbody.querySelectorAll('.repo-tag-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rk = btn.dataset.repoKey;
+      const tag = btn.dataset.tag;
+      if (!rk || !tag) return;
+      const curRow = filtered.find((x) => x.repoKey === rk);
+      const curStatus = curRow?.lifecycleStatus || String(getRepoLifecycleMap()[rk]?.status || 'untagged').trim().toLowerCase();
+      const nextStatus = curStatus === tag ? 'untagged' : tag;
+      saveRepoLifecycleUpdates({
+        [rk]: {
+          status: nextStatus,
+          byRole: state.userRole || 'ADMIN',
+          at: new Date().toISOString(),
+        },
+      });
       renderRepoPricingTool();
     });
   });
 }
 
+document.getElementById('closeRepoUnitModalBtn')?.addEventListener('click', () => {
+  document.getElementById('repoUnitDetailModal')?.classList.add('hidden');
+  lastRepoModalContext.groupKey = '';
+});
+document.getElementById('repoUnitDetailModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'repoUnitDetailModal') {
+    e.currentTarget.classList.add('hidden');
+    lastRepoModalContext.groupKey = '';
+  }
+});
+
+document.getElementById('markRestSoldBtn')?.addEventListener('click', () => {
+  const untagged = lastRepoStatusSummary.untaggedInScope || [];
+  if (!untagged.length) return;
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const branchFilter = document.getElementById('globalBranch')?.value || 'ALL';
+  const branchLabel = branchFilter === 'ALL' ? 'All Branches' : (branchNames[branchFilter] || branchFilter);
+  const ok = window.confirm(
+    `Mark ${untagged.length} untagged repo unit(s) in ${branchLabel} as Sold?\n\n` +
+    `• Units already tagged "📦 In Inv." (${lastRepoStatusSummary.inInv}) or "⚠️ Damaged" (${lastRepoStatusSummary.damaged}) stay untouched.\n` +
+    `• New repos synced from Web AB starting Dec 2026 auto-enter "📦 In Inv." automatically.`
+  );
+  if (!ok) return;
+  const nowIso = new Date().toISOString();
+  const batch = {};
+  for (const r of untagged) {
+    batch[r.repoKey] = { status: 'sold', byRole: state.userRole || 'ADMIN', at: nowIso };
+  }
+  saveRepoLifecycleUpdates(batch);
+  renderRepoPricingTool();
+});
+
+document.getElementById('repoViewMode')?.addEventListener('change', renderRepoPricingTool);
+document.getElementById('repoReportDate')?.addEventListener('change', (e) => {
+  const invDate = document.getElementById('inventoryReportDate');
+  if (invDate && e.target.value) invDate.value = e.target.value;
+});
+document.getElementById('inventoryReportDate')?.addEventListener('change', (e) => {
+  const repoDate = document.getElementById('repoReportDate');
+  if (repoDate && e.target.value) repoDate.value = e.target.value;
+});
 document.getElementById('repoScopeFilter')?.addEventListener('change', renderRepoPricingTool);
 document.getElementById('repoMonthInput')?.addEventListener('change', renderRepoPricingTool);
 document.getElementById('repoConfirmFilter')?.addEventListener('change', renderRepoPricingTool);
+document.getElementById('repoDepositWindowFilter')?.addEventListener('change', renderRepoPricingTool);
 document.getElementById('repoSearchBtn')?.addEventListener('click', renderRepoPricingTool);
 document.getElementById('repoSearchInput')?.addEventListener('input', renderRepoPricingTool);
 document.getElementById('repoSearchInput')?.addEventListener('keydown', (e) => {
@@ -15682,122 +20103,6 @@ document.getElementById('repoSearchInput')?.addEventListener('keydown', (e) => {
     e.preventDefault();
     renderRepoPricingTool();
   }
-});
-document.getElementById('copyRepoListBtn')?.addEventListener('click', async () => {
-  if (!lastRepoPricingRows.length) return;
-  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
-  const lines = [
-    `AB-GADGETZ REPO RESALE PRICE LIST (${todayStr})`,
-    ...lastRepoPricingRows.map((r, idx) =>
-      `${idx + 1}. [${branchNames[r.branch_id] || r.branch_id}] ${r.cleanModel} (${r.account_no}) | Repo: ${r.repo_date} | SRP: ${fmtCurrency(r.suggestedSrp)} | Cash: ${fmtCurrency(r.cashPrice)}${r.needsCashierFinal ? ' [3+ MOS CASHIER FINAL]' : ''}`
-    ),
-  ];
-  try {
-    await navigator.clipboard.writeText(lines.join('\n'));
-    const btn = document.getElementById('copyRepoListBtn');
-    if (btn) {
-      const orig = btn.textContent;
-      btn.textContent = '✓ Copied!';
-      setTimeout(() => { btn.textContent = orig; }, 2000);
-    }
-  } catch {}
-});
-
-document.getElementById('downloadRepoPdfBtn')?.addEventListener('click', () => {
-  const jspdfNs = window.jspdf;
-  if (!jspdfNs || typeof jspdfNs.jsPDF !== 'function') {
-    alert('PDF generator library is still loading. Please try again.');
-    return;
-  }
-  if (!lastRepoPricingRows.length) {
-    alert('No repo units in the current list to export.');
-    return;
-  }
-  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
-  const branchFilter = document.getElementById('globalBranch')?.value || 'ALL';
-  const scope = document.getElementById('repoScopeFilter')?.value || 'ALL_ACTIVE';
-  const monthVal = document.getElementById('repoMonthInput')?.value || todayStr.slice(0, 7);
-  const scopeLabel = scope === 'THIS_MONTH' ? `Month: ${todayStr.slice(0, 7)}` : scope === 'MONTH' ? `Month: ${monthVal}` : 'All Active Repos';
-  const branchLabel = branchFilter === 'ALL' ? 'All Branches' : (branchNames[branchFilter] || branchFilter);
-
-  const doc = new jspdfNs.jsPDF({ orientation: 'landscape', unit: 'in', format: 'letter', compress: true });
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const margin = 24 / 72;
-  const php = (n) => `PHP ${fmtNum(Math.round(Number(n) || 0))}`;
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.setTextColor(27, 25, 19);
-  doc.text('AB-GADGETZ · REPO UNITS & RESALE PRICE LIST', pageWidth / 2, 30 / 72, { align: 'center' });
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(79, 73, 58);
-  doc.text(`${branchLabel} · ${scopeLabel} · ${lastRepoPricingRows.length} unit(s) · Generated ${todayStr}`, pageWidth / 2, 43 / 72, { align: 'center' });
-
-  const head = [[
-    '#',
-    'Confirmed',
-    'Branch',
-    'Repo Date',
-    'Unit / Model',
-    'Account #',
-    'Web AB Amt',
-    'Amort. (CI Ded.)',
-    'Current New SRP',
-    'Old Rule Price',
-    'Suggested Repo SRP',
-    'Cash Price',
-    'Stage / Action',
-  ]];
-
-  const body = lastRepoPricingRows.map((r, idx) => [
-    String(idx + 1),
-    r.isConfirmed ? 'YES' : 'NO',
-    branchNames[r.branch_id] || r.branch_id,
-    r.repo_date || '',
-    r.cleanModel || '',
-    r.account_no || '',
-    php(r.amount),
-    php(r.ciAmort),
-    r.currentNewSrp > 0 ? php(r.currentNewSrp) : 'N/A',
-    php(r.oldPrice),
-    php(r.suggestedSrp),
-    php(r.cashPrice),
-    r.needsCashierFinal
-      ? `3+ mos (${r.daysOnDisplay}d) - Cashier Final`
-      : r.monthsElapsed === 0
-        ? 'New Repo (Mo 0)'
-        : `Month ${r.monthsElapsed} (${r.daysOnDisplay}d)`,
-  ]);
-
-  doc.autoTable({
-    startY: 54 / 72,
-    margin: { left: margin, right: margin, bottom: margin },
-    head,
-    body,
-    theme: 'grid',
-    styles: {
-      font: 'helvetica',
-      fontSize: 7.0,
-      cellPadding: 3 / 72,
-      textColor: [27, 25, 19],
-      lineColor: [75, 70, 58],
-      lineWidth: 0.65 / 72,
-    },
-    columnStyles: {
-      0: { halign: 'center', cellWidth: 0.25 },
-      1: { halign: 'center', cellWidth: 0.58 },
-      6: { halign: 'right' },
-      7: { halign: 'right', fontStyle: 'bold' },
-      8: { halign: 'right' },
-      9: { halign: 'right' },
-      10: { halign: 'right', fontStyle: 'bold' },
-      11: { halign: 'right', fontStyle: 'bold' },
-    },
-    headStyles: { fillColor: [235, 226, 190], textColor: [30, 30, 30], fontStyle: 'bold' },
-  });
-
-  doc.save(`AB_Gadgetz_Repo_List_${todayStr}.pdf`);
 });
 
 function setSalesMonthRange(ym) {
@@ -16036,20 +20341,48 @@ document.getElementById('rebatesDetectionMode')?.addEventListener('change', rend
 document.getElementById('rebatesGroupMode')?.addEventListener('change', renderSalesRebatesTool);
 document.getElementById('rebatesBranchFilter')?.addEventListener('change', renderSalesRebatesTool);
 
+const salesToolsMenuBtn = document.getElementById('salesToolsMenuBtn');
+const salesToolsMenu = document.getElementById('salesToolsMenu');
+function setSalesToolsMenuOpen(open) {
+  if (!salesToolsMenu || !salesToolsMenuBtn) return;
+  salesToolsMenu.classList.toggle('hidden', !open);
+  salesToolsMenuBtn.setAttribute('aria-expanded', String(open));
+}
+salesToolsMenuBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setSalesToolsMenuOpen(salesToolsMenu?.classList.contains('hidden'));
+});
+document.addEventListener('click', (e) => {
+  if (salesToolsMenu && !salesToolsMenu.classList.contains('hidden') && !salesToolsMenu.contains(e.target) && !salesToolsMenuBtn?.contains(e.target)) {
+    setSalesToolsMenuOpen(false);
+  }
+});
+
 document.querySelectorAll('.sales-tool-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const target = btn.dataset.salestool;
+    state.activeSalesTool = target;
     document.querySelectorAll('.sales-tool-btn').forEach((b) => {
       const isAct = b.dataset.salestool === target;
       b.classList.toggle('active', isAct);
-      b.classList.toggle('secondary', !isAct);
+      b.setAttribute('aria-expanded', String(isAct));
     });
-    ['consolidated', 'summary', 'rebates', 'charts', 'abcompare'].forEach((t) => {
+    ['consolidated', 'rebates', 'charts', 'abcompare'].forEach((t) => {
       document.getElementById(`salesTool-${t}`)?.classList.toggle('hidden', t !== target);
     });
-    if (target === 'charts') renderSalesChartsTool();
-    if (target === 'rebates') renderSalesRebatesTool();
-    if (target === 'abcompare') renderSalesAbCompareTool();
+    setSalesToolsMenuOpen(false);
+    requestAnimationFrame(() => {
+      if (target === 'consolidated') {
+        renderSalesCashPnlTool();
+        renderSalesInstallmentAccrualTool();
+      } else if (target === 'charts') {
+        renderSalesChartsTool();
+      } else if (target === 'rebates') {
+        renderSalesRebatesTool();
+      } else if (target === 'abcompare') {
+        renderSalesAbCompareTool();
+      }
+    });
   });
 });
 
@@ -16069,7 +20402,7 @@ function renderSalesAbCompareTool() {
   const yearsSet = new Set();
   const addDate = (dt) => {
     const s = String(dt || '').slice(0, 7);
-    if (/^\d{4}-\d{2}$/.test(s)) {
+    if (/^\d{4}-\d{2}$/.test(s) && s >= '2024-10') {
       monthsSet.add(s);
       yearsSet.add(s.slice(0, 4));
     }
@@ -16162,7 +20495,7 @@ function renderSalesAbCompareTool() {
         const sub = yrMonths.map(computeMonthRow);
         return sub.reduce((a, r) => ({
           key: yr,
-          label: yr === todayStr.slice(0, 4) ? `${yr} (YTD)` : yr,
+          label: yr === todayStr.slice(0, 4) ? `${yr} (YTD)` : (yr === '2024' ? '2024 (Oct–Dec)' : yr),
           abWebNet: a.abWebNet + r.abWebNet,
           appAccrualNet: a.appAccrualNet + r.appAccrualNet,
           appCashNet: a.appCashNet + r.appCashNet,
@@ -16264,6 +20597,17 @@ function updateConsolidatedViewMode(changedEl) {
 
 document.getElementById('consShowCashChk')?.addEventListener('change', (e) => updateConsolidatedViewMode(e.target));
 document.getElementById('consShowInstChk')?.addEventListener('change', (e) => updateConsolidatedViewMode(e.target));
+{
+  const outlierChk = document.getElementById('salesOutlierGuardChk');
+  if (outlierChk) {
+    try { outlierChk.checked = localStorage.getItem('ab_guard_outliers_v1') !== '0'; } catch {}
+    outlierChk.addEventListener('change', () => {
+      try { localStorage.setItem('ab_guard_outliers_v1', outlierChk.checked ? '1' : '0'); } catch {}
+      state.salesFullCache = null;
+      loadSalesSummary();
+    });
+  }
+}
 document.getElementById('consInfoToggleBtn')?.addEventListener('click', () => {
   const btn = document.getElementById('consInfoToggleBtn');
   if (!btn) return;
@@ -16301,16 +20645,17 @@ document.getElementById('salesMonthlyToggle')?.addEventListener('click', () => {
 
 document.getElementById('accrualBadDebtPct')?.addEventListener('input', renderSalesInstallmentAccrualTool);
 
-function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverride = '') {
-  const sd = state.salesData;
+function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverride = '', sdOverride = null) {
+  const sd = sdOverride || (state.activeTab === 'finance' && state.finSalesContext ? state.finSalesContext : state.salesData);
   const modal = document.getElementById('salesDrilldownModal');
-  if (!sd || !modal) return;
+  if (kind !== 'fpd_list' && kind !== 'repo_loss' && (!sd || !modal)) return;
+  if (!modal) return;
   const bNames = { 'br-bonifacio': 'Bonifacio', 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', ALL: 'All Branches' };
   const branchLabel = bNames[branchId] || branchId;
   const matchBranch = (bid) => branchId === 'ALL' || bid === branchId;
 
   document.getElementById('salesDrilldownTitle').textContent = `${label} — ${branchLabel}`;
-  document.getElementById('salesDrilldownSub').textContent = periodFilter && periodFilter !== 'ALL' ? `Period: ${periodFilter}` : `Period: ${sd.start} → ${sd.end}`;
+  document.getElementById('salesDrilldownSub').textContent = periodFilter && periodFilter !== 'ALL' ? `Period: ${periodFilter}` : `Period: ${sd?.start || todayStr} → ${sd?.end || todayStr}`;
   const formulaEl = document.getElementById('salesDrilldownFormula');
   const thead = document.querySelector('#salesDrilldownTable thead');
   const tbody = document.querySelector('#salesDrilldownTable tbody');
@@ -16352,13 +20697,13 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
         const dt = String(t.tx_date || '').slice(0, 10);
         return matchDate(dt) && matchBranch(t.branch_id);
       });
-      let sSrp = 0, sDisc = 0, sNet = 0, sCost = 0, sProf = 0;
+      let sSrp = 0, sDisc = 0, sNet = 0, sCost = 0, sProf = 0, outlierCount = 0;
       for (const t of txs) {
         const net = Number(t.amount) || 0;
         const disc = Number(t.discount) || 0;
         const srp = Number(t.srp) || net + disc;
-        const cost = Number(t.unit_cost) || 0;
-        const prof = cost > 0 ? net - cost : 0;
+        const { cost, gp: prof, isOutlier } = sanitizeCashTxCost(net, t.unit_cost);
+        if (isOutlier) outlierCount++;
         sSrp += srp; sDisc += disc; sNet += net; sCost += cost; sProf += prof;
       }
       thead.innerHTML = '<tr><th>Date</th><th>Order #</th><th>Branch</th><th>Gross SRP</th><th>Discount</th><th>Net Amount</th><th>FIFO Cost</th><th>Profit</th></tr>';
@@ -16370,13 +20715,13 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
           const net = Number(t.amount) || 0;
           const disc = Number(t.discount) || 0;
           const srp = Number(t.srp) || net + disc;
-          const cost = Number(t.unit_cost) || 0;
-          const prof = cost > 0 ? net - cost : 0;
-          return `<tr><td>${t.tx_date}</td><td><strong>${t.order_no}</strong></td><td>${bNames[t.branch_id] || t.branch_id}</td><td>${fmtCurrency(srp)}</td><td>${fmtCurrency(disc)}</td><td><strong>${fmtCurrency(net)}</strong></td><td>${fmtCurrency(cost)}</td><td style="color:${prof >= 0 ? 'var(--green)' : 'var(--danger)'};"><strong>${fmtCurrency(prof)}</strong></td></tr>`;
+          const { cost, gp: prof, isOutlier, rawCost } = sanitizeCashTxCost(net, t.unit_cost);
+          const costNote = isOutlier ? `<div class="small" style="color:#fbbf24;">Outlier adj. (raw ${fmtCurrency(rawCost)})</div>` : '';
+          return `<tr><td>${t.tx_date}</td><td><strong>${t.order_no}</strong></td><td>${bNames[t.branch_id] || t.branch_id}</td><td>${fmtCurrency(srp)}</td><td>${fmtCurrency(disc)}</td><td><strong>${fmtCurrency(net)}</strong></td><td>${fmtCurrency(cost)}${costNote}</td><td style="color:${prof >= 0 ? 'var(--green)' : 'var(--danger)'};"><strong>${fmtCurrency(prof)}</strong></td></tr>`;
         },
         totHtml
       );
-      formulaEl.innerHTML = `<strong>Formula:</strong> Net Cash Sales (<code>${fmtCurrency(sNet)}</code>) = Gross SRP (<code>${fmtCurrency(sSrp)}</code>) − Discount (<code>${fmtCurrency(sDisc)}</code>). True Cash Profit = Net − FIFO Cost = <strong>${fmtCurrency(sProf)}</strong>.`;
+      formulaEl.innerHTML = `<strong>Formula:</strong> Net Cash Sales (<code>${fmtCurrency(sNet)}</code>) = Gross SRP (<code>${fmtCurrency(sSrp)}</code>) − Discount (<code>${fmtCurrency(sDisc)}</code>). True Cash Profit = Net − FIFO Cost = <strong>${fmtCurrency(sProf)}</strong>.${outlierCount > 0 ? ` <span style="color:#fbbf24;">(${outlierCount} outlier${outlierCount === 1 ? '' : 's'} clamped for phones ≥ ₱2,500 or cost &gt; net)</span>` : (!isCostOutlierGuardEnabled() ? ' <span class="muted">(Guard Outliers OFF — raw Web AB FIFO costs)</span>' : '')}`;
     } else {
       const moves = (sd.allMovements || []).filter((m) => {
         if (!(Number(m.delta_qty) < 0)) return false;
@@ -16409,8 +20754,9 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
     }
   } else if (kind === 'installment') {
     const rawBd = document.getElementById('accrualBadDebtPct')?.value;
-  const badDebtPct = Math.max(0, Math.min(30, rawBd === '' || rawBd == null ? 5 : Number(rawBd))) / 100;
+    const badDebtPct = Math.max(0, Math.min(30, rawBd === '' || rawBd == null ? 5 : Number(rawBd))) / 100;
     const rows = (sd.receivables?.installments || []).filter((i) => {
+      if (isInstCanceled(i.status)) return false;
       const dt = String(i.sale_date || '').slice(0, 10);
       return dt >= sd.start && dt <= sd.end && matchBranch(i.branch_id);
     });
@@ -16434,16 +20780,12 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
       `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="3">TOTAL (${rows.length} contracts)</td><td>${fmtCurrency(sDp)}</td><td>${fmtCurrency(sPrin)}</td><td>${fmtCurrency(sSrp)}</td><td>${fmtCurrency(sCost)}</td><td style="color:var(--green);">${fmtCurrency(sGp)}</td></tr>`;
     formulaEl.innerHTML = `<strong>Formula:</strong> Merchandising GP = Cash-Equiv SRP (<code>${fmtCurrency(sSrp)}</code>) − Unit Cost (<code>${fmtCurrency(sCost)}</code>) = <strong>${fmtCurrency(sGp)}</strong>. Prospective Monthly Bad Debt (${(badDebtPct * 100).toFixed(1)}% of Principal <code>${fmtCurrency(sPrin)}</code>) = <strong>${fmtCurrency(sBd)}</strong>.`;
   } else if (kind === 'accrued_interest') {
-    const d1 = new Date(`${sd.start}T00:00:00Z`);
-    const d2 = new Date(`${sd.end}T00:00:00Z`);
-    const periodMonths = Math.max(0.1, (Math.max(1, Math.round((d2 - d1) / 86400000) + 1)) / 30);
-    const active = (sd.receivables?.installments || []).filter((i) => {
-      const dt = String(i.sale_date || '').slice(0, 10);
-      if (dt > sd.end || !matchBranch(i.branch_id)) return false;
-      const term = Math.max(1, Number(i.term) || 6);
-      const elapsed = (d2 - new Date(`${dt}T00:00:00Z`)) / (86400000 * 30);
-      return elapsed >= 0 && elapsed <= term + 0.5;
-    });
+    const d1Ms = new Date(`${sd.start}T00:00:00Z`).getTime();
+    const d2NextMs = new Date(`${sd.end}T00:00:00Z`).getTime() + 86400000;
+    const settledMap = buildSettledEndDateMap(sd.histFinance?.recentPayments || [], sd.receivables?.repos || []);
+    const active = (sd.receivables?.installments || [])
+      .map((i) => ({ ...i, _acc: computeAccruedInterestOverlap(i, d1Ms, d2NextMs, settledMap) }))
+      .filter((i) => matchBranch(i.branch_id) && i._acc > 0.005);
     let sFc = 0, sAcc = 0;
     thead.innerHTML = '<tr><th>Sale Date</th><th>Branch</th><th>Unit</th><th>Principal</th><th>Monthly × Term</th><th>Total Finance Chg</th><th>Period Accrued Int.</th></tr>';
     tbody.innerHTML =
@@ -16454,14 +20796,14 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
               const mo = Number(i.monthly) || 0;
               const prin = Number(i.principal_amount) || 0;
               const fc = Math.max(0, mo * term - prin);
-              const acc = (fc / term) * Math.min(periodMonths, 1);
+              const acc = i._acc;
               sFc += fc; sAcc += acc;
               return `<tr><td>${i.sale_date}</td><td>${bNames[i.branch_id] || i.branch_name || ''}</td><td><strong>${i.unit}</strong></td><td>${fmtCurrency(prin)}</td><td>${fmtCurrency(mo)} × ${term}m</td><td>${fmtCurrency(fc)}</td><td style="color:var(--green);"><strong>${fmtCurrency(acc)}</strong></td></tr>`;
             })
             .join('')
         : '<tr><td colspan="7" class="muted">No active installment contracts accruing interest in this period.</td></tr>') +
       `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="5">TOTAL (${active.length} active contracts)</td><td>${fmtCurrency(sFc)}</td><td style="color:var(--green);">${fmtCurrency(sAcc)}</td></tr>`;
-    formulaEl.innerHTML = `<strong>Accrual Formula:</strong> Monthly Interest = <code>((Monthly × Term) − Principal) ÷ Term</code> × Period Factor (${Math.min(periodMonths, 1).toFixed(2)} mo) = <strong>${fmtCurrency(sAcc)}</strong>.`;
+    formulaEl.innerHTML = `<strong>Accrual Formula:</strong> Proportional overlap across active non-canceled term days: <code>((Monthly × Term − Principal) ÷ Term) × (Overlap Days ÷ 30)</code> = <strong>${fmtCurrency(sAcc)}</strong>.`;
   } else if (kind === 'expenses') {
     const exps = (sd.finance?.recentExpenses || []).filter((e) => matchBranch(e.branch_id));
     let sAmt = 0;
@@ -16558,6 +20900,127 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
         : '<tr><td colspan="8" class="muted">No payments synced in this period.</td></tr>') +
       `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="3">TOTAL (${ra.events.length} payment events)</td><td>${fmtCurrency(sAmt)}</td><td>${fmtCurrency(sInt)}</td><td style="color:var(--green);">${fmtCurrency(sPen)}</td><td style="color:#f59e0b;">${fmtCurrency(-sPrinLoss)}</td><td style="color:var(--green);">${fmtCurrency(sFin)}</td></tr>`;
     formulaEl.innerHTML = `<strong>Formula:</strong> True Cash-Basis Financing Income = AB Web Interest (<code>${fmtCurrency(sInt)}</code>) + Penalties (<code>${fmtCurrency(sPen)}</code>) − Hidden 2.5% Rebate Principal Loss (<code>${fmtCurrency(sPrinLoss)}</code>) = <strong>${fmtCurrency(sFin)}</strong>.`;
+  } else if (kind === 'expense_category') {
+    const cat = String(modeOverride || '').trim();
+    const exps = (sd.finance?.recentExpenses || []).filter(
+      (e) => matchBranch(e.branch_id) && (!cat || (String(e.expense_type || 'General').trim() || 'General') === cat)
+    );
+    let sAmt = 0;
+    thead.innerHTML = '<tr><th>Date</th><th>Branch</th><th>Category</th><th>Particular / Note</th><th>Amount</th></tr>';
+    tbody.innerHTML =
+      (exps.length
+        ? exps
+            .map((e) => {
+              const a = Number(e.amount) || 0;
+              sAmt += a;
+              return `<tr><td>${e.expense_date}</td><td>${e.branch_name || bNames[e.branch_id] || ''}</td><td>${e.expense_type || ''}</td><td>${e.particular || ''}</td><td style="color:var(--danger);"><strong>${fmtCurrency(a)}</strong></td></tr>`;
+            })
+            .join('')
+        : '<tr><td colspan="5" class="muted">No vouchers found for this expense category.</td></tr>') +
+      `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="4">TOTAL (${exps.length} vouchers)</td><td style="color:var(--danger);">${fmtCurrency(sAmt)}</td></tr>`;
+    formulaEl.innerHTML = `<strong>Category Audit:</strong> All <strong>${cat || 'General'}</strong> expense vouchers (${exps.length}) for ${sd.start} → ${sd.end} totaling <strong>${fmtCurrency(sAmt)}</strong>.`;
+  } else if (kind === 'fpd_list') {
+    const health = state.lastRecHealth || (state.receivables ? computeReceivablesHealthMetrics(state.receivables) : null);
+    const accts = (health?.fpdAccounts || []).filter((a) => matchBranch(a.branch_id)).sort((a, b) => b.days_due - a.days_due);
+    let sBal = 0;
+    thead.innerHTML = '<tr><th>Release Date</th><th>Branch</th><th>Account &amp; Customer</th><th>Unit</th><th>Days Due</th><th>Unpaid Balance</th></tr>';
+    tbody.innerHTML =
+      (accts.length
+        ? accts
+            .map((a) => {
+              sBal += Number(a.balance) || 0;
+              return `<tr><td>${a.sale_date}</td><td>${a.branch_name}</td><td><strong>${a.customer_name}</strong><div class="small muted">${a.account_no}</div></td><td>${a.unit}</td><td><strong style="color:var(--danger);">${a.days_due}d</strong></td><td><strong>${fmtCurrency(a.balance)}</strong></td></tr>`;
+            })
+            .join('')
+        : '<tr><td colspan="6" class="muted">Zero First-Payment Default accounts in the 35–120d cohort!</td></tr>') +
+      `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="5">TOTAL FPD (${accts.length} accounts)</td><td style="color:var(--danger);">${fmtCurrency(sBal)}</td></tr>`;
+    formulaEl.innerHTML = `<strong>First-Payment Default Definition:</strong> Contracts released 35–120 days ago that have <strong>0 recorded payments</strong> and are ≥15 days past due with ≥90% balance unpaid.`;
+  } else if (kind === 'repo_loss') {
+    const isPeriodScope = modeOverride === 'period' && Boolean(sd?.start && sd?.end);
+    const recSrc = sd?.receivables || state.receivables || state.salesFullCache?.receivables || {};
+    const rawRepos = (recSrc.repos && recSrc.repos.length) ? recSrc.repos : (state.quotasData?.repos || ghBundleCache?.allRepos || []);
+    const allInsts = recSrc.installments || ghBundleCache?.allInstallments || state.quotasData?.installments || [];
+    const allPds = recSrc.pastDues || state.quotasData?.pastDues || ghBundleCache?.allPastDues || [];
+    const pdByAcct = new Map();
+    for (const pd of allPds) {
+      if (!pd.account_no) continue;
+      const k = `${pd.branch_id || ''}::${String(pd.account_no).trim().toUpperCase()}`;
+      if (!pdByAcct.has(k)) pdByAcct.set(k, pd);
+    }
+    const instByAcct = new Map();
+    for (const inst of allInsts) {
+      if (!inst.account_no) continue;
+      const k = `${inst.branch_id || ''}::${String(inst.account_no).trim().toUpperCase()}`;
+      if (!instByAcct.has(k)) instByAcct.set(k, inst);
+    }
+    const repoLifecycle = typeof getRepoLifecycleMap === 'function' ? getRepoLifecycleMap() : {};
+    const amortOverrides = typeof getRepoAmortOverrides === 'function' ? getRepoAmortOverrides() : {};
+    let includeSold = false;
+
+    const renderRepoLossModal = () => {
+      let soldCountInScope = 0;
+      const items = [];
+      for (const r of rawRepos) {
+        if (!matchBranch(r.branch_id)) continue;
+        const rDate = String(r.repo_date || '').slice(0, 10);
+        if (isPeriodScope && (!rDate || rDate < sd.start || rDate > sd.end)) continue;
+        const rSt = typeof getRepoLifecycleStatus === 'function' ? getRepoLifecycleStatus(r, repoLifecycle) : 'untagged';
+        if (rSt === 'sold') {
+          soldCountInScope++;
+          if (!includeSold) continue;
+        }
+        const rp = typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow(r, pdByAcct, instByAcct, amortOverrides) : { cashPrice: 0, cleanModel: r.item || '' };
+        const ev = evaluateRepoUnitLoss(r, rSt, rp);
+        items.push({ r, rSt, rp, ev, rDate });
+      }
+      items.sort((a, b) => String(b.rDate).localeCompare(String(a.rDate)));
+
+      let totOrig = 0, totResale = 0, totGainLoss = 0, totCostLoss = 0, totSrpGap = 0, totDmgCost = 0, dmgCount = 0;
+      for (const x of items) {
+        totOrig += x.ev.origCost;
+        totResale += x.ev.resaleCash;
+        totGainLoss += x.ev.gainLoss;
+        totCostLoss += x.ev.costLoss;
+        totSrpGap += x.ev.srpLoss;
+        if (x.ev.isDamaged) {
+          dmgCount++;
+          totDmgCost += x.ev.origCost;
+        }
+      }
+
+      document.getElementById('salesDrilldownSub').textContent = isPeriodScope
+        ? `Period: ${sd.start} → ${sd.end} • ${items.length} repo unit(s)`
+        : `All Active / Damaged Repos • ${items.length} repo unit(s)`;
+
+      thead.innerHTML = '<tr><th>Repo Date</th><th>Branch</th><th>Orig. Order #</th><th>Model / Unit</th><th>Status</th><th>Orig. Cost</th><th>Resale Cash</th><th>Gain / Loss</th><th>SRP Gap</th></tr>';
+      const rowsHtml = items.length
+        ? items.map(({ r, rSt, rp, ev, rDate }) => {
+            const stLabel = rSt === 'damaged' ? '<span class="badge badge-danger">Damaged</span>' : rSt === 'in_inventory' ? '<span class="badge badge-ok">In Inv.</span>' : rSt === 'sold' ? '<span class="badge">Sold</span>' : '<span class="badge badge-warn">Untagged</span>';
+            const glClr = ev.gainLoss >= 0 ? 'var(--green)' : 'var(--danger)';
+            const glSign = ev.gainLoss >= 0 ? '+' : '−';
+            return `<tr><td>${rDate || '—'}</td><td>${bNames[r.branch_id] || r.branch_name || r.branch_id}</td><td><strong>${r.account_no || '—'}</strong></td><td><strong>${rp.cleanModel || r.item || ''}</strong><div class="small muted">${r.customer_name || ''}</div></td><td>${stLabel}</td><td>${fmtCurrency(ev.origCost)}${rp.hasExactCost ? '' : '<div class="small muted">~85% Est</div>'}</td><td>${fmtCurrency(ev.resaleCash)}</td><td style="color:${glClr};"><strong>${glSign}${fmtCurrency(Math.abs(ev.gainLoss))}</strong></td><td style="color:var(--muted);">−${fmtCurrency(ev.srpLoss)}</td></tr>`;
+          }).join('')
+        : '<tr><td colspan="9" class="muted">No unsold or damaged repo units found in this scope.</td></tr>';
+      const netClr = totGainLoss >= 0 ? 'var(--green)' : 'var(--danger)';
+      const netSign = totGainLoss >= 0 ? '+' : '−';
+      const totHtml = `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="5">TOTAL (${items.length} units${dmgCount > 0 ? ` • ${dmgCount} Damaged = ${fmtCurrency(totDmgCost)}` : ''})</td><td>${fmtCurrency(totOrig)}</td><td>${fmtCurrency(totResale)}</td><td style="color:${netClr};">${netSign}${fmtCurrency(Math.abs(totGainLoss))}</td><td>−${fmtCurrency(totSrpGap)}</td></tr>`;
+      tbody.innerHTML = rowsHtml + totHtml;
+
+      const lossPct = totOrig > 0 ? ((totCostLoss / totOrig) * 100).toFixed(1) : '0.0';
+      formulaEl.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <strong>Formula:</strong> <code>Resale Cash (₱0 if Damaged) − Orig. Cost</code> • Cost Loss = <strong style="color:var(--danger);">−${fmtCurrency(totCostLoss)}</strong> (${lossPct}% of cost)${dmgCount > 0 ? ` incl. <strong>${dmgCount} Damaged (${fmtCurrency(totDmgCost)})</strong>` : ''} • <em>Covered inside 5% Bad Debt Reserve</em>.
+          </div>
+          ${soldCountInScope > 0 ? `<label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;cursor:pointer;white-space:nowrap;"><input type="checkbox" id="drillIncludeSoldChk" ${includeSold ? 'checked' : ''} style="width:auto;margin:0;" /> Show ${soldCountInScope} Sold</label>` : ''}
+        </div>
+      `;
+      document.getElementById('drillIncludeSoldChk')?.addEventListener('change', (ev) => {
+        includeSold = ev.target.checked;
+        renderRepoLossModal();
+      });
+    };
+    renderRepoLossModal();
   }
 
   modal.classList.remove('hidden');
@@ -16633,17 +21096,340 @@ function openReceivablesAllowanceModal(bucketKey = 'ALL', branchFilter = 'ALL') 
   modal.classList.remove('hidden');
 }
 
-document.getElementById('tab-sales')?.addEventListener('click', (e) => {
-  const cell = e.target.closest('.sales-drill-cell');
-  if (!cell) return;
-  openSalesDrilldown(
-    cell.dataset.drillKind,
-    cell.dataset.drillBranch,
-    cell.dataset.drillLabel,
-    cell.dataset.drillPeriod || '',
-    cell.dataset.drillMode || ''
-  );
+['tab-sales', 'tab-finance', 'tab-receivables'].forEach((tid) => {
+  document.getElementById(tid)?.addEventListener('click', (e) => {
+    const cell = e.target.closest('.sales-drill-cell');
+    if (!cell) return;
+    openSalesDrilldown(
+      cell.dataset.drillKind,
+      cell.dataset.drillBranch,
+      cell.dataset.drillLabel,
+      cell.dataset.drillPeriod || '',
+      cell.dataset.drillMode || '',
+      tid === 'tab-finance' ? state.finSalesContext : null
+    );
+  });
 });
+document.getElementById('finOpenSalesBtn')?.addEventListener('click', () => {
+  const fStart = document.getElementById('finStart')?.value;
+  const fEnd = document.getElementById('finEnd')?.value;
+  if (fStart && document.getElementById('salesStart')) document.getElementById('salesStart').value = fStart;
+  if (fEnd && document.getElementById('salesEnd')) document.getElementById('salesEnd').value = fEnd;
+  switchTab('sales');
+});
+
+async function collectFinancialReportData(sourceTab = 'finance') {
+  await Promise.all([
+    state.salesFullCache ? Promise.resolve() : loadSalesSummary(false).catch(() => {}),
+    !state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve(),
+    !state.receivables ? loadReceivables().catch(() => {}) : Promise.resolve(),
+    syncFinancialCloudStores(false).catch(() => {}),
+  ]);
+  const cache = state.salesFullCache;
+  if (!cache) throw new Error('Financial data is still loading.');
+
+  let start = document.getElementById('finStart')?.value || monthStartStr;
+  let end = document.getElementById('finEnd')?.value || todayStr;
+  let branchFilter = document.getElementById('finBranchFilter')?.value ?? (document.getElementById('globalBranch')?.value || '');
+  if (sourceTab === 'sales') {
+    start = document.getElementById('salesStart')?.value || monthStartStr;
+    end = document.getElementById('salesEnd')?.value || todayStr;
+    branchFilter = document.getElementById('globalBranch')?.value || '';
+  } else if (sourceTab === 'cashflow') {
+    start = document.getElementById('cfStart')?.value || monthStartStr;
+    end = document.getElementById('cfEnd')?.value || todayStr;
+    branchFilter = document.getElementById('globalBranch')?.value || '';
+  }
+  if (branchFilter === 'ALL') branchFilter = '';
+  const sd = {
+    start,
+    end,
+    transactions: cache.transactions || [],
+    allMovements: cache.allMovements || [],
+    finance: buildScopedFinanceFromCache(cache.histFinance, start, end),
+    histFinance: cache.histFinance,
+    receivables: cache.receivables,
+  };
+  const pnl = computeConsolidatedPnlMetrics(sd, start, end);
+  const prevRange = getPreviousMatchingRange(start, end);
+  const expCur = (cache.histFinance?.recentExpenses || []).filter(
+    (e) => e.expense_date >= start && e.expense_date <= end && (!branchFilter || e.branch_id === branchFilter)
+  );
+  const expPrev = prevRange.start
+    ? (cache.histFinance?.recentExpenses || []).filter(
+        (e) => e.expense_date >= prevRange.start && e.expense_date <= prevRange.end && (!branchFilter || e.branch_id === branchFilter)
+      )
+    : [];
+  const expCatMap = new Map();
+  const ensureCat = (cat) => {
+    const k = String(cat || 'General').trim() || 'General';
+    if (!expCatMap.has(k)) expCatMap.set(k, { expenseType: k, 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, total: 0, prev: 0 });
+    return expCatMap.get(k);
+  };
+  for (const e of expCur) {
+    const r = ensureCat(e.expense_type);
+    const a = Number(e.amount) || 0;
+    if (r[e.branch_id] != null) r[e.branch_id] += a;
+    r.total += a;
+  }
+  for (const e of expPrev) {
+    const r = ensureCat(e.expense_type);
+    r.prev += Number(e.amount) || 0;
+  }
+  const expMatrix = Array.from(expCatMap.values()).filter((r) => r.total > 0 || r.prev > 0).sort((a, b) => b.total - a.total);
+
+  const cfEntries = buildCashFlowEntries();
+  const remitMap = getCfRemittancesMap();
+  const dailyCf = new Map();
+  const monthlyCf = new Map();
+  const mkCf = () => ({ cashSale: 0, downpayment: 0, collection: 0, cashIn: 0, online: 0, expense: 0, stock: 0, cashOut: 0, net: 0 });
+  const pushCf = (b, e) => {
+    if (e.kind === 'cash_sale') { b.cashSale += e.amount; b.cashIn += e.amount; }
+    else if (e.kind === 'downpayment') { b.downpayment += e.amount; b.cashIn += e.amount; }
+    else if (e.kind === 'collection') { b.collection += e.amount; b.cashIn += e.amount; }
+    else if (e.kind === 'online_out') { b.online += e.amount; }
+    else if (e.kind === 'expense') { b.expense += e.amount; b.cashOut += e.amount; }
+    else if (e.kind === 'stock') { b.stock += e.amount; b.cashOut += e.amount; }
+    b.net = b.cashIn - b.online - b.cashOut;
+  };
+  for (const e of cfEntries) {
+    if (branchFilter && e.branchId !== branchFilter) continue;
+    if (e.date >= start && e.date <= end) {
+      if (!dailyCf.has(e.date)) dailyCf.set(e.date, mkCf());
+      pushCf(dailyCf.get(e.date), e);
+    }
+    const mo = e.date.slice(0, 7);
+    if (!monthlyCf.has(mo)) monthlyCf.set(mo, mkCf());
+    pushCf(monthlyCf.get(mo), e);
+  }
+
+  const bs = computeBalanceSheetSnapshot(branchFilter);
+  const be = computeBreakEvenAnalysis(sd, end.slice(0, 7), branchFilter);
+  const health = computeReceivablesHealthMetrics(state.receivables || sd.receivables, cache.histFinance?.recentPayments);
+  const bNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const branchLabel = branchFilter ? (bNames[branchFilter] || branchFilter) : 'All Branches';
+  return {
+    start, end, prevRange, branchFilter, branchLabel, sd, pnl, bs, be, health, expMatrix, expCur,
+    cfDailyRows: [...dailyCf.entries()].sort((a, b) => b[0].localeCompare(a[0])),
+    cfMonthlyRows: [...monthlyCf.entries()].sort((a, b) => b[0].localeCompare(a[0])),
+    remitMap,
+  };
+}
+
+async function downloadFinancialExcel(sourceTab = 'finance') {
+  try {
+    if (!window.ExcelJS) throw new Error('Excel generator library is still loading. Please try again in a second.');
+    const rep = await collectFinancialReportData(sourceTab);
+    const wb = new window.ExcelJS.Workbook();
+    wb.creator = 'AB Gadgetz Owner Portal';
+    wb.created = new Date();
+    const phpFmt = '#,##0.00';
+
+    const styleHeader = (row) => {
+      row.font = { bold: true, color: { argb: 'FFF6D34B' } };
+      row.eachCell((c) => {
+        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1B1913' } };
+      });
+    };
+
+    // Sheet 1: Executive & Balance Sheet
+    const sExec = wb.addWorksheet('Executive & Balance Sheet');
+    sExec.getColumn(1).width = 42;
+    sExec.getColumn(2).width = 22;
+    sExec.getColumn(3).width = 34;
+    sExec.addRow([`AB Gadgetz — Executive Financial Summary (${rep.branchLabel})`]).font = { bold: true, size: 13 };
+    sExec.addRow([`Period: ${rep.start} to ${rep.end}`, `Generated: ${todayStr}`]);
+    sExec.addRow([]);
+    styleHeader(sExec.addRow(['Balance Sheet Item', 'Amount (PHP)', 'Notes']));
+    const bsRows = [
+      ['Cash in Bank & GCash', rep.bs.bankCash, rep.bs.cashScopeNote || 'Metrobank + MariBank + GCash'],
+      ['Undeposited Branch Cash', rep.bs.undepositedCash, 'Order Funds'],
+      ['Inventory Valuation (at Cost)', rep.bs.inventoryCost, `${fmtNum(rep.bs.inventoryUnits)} pcs`],
+      ['Net Collectible Receivables', rep.bs.netAr, `Gross ${fmtCurrency(rep.bs.grossPortfolio)} less ${fmtCurrency(rep.bs.agingAllowance)} allowance`],
+      ['Active Repo Resale Value', rep.bs.repoResale, `${fmtNum(rep.bs.repoCount)} active repo units`],
+      ['TOTAL ASSETS', rep.bs.totalAssets, ''],
+      ['Less: Credit Cards & Bills Payable', -rep.bs.totalLiabilities, 'Liabilities'],
+      ['ESTIMATED NET BUSINESS EQUITY', rep.bs.netEquity, rep.bs.lastSnap ? `Prior (${rep.bs.lastSnapKey}): ${fmtCurrency(rep.bs.lastSnap.netEquity)}` : ''],
+      [],
+      [`Break-Even Month (${rep.be.targetYm})`, rep.be.mtdNet, `${rep.be.pctProjCovered.toFixed(1)}% of full-month OpEx covered`],
+      ['Loan Pool Cash Recycling (Net)', (rep.pnl.byBranch[rep.branchFilter] || rep.pnl.total).loanPoolNet, 'Returned Principal + Profit - New Credit Cost & OpEx'],
+    ];
+    for (const r of bsRows) {
+      const row = sExec.addRow(r);
+      if (typeof r[1] === 'number') row.getCell(2).numFmt = phpFmt;
+      if (String(r[0]).startsWith('TOTAL') || String(r[0]).startsWith('ESTIMATED')) row.font = { bold: true };
+    }
+
+    // Sheet 2: Consolidated P&L
+    const sPnl = wb.addWorksheet('Consolidated P&L');
+    sPnl.getColumn(1).width = 48;
+    [2, 3, 4, 5].forEach((ci) => { sPnl.getColumn(ci).width = 18; });
+    styleHeader(sPnl.addRow([`Income Statement (${rep.start} to ${rep.end})`, 'Molave', 'Tambulig', 'Bonifacio', 'Total All Branches']));
+    const pCols = [rep.pnl.byBranch['br-molave'], rep.pnl.byBranch['br-tambulig'], rep.pnl.byBranch['br-bonifacio'], rep.pnl.total];
+    const pnlLines = [
+      ['Gross Cash Sales (SRP)', (c) => c.cashGross],
+      ['Less: Cash Sales Discounts', (c) => -c.cashDisc],
+      ['Net Cash Sales', (c) => c.cashNet, true],
+      ['Less: Cash COGS (FIFO)', (c) => -c.cashCogs],
+      ['True Cash Sales Gross Profit', (c) => c.cashGp, true],
+      ['Installment Sales Revenue (Cash-Equiv SRP)', (c) => c.instRev],
+      ['Less: Est. Installment Unit COGS', (c) => -c.instCogs],
+      ['Installment Merchandising Gross Profit', (c) => c.instGp, true],
+      ['Add: Accrued Interest Income', (c) => c.accruedInt],
+      ['Add: Late Payment Penalties Collected', (c) => c.penalties],
+      ['Less: 2.5% Early-Payment Rebates', (c) => -c.detectedRebates],
+      [`Less: Bad Debt Provision (${(rep.pnl.badDebtPct * 100).toFixed(1)}%)`, (c) => -c.badDebt],
+      ['Total Consolidated Gross Contribution', (c) => c.totalGrossContrib, true],
+      ['Less: Operating Expenses', (c) => -c.expenses],
+      ['REAL CONSOLIDATED NET INCOME (Accrual)', (c) => c.realAccrualNet, true],
+      ['Ref: Net Income (Cash-Interest Basis)', (c) => c.realCashInterestNet],
+      ['Memo: AB Web "Gross Sales" (Cash Inflow)', (c) => c.abWebCashInflow],
+    ];
+    for (const [label, fn, isBold] of pnlLines) {
+      const row = sPnl.addRow([label, ...pCols.map((c) => Number(fn(c)) || 0)]);
+      if (isBold) row.font = { bold: true };
+      [2, 3, 4, 5].forEach((ci) => { row.getCell(ci).numFmt = phpFmt; });
+    }
+
+    // Sheet 3: Cash Flow Daily & Monthly
+    const sCf = wb.addWorksheet('Cash Flow');
+    sCf.getColumn(1).width = 14;
+    [2, 3, 4, 5, 6, 7, 8, 9].forEach((ci) => { sCf.getColumn(ci).width = 15; });
+    styleHeader(sCf.addRow(['Date', 'Cash Sales', 'Downpayments', 'Collections', 'Total Cash In', 'Online Excl.', 'OpEx', 'Stock Paid', 'Net Cash (Cash Only)']));
+    for (const [dt, b] of rep.cfDailyRows) {
+      const row = sCf.addRow([dt, b.cashSale, b.downpayment, b.collection, b.cashIn, b.online, b.expense, b.stock, b.net]);
+      for (let ci = 2; ci <= 9; ci++) row.getCell(ci).numFmt = phpFmt;
+    }
+    sCf.addRow([]);
+    styleHeader(sCf.addRow(['Month', 'Cash Sales', 'Downpayments', 'Collections', 'Total Cash In', 'Online Excl.', 'OpEx', 'Stock Paid', 'Net Cash (Cash Only)']));
+    for (const [mo, b] of rep.cfMonthlyRows) {
+      const row = sCf.addRow([mo, b.cashSale, b.downpayment, b.collection, b.cashIn, b.online, b.expense, b.stock, b.net]);
+      for (let ci = 2; ci <= 9; ci++) row.getCell(ci).numFmt = phpFmt;
+    }
+
+    // Sheet 4: Expenses Matrix
+    const sExp = wb.addWorksheet('Expenses & MoM');
+    sExp.getColumn(1).width = 28;
+    [2, 3, 4, 5, 6, 7].forEach((ci) => { sExp.getColumn(ci).width = 16; });
+    styleHeader(sExp.addRow(['Expense Category', 'Molave', 'Tambulig', 'Bonifacio', 'Total Cur.', `Prior (${rep.prevRange.start}..${rep.prevRange.end})`, 'Variance (PHP)']));
+    for (const e of rep.expMatrix) {
+      const row = sExp.addRow([e.expenseType, e['br-molave'], e['br-tambulig'], e['br-bonifacio'], e.total, e.prev, e.total - e.prev]);
+      for (let ci = 2; ci <= 7; ci++) row.getCell(ci).numFmt = phpFmt;
+    }
+
+    // Sheet 5: Credit Health & Repos
+    const sHealth = wb.addWorksheet('Credit Health & Repos');
+    [1, 2, 3, 4, 5, 6, 7, 8, 9].forEach((ci) => { sHealth.getColumn(ci).width = 18; });
+    styleHeader(sHealth.addRow(['Branch', 'Cohort (35-120d)', 'FPD Count', 'FPD %', 'Mo. Coll. Eff %', 'Orig. Cost Loss', 'Cost Loss %', 'Damaged Units', 'Matched Bal. Loss']));
+    for (const r of [...rep.health.rows, rep.health.total]) {
+      const row = sHealth.addRow([r.branchName, r.cohortCount, r.fpdCount, `${r.fpdPct.toFixed(1)}%`, `${r.efficiencyPct.toFixed(1)}%`, r.repoCostLoss, `${r.repoCostLossPct.toFixed(1)}%`, r.repoDamagedCount, r.repoLoss]);
+      row.getCell(6).numFmt = phpFmt;
+      row.getCell(9).numFmt = phpFmt;
+    }
+
+    const buf = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `AB_Gadgetz_FinancialPack_${rep.start}_to_${rep.end}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    alert(err.message || 'Unable to generate Financial Excel workbook.');
+  }
+}
+
+async function downloadFinancialPdf(sourceTab = 'finance') {
+  try {
+    const jspdfNs = window.jspdf;
+    if (!jspdfNs || typeof jspdfNs.jsPDF !== 'function') throw new Error('PDF library is still loading. Please try again in a second.');
+    const rep = await collectFinancialReportData(sourceTab);
+    const doc = new jspdfNs.jsPDF({ orientation: 'portrait', unit: 'in', format: [8.5, 13], compress: true });
+    const margin = 24 / 72;
+    const fmtPhp = (n) => `PHP ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(27, 25, 19);
+    doc.text(`AB Gadgetz (${rep.branchLabel}) — Executive Financial Statement`, margin, 32 / 72);
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(79, 73, 58);
+    doc.text(`Period: ${rep.start} to ${rep.end} • Generated: ${todayStr} • Accrual & Rebate-Adjusted Method`, margin, 48 / 72);
+
+    const pCols = [rep.pnl.byBranch['br-molave'], rep.pnl.byBranch['br-tambulig'], rep.pnl.byBranch['br-bonifacio'], rep.pnl.total];
+    doc.autoTable({
+      startY: 58 / 72,
+      margin: { left: margin, right: margin },
+      head: [['Unified P&L Line Item', 'Molave', 'Tambulig', 'Bonifacio', 'Total All']],
+      body: [
+        ['Net Cash Sales', ...pCols.map((c) => fmtPhp(c.cashNet))],
+        ['True Cash Sales Gross Profit', ...pCols.map((c) => fmtPhp(c.cashGp))],
+        ['Installment Merchandising GP', ...pCols.map((c) => fmtPhp(c.instGp))],
+        ['Accrued Interest + Pen. − Rebates', ...pCols.map((c) => fmtPhp(c.accruedInt + c.penalties - c.detectedRebates))],
+        [`Bad Debt Provision (${(rep.pnl.badDebtPct * 100).toFixed(1)}%)`, ...pCols.map((c) => fmtPhp(-c.badDebt))],
+        ['Total Consolidated Gross Contrib.', ...pCols.map((c) => fmtPhp(c.totalGrossContrib))],
+        ['Operating Expenses', ...pCols.map((c) => fmtPhp(-c.expenses))],
+        ['REAL NET INCOME (Accrual)', ...pCols.map((c) => fmtPhp(c.realAccrualNet))],
+        ['Memo: Period Repo Loss vs Orig Cost', ...pCols.map((c) => fmtPhp(-c.repoCostLossPeriod))],
+        ['Ref: Cash-Interest Net Income', ...pCols.map((c) => fmtPhp(c.realCashInterestNet))],
+      ],
+      theme: 'grid',
+      styles: { font: 'helvetica', fontSize: 7.8, cellPadding: 2.8 / 72, textColor: [27, 25, 19] },
+      headStyles: { fillColor: [27, 25, 19], textColor: [246, 211, 75], fontStyle: 'bold' },
+    });
+
+    const y2 = (doc.lastAutoTable?.finalY || 3) + 12 / 72;
+    doc.autoTable({
+      startY: y2,
+      margin: { left: margin, right: margin },
+      head: [['Balance Sheet & Health Snapshot', 'Amount / Metric', 'Details']],
+      body: [
+        ['Bank, GCash & Undeposited', fmtPhp(rep.bs.bankCash + rep.bs.undepositedCash), `Bank ${fmtPhp(rep.bs.bankCash)} • Undep ${fmtPhp(rep.bs.undepositedCash)}`],
+        ['Inventory Valuation (at Cost)', fmtPhp(rep.bs.inventoryCost), `${fmtNum(rep.bs.inventoryUnits)} pcs across branches`],
+        ['Net Collectible AR', fmtPhp(rep.bs.netAr), `Gross ${fmtPhp(rep.bs.grossPortfolio)} − ${fmtPhp(rep.bs.agingAllowance)} Allow.`],
+        ['Repo Resale Value', fmtPhp(rep.bs.repoResale), `${fmtNum(rep.bs.repoCount)} repo units`],
+        ['Less: Credit Cards & Payables', fmtPhp(-rep.bs.totalLiabilities), 'Order Funds liabilities'],
+        ['ESTIMATED NET BUSINESS EQUITY', fmtPhp(rep.bs.netEquity), rep.bs.lastSnap ? `Prior (${rep.bs.lastSnapKey}): ${fmtPhp(rep.bs.lastSnap.netEquity)}` : ''],
+        [`Break-Even (${rep.be.targetYm})`, `${rep.be.pctProjCovered.toFixed(0)}% Covered`, `MTD GP ${fmtPhp(rep.be.gpMtd)} vs Est. OpEx ${fmtPhp(rep.be.projectedFullOpEx)}`],
+        ['1st-Payment Default & Coll. Eff.', `FPD ${rep.health.total.fpdPct.toFixed(1)}% | Eff ${rep.health.total.efficiencyPct.toFixed(1)}%`, `${rep.health.total.fpdCount}/${rep.health.total.cohortCount} FPD (35-120d)`],
+        ['Repo Loss vs Orig. Cost', `${fmtPhp(rep.health.total.repoCostLoss)} (${rep.health.total.repoCostLossPct.toFixed(1)}%)`, `${fmtNum(rep.health.total.repoDamagedCount)} damaged (${fmtPhp(rep.health.total.repoDamagedCost)}) • SRP gap ${fmtPhp(rep.health.total.repoSrpLoss)}`],
+      ],
+      theme: 'grid',
+      styles: { font: 'helvetica', fontSize: 7.8, cellPadding: 2.8 / 72, textColor: [27, 25, 19] },
+      headStyles: { fillColor: [27, 25, 19], textColor: [246, 211, 75], fontStyle: 'bold' },
+    });
+
+    if (rep.expMatrix.length) {
+      const y3 = (doc.lastAutoTable?.finalY || 6) + 12 / 72;
+      doc.autoTable({
+        startY: y3,
+        margin: { left: margin, right: margin },
+        head: [['Top Expense Categories', 'Molave', 'Tambulig', 'Bonifacio', 'Total', 'Prior Period']],
+        body: rep.expMatrix.slice(0, 12).map((e) => [
+          e.expenseType, fmtPhp(e['br-molave']), fmtPhp(e['br-tambulig']), fmtPhp(e['br-bonifacio']), fmtPhp(e.total), fmtPhp(e.prev),
+        ]),
+        theme: 'grid',
+        styles: { font: 'helvetica', fontSize: 7.5, cellPadding: 2.5 / 72, textColor: [27, 25, 19] },
+        headStyles: { fillColor: [27, 25, 19], textColor: [246, 211, 75], fontStyle: 'bold' },
+      });
+    }
+
+    doc.save(`AB_Gadgetz_Executive_Financial_${todayStr}.pdf`);
+  } catch (err) {
+    alert(err.message || 'Unable to generate Financial PDF.');
+  }
+}
+
+document.getElementById('finPdfBtn')?.addEventListener('click', () => downloadFinancialPdf('finance'));
+document.getElementById('finExcelBtn')?.addEventListener('click', () => downloadFinancialExcel('finance'));
+document.getElementById('salesPdfBtn')?.addEventListener('click', () => downloadFinancialPdf('sales'));
+document.getElementById('salesExcelBtn')?.addEventListener('click', () => downloadFinancialExcel('sales'));
+document.getElementById('cfPdfBtn')?.addEventListener('click', () => downloadFinancialPdf('cashflow'));
+document.getElementById('cfExcelBtn')?.addEventListener('click', () => downloadFinancialExcel('cashflow'));
 document.getElementById('closeSalesDrilldownBtn')?.addEventListener('click', () => {
   document.getElementById('salesDrilldownModal')?.classList.add('hidden');
 });
@@ -16744,6 +21530,239 @@ document.getElementById('connectPortalBtn').addEventListener('click', async () =
   }
 });
 
+async function collectFullBackupPayload() {
+  if (IS_STATIC_GH) {
+    const b = await getGhBundle(false);
+    await Promise.allSettled([
+      ensureGhChunk(b, 'inventory'),
+      ensureGhChunk(b, 'movements'),
+      ensureGhChunk(b, 'transactions'),
+      ensureGhChunk(b, 'expenses'),
+      ensureGhChunk(b, 'history-installments'),
+    ]);
+    const d1Keys = [
+      'branch_followups', 'branch_quotas', 'repo_lifecycle', 'repo_amort_adj', 'deposit_dates',
+      'cf_online_adj', 'cf_remittances', 'order_funds', 'equity_snapshots', 'product_photos',
+      'qr_sticker_registry', 'qr_audit_history',
+    ];
+    const d1Entries = await Promise.all(
+      d1Keys.map(async (k) => [k, await fetchWorkerState(k, true).catch(() => null)])
+    );
+    return {
+      backupVersion: 1,
+      exportedAt: new Date().toISOString(),
+      syncedAt: b?.syncedAt || null,
+      liveSynced: Boolean(b?.liveSynced),
+      liveSyncNote: b?.liveSyncNote || '',
+      inventory: b?.inventory || null,
+      allInstallments: b?.allInstallments || [],
+      allPayments: b?.allPayments || [],
+      allPastDues: b?.allPastDues || [],
+      allRepos: b?.allRepos || [],
+      allDeposits: b?.allDeposits || [],
+      allExpenses: b?.allExpenses || [],
+      allDeliveries: b?.allDeliveries || [],
+      allMovements: b?.allMovements || [],
+      portal_transactions: b?.portal_transactions || [],
+      portal_online_payments: b?.portal_online_payments || [],
+      branchWebSummaries: b?.branchWebSummaries || {},
+      abWebMonthlySummary: b?.abWebMonthlySummary || {},
+      d1Stores: Object.fromEntries(d1Entries),
+    };
+  }
+  const [inv, rec, act, q] = await Promise.all([
+    api('/api/inventory').catch(() => null),
+    api('/api/receivables/summary').catch(() => null),
+    api('/api/activity?start=2023-01-01&end=' + todayStr).catch(() => null),
+    api('/api/quotas').catch(() => null),
+  ]);
+  return {
+    backupVersion: 1,
+    exportedAt: new Date().toISOString(),
+    inventory: inv,
+    receivables: rec,
+    activity: act,
+    quotas: q,
+  };
+}
+
+function openBackupDirDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB unavailable'));
+    const req = indexedDB.open('ab_backup_folder_db', 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains('handles')) req.result.createObjectStore('handles');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+  });
+}
+
+async function getSavedBackupDirHandle() {
+  try {
+    const db = await openBackupDirDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction('handles', 'readonly');
+      const g = tx.objectStore('handles').get('autoBackupDir');
+      g.onsuccess = () => resolve(g.result || null);
+      g.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function saveBackupDirHandle(handle) {
+  const db = await openBackupDirDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('handles', 'readwrite');
+    tx.objectStore('handles').put(handle, 'autoBackupDir');
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error || new Error('Failed to store folder handle'));
+  });
+}
+
+async function clearSavedBackupDirHandle() {
+  try {
+    const db = await openBackupDirDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction('handles', 'readwrite');
+      tx.objectStore('handles').delete('autoBackupDir');
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    });
+  } catch {}
+}
+
+async function writeJsonToFolderHandle(dirHandle, fileName, jsonText) {
+  const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(jsonText);
+  await writable.close();
+}
+
+async function updateBackupFolderUi() {
+  const linkBtn = document.getElementById('linkBackupFolderBtn');
+  const unlinkBtn = document.getElementById('unlinkBackupFolderBtn');
+  const statusEl = document.getElementById('backupFolderStatus');
+  if (!linkBtn) return;
+  if (typeof window.showDirectoryPicker !== 'function') {
+    linkBtn.classList.add('hidden');
+    unlinkBtn?.classList.add('hidden');
+    if (statusEl) statusEl.textContent = 'Auto-folder sync requires desktop Chrome or Edge; use Download button above on mobile.';
+    return;
+  }
+  linkBtn.classList.remove('hidden');
+  const dirHandle = await getSavedBackupDirHandle();
+  if (!dirHandle) {
+    linkBtn.textContent = '📁 Link Auto-Backup Folder (PC/OneDrive)';
+    unlinkBtn?.classList.add('hidden');
+    if (statusEl) statusEl.textContent = 'No PC/OneDrive folder linked yet. Link once to auto-save backups every 5 mins while Admin is open.';
+    return;
+  }
+  const perm = await dirHandle.queryPermission({ mode: 'readwrite' }).catch(() => 'prompt');
+  const lastAt = localStorage.getItem('ab_last_folder_backup_at') || '';
+  const lastStr = lastAt ? fmtTime(lastAt) : 'pending';
+  unlinkBtn?.classList.remove('hidden');
+  if (perm === 'granted') {
+    linkBtn.textContent = `📁 Sync Now → ${dirHandle.name}`;
+    if (statusEl) statusEl.innerHTML = `<span style="color:var(--green);">✓ Auto-saving every 5 mins to folder <strong>${dirHandle.name}</strong></span> (Last saved: ${lastStr})`;
+  } else {
+    linkBtn.textContent = `📁 Resume Auto-Backup (${dirHandle.name})`;
+    if (statusEl) statusEl.innerHTML = `<span style="color:#fbbf24;">⚠️ Folder <strong>${dirHandle.name}</strong> linked — click button once this session to resume auto-writes.</span> (Last saved: ${lastStr})`;
+  }
+}
+
+let _folderBackupRunning = false;
+async function syncAutoFolderBackupIfReady(forceWrite = false) {
+  if (state.userRole !== 'ADMIN' || _folderBackupRunning) return false;
+  if (typeof window.showDirectoryPicker !== 'function') return false;
+  const dirHandle = await getSavedBackupDirHandle();
+  if (!dirHandle) return false;
+  const perm = await dirHandle.queryPermission({ mode: 'readwrite' }).catch(() => 'denied');
+  if (perm !== 'granted') return false;
+  const lastMs = Date.parse(localStorage.getItem('ab_last_folder_backup_at') || 0) || 0;
+  if (!forceWrite && Date.now() - lastMs < 300000) return false;
+  _folderBackupRunning = true;
+  try {
+    const payload = await collectFullBackupPayload();
+    const jsonText = JSON.stringify(payload);
+    await writeJsonToFolderHandle(dirHandle, 'AB_Gadgetz_Latest_Backup.json', jsonText);
+    await writeJsonToFolderHandle(dirHandle, `AB_Gadgetz_Backup_${todayStr}.json`, jsonText);
+    localStorage.setItem('ab_last_folder_backup_at', new Date().toISOString());
+    await updateBackupFolderUi();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    _folderBackupRunning = false;
+  }
+}
+
+document.getElementById('downloadFullBackupBtn')?.addEventListener('click', async () => {
+  const btn = document.getElementById('downloadFullBackupBtn');
+  const msg = document.getElementById('backupDownloadMsg');
+  if (btn) btn.disabled = true;
+  if (msg) msg.textContent = 'Collecting all portal chunks & Cloudflare D1 stores...';
+  try {
+    const payload = await collectFullBackupPayload();
+    const jsonStr = JSON.stringify(payload);
+    const blob = new Blob([jsonStr], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `AB_Gadgetz_Full_Backup_${todayStr}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (msg) msg.textContent = `Downloaded (${Math.round(jsonStr.length / 1024).toLocaleString('en-PH')} KB) ✓`;
+  } catch (err) {
+    if (msg) msg.textContent = `Backup failed: ${err.message}`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById('linkBackupFolderBtn')?.addEventListener('click', async () => {
+  const statusEl = document.getElementById('backupFolderStatus');
+  if (typeof window.showDirectoryPicker !== 'function') return;
+  try {
+    let dirHandle = await getSavedBackupDirHandle();
+    if (dirHandle) {
+      const curPerm = await dirHandle.queryPermission({ mode: 'readwrite' }).catch(() => 'prompt');
+      if (curPerm === 'granted') {
+        if (statusEl) statusEl.textContent = `Writing fresh backup to "${dirHandle.name}"...`;
+        const ok = await syncAutoFolderBackupIfReady(true);
+        if (ok) return;
+      } else {
+        const reqPerm = await dirHandle.requestPermission({ mode: 'readwrite' }).catch(() => 'denied');
+        if (reqPerm === 'granted') {
+          if (statusEl) statusEl.textContent = `Resumed! Writing backup to "${dirHandle.name}"...`;
+          await syncAutoFolderBackupIfReady(true);
+          return;
+        }
+      }
+    }
+    dirHandle = await window.showDirectoryPicker({ id: 'ab-gadgetz-backup', mode: 'readwrite' });
+    const reqPerm = await dirHandle.requestPermission({ mode: 'readwrite' });
+    if (reqPerm !== 'granted') return;
+    await saveBackupDirHandle(dirHandle);
+    if (statusEl) statusEl.textContent = `Linked "${dirHandle.name}". Saving initial backup...`;
+    await syncAutoFolderBackupIfReady(true);
+  } catch (err) {
+    if (err?.name !== 'AbortError' && statusEl) {
+      statusEl.textContent = `Folder sync setup canceled or failed: ${err.message}`;
+    }
+  }
+});
+
+document.getElementById('unlinkBackupFolderBtn')?.addEventListener('click', async () => {
+  await clearSavedBackupDirHandle();
+  localStorage.removeItem('ab_last_folder_backup_at');
+  await updateBackupFolderUi();
+});
+
 // Default dates for Activity Log, Finance & Inventory Report Date
 const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
 const monthStartStr = todayStr.slice(0, 7) + '-01';
@@ -16807,6 +21826,7 @@ function getScopedInventoryForExport(productType) {
 
   const result = [];
   for (const item of items) {
+    if (isRepoInventoryItem(item)) continue;
     const itemType = item.product_type || 'Cellphones';
     if (itemType !== productType) continue;
     let qty = 0;
@@ -16893,13 +21913,156 @@ function buildDailyInventoryReportData(productType, reportDateStr, movementsList
   return { branchLabel, year, monthIndex, asOfDay, daysInMonth, monthName, activeItems, groups, dailyTotals };
 }
 
-function generateInventoryPdfForType(productType, reportDateStr, movementsList = [], blankQuantities = false) {
+function extractRepoBrand(itemText, matchedProd = null) {
+  if (matchedProd?.brand) return String(matchedProd.brand).trim().toUpperCase();
+  const up = String(itemText || '').toUpperCase();
+  for (const b of PDF_BRAND_ORDER) {
+    if (new RegExp(`\\b${b.toUpperCase()}\\b`).test(up)) return b.toUpperCase();
+  }
+  const firstTok = up.replace(/ACCT\s*#.*$/i, '').replace(/[^A-Z0-9 ]+/g, ' ').trim().split(/\s+/)[0] || 'OTHER';
+  return firstTok;
+}
+
+function buildRepoDailyInventoryReportData(reportDateStr, allRepos = null, lifecycleMap = null) {
+  const dateParts = String(reportDateStr || todayStr).split('-').map(Number);
+  const year = dateParts[0] || new Date().getFullYear();
+  const monthIndex = (dateParts[1] || new Date().getMonth() + 1) - 1;
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const asOfDay = Math.min(daysInMonth, Math.max(1, dateParts[2] || new Date().getDate()));
+  const monthKey = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+  const monthStart = `${monthKey}-01`;
+  const monthEnd = `${monthKey}-${String(daysInMonth).padStart(2, '0')}`;
+  const monthName = new Date(year, monthIndex, 1).toLocaleDateString('en-US', { month: 'long' });
+
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const branchFilter = document.getElementById('globalBranch')?.value || '';
+  const branchLabel = branchFilter ? (branchNames[branchFilter] || branchFilter) : 'All Branches';
+
+  const reposSrc = Array.isArray(allRepos) ? allRepos : (state.quotasData?.repos || ghBundleCache?.allRepos || []);
+  const lm = lifecycleMap || (typeof getRepoLifecycleMap === 'function' ? getRepoLifecycleMap() : {});
+  const branchRepos = reposSrc.filter((r) => !branchFilter || r.branch_id === branchFilter);
+  const withStatus = branchRepos.map((r) => ({
+    raw: r,
+    st: typeof getRepoLifecycleStatus === 'function' ? getRepoLifecycleStatus(r, lm) : 'untagged',
+  }));
+  const inInvOnly = withStatus.filter((x) => x.st === 'in_inventory');
+  const activePool = (inInvOnly.length > 0 ? inInvOnly : withStatus.filter((x) => x.st === 'untagged')).map((x) => x.raw);
+  const allDepositsSrc = state.quotasData?.deposits || ghBundleCache?.allDeposits || [];
+  const depositDatesMap = getDepositDatesMap();
+  const branchDepositsSubject = allDepositsSrc
+    .filter((d) => !branchFilter || d.branch_id === branchFilter)
+    .map((d) => ({ ...d, _win: evaluateDepositRepoWindow(d, depositDatesMap, todayStr) }))
+    .filter((d) => d._win.isSubjectForRepo && d._win.windowKind !== 'FUTURE');
+
+  const pdByAcct = new Map();
+  for (const pd of state.quotasData?.pastDues || ghBundleCache?.allPastDues || []) {
+    const k = `${pd.branch_id || ''}::${String(pd.account_no || '').trim().toUpperCase()}`;
+    if (pd.account_no && !pdByAcct.has(k)) pdByAcct.set(k, pd);
+  }
+  const instByAcct = new Map();
+  for (const inst of ghBundleCache?.allInstallments || state.quotasData?.installments || []) {
+    const k = `${inst.branch_id || ''}::${String(inst.account_no || '').trim().toUpperCase()}`;
+    if (inst.account_no && !instByAcct.has(k)) instByAcct.set(k, inst);
+  }
+  const amortOv = typeof getRepoAmortOverrides === 'function' ? getRepoAmortOverrides() : {};
+
+  const aggMap = new Map();
+  let repoRowSeq = 0;
+  for (const r of activePool) {
+    repoRowSeq++;
+    const rDate = String(r.repo_date || '').slice(0, 10);
+    if (rDate && rDate > monthEnd) continue;
+    const row = computeRepoPricingRow(r, pdByAcct, instByAcct, amortOv);
+    const matchedProd = matchNewProductForRepo(r.item);
+    const brand = extractRepoBrand(row.cleanModel, matchedProd);
+    const model = row.cleanModel || String(r.item || '').trim() || 'Repo Unit';
+    const origOrderNo = String(r.account_no || '').trim() || '—';
+    const price = Number(row.suggestedSrp) || 0;
+    const key = `${brand}::${origOrderNo}::${rDate}::${model.toUpperCase()}::${price}::${repoRowSeq}`;
+    if (!aggMap.has(key)) {
+      aggMap.set(key, {
+        brand,
+        model,
+        name: model,
+        origOrderNo,
+        category: 'Cellphones',
+        product_type: 'Cellphones',
+        base_price: price,
+        exportQty: 0,
+        daily: new Array(daysInMonth).fill(null).map((_, idx) => (idx < asOfDay ? 0 : null)),
+        hasPositiveDay: false,
+      });
+    }
+    const entry = aggMap.get(key);
+    const startDay = (!rDate || rDate < monthStart) ? 1 : Math.min(asOfDay, Math.max(1, Number(rDate.slice(8, 10)) || 1));
+    if (!rDate || rDate <= `${monthKey}-${String(asOfDay).padStart(2, '0')}`) {
+      entry.exportQty += 1;
+      entry.hasPositiveDay = true;
+      for (let d = startDay; d <= asOfDay; d++) {
+        entry.daily[d - 1] = (entry.daily[d - 1] || 0) + 1;
+      }
+    }
+  }
+
+  for (const d of branchDepositsSubject) {
+    repoRowSeq++;
+    const depDate = d._win.depositDate || String(d.release_date || '').slice(0, 10);
+    const row = computeRepoPricingRow({ ...d, repo_date: depDate || todayStr }, pdByAcct, instByAcct, amortOv);
+    const winTag = d._win.windowKind === 'THIS_MONTH'
+      ? 'Due This Mo'
+      : d._win.windowKind === 'NEXT_MONTH'
+        ? 'Due Next Mo'
+        : d._win.windowKind === 'OVERDUE'
+          ? 'Overdue Repo'
+          : 'Needs Dep Date';
+    const model = `${row.cleanModel || String(d.item || '').trim()} (${winTag})`;
+    const origOrderNo = String(d.account_no || '').trim() || '—';
+    const price = Number(row.suggestedSrp) || 0;
+    const key = `DEP::${origOrderNo}::${model.toUpperCase()}::${price}::${repoRowSeq}`;
+    const entry = {
+      brand: 'DEPOSITED (SUBJECT FOR REPO)',
+      model,
+      name: model,
+      origOrderNo,
+      category: 'Cellphones',
+      product_type: 'Cellphones',
+      base_price: price,
+      exportQty: 1,
+      daily: new Array(daysInMonth).fill(null).map((_, idx) => (idx < asOfDay ? 1 : null)),
+      hasPositiveDay: true,
+    };
+    aggMap.set(key, entry);
+  }
+
+  const activeItems = Array.from(aggMap.values()).filter((i) => i.hasPositiveDay || i.exportQty > 0);
+  const groups = groupInventoryForPdf(activeItems);
+  const dailyTotals = new Array(daysInMonth).fill(0);
+  for (const it of activeItems) {
+    it.daily.forEach((val, idx) => {
+      if (val !== null && val > 0) dailyTotals[idx] += val;
+    });
+  }
+
+  return {
+    branchLabel,
+    year,
+    monthIndex,
+    asOfDay,
+    daysInMonth,
+    monthName,
+    activeItems,
+    groups,
+    dailyTotals,
+    usedFallbackUntagged: inInvOnly.length === 0 && activePool.length > 0,
+  };
+}
+
+function renderDailyInventoryPdfDocument({ branchLabel, productType, year, asOfDay, daysInMonth, monthName, groups, dailyTotals, fileName, blankQuantities = false, showOrigOrderCol = false, isRepoReport = false }) {
   const jspdfNs = window.jspdf;
   if (!jspdfNs || typeof jspdfNs.jsPDF !== 'function') {
     throw new Error('PDF generator library is still loading. Please try again in a second.');
   }
-  const { branchLabel, year, asOfDay, daysInMonth, monthName, groups, dailyTotals } =
-    buildDailyInventoryReportData(productType, reportDateStr, movementsList);
+  const isRepo = Boolean(isRepoReport || productType === 'Repo Cellphones');
 
   const doc = new jspdfNs.jsPDF({
     orientation: 'portrait',
@@ -16915,11 +22078,13 @@ function generateInventoryPdfForType(productType, reportDateStr, movementsList =
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const margin = 16 / 72;
-  const topY = 60 / 72;
-  const bottomMargin = 24 / 72;
+  const topY = isRepo ? 66 / 72 : 60 / 72;
+  const bottomMargin = isRepo ? 32 / 72 : 24 / 72;
   const contentWidth = pageWidth - margin * 2;
-  const modelWidth = 125 / 72;
-  const priceWidth = 84 / 72;
+  const modelWidth = showOrigOrderCol ? 110 / 72 : 125 / 72;
+  const orderWidth = showOrigOrderCol ? 64 / 72 : 0;
+  const priceWidth = showOrigOrderCol ? 68 / 72 : 84 / 72;
+  const priceColIdx = showOrigOrderCol ? 2 : 1;
 
   const isAccessories = productType === 'Accessories';
   const totalModelRows = groups.reduce((s, g) => s + g.items.length, 0);
@@ -16939,26 +22104,33 @@ function generateInventoryPdfForType(productType, reportDateStr, movementsList =
       doc.addPage([8.5, 13], 'portrait');
     }
 
-    const totalColumns = 2 + panelDays.length;
-    const dayWidth = (contentWidth - modelWidth - priceWidth) / Math.max(1, panelDays.length);
-    const columnStyles = {
-      0: { cellWidth: modelWidth, halign: 'left' },
-      1: { cellWidth: priceWidth, halign: 'right' },
-    };
+    const fixedCols = showOrigOrderCol ? 3 : 2;
+    const totalColumns = fixedCols + panelDays.length;
+    const dayWidth = (contentWidth - modelWidth - orderWidth - priceWidth) / Math.max(1, panelDays.length);
+    const columnStyles = showOrigOrderCol
+      ? {
+          0: { cellWidth: modelWidth, halign: 'left' },
+          1: { cellWidth: orderWidth, halign: 'left' },
+          2: { cellWidth: priceWidth, halign: 'right' },
+        }
+      : {
+          0: { cellWidth: modelWidth, halign: 'left' },
+          1: { cellWidth: priceWidth, halign: 'right' },
+        };
     panelDays.forEach((_, idx) => {
-      columnStyles[idx + 2] = { cellWidth: dayWidth, halign: 'right' };
+      columnStyles[idx + fixedCols] = { cellWidth: dayWidth, halign: 'right' };
     });
 
     const bodyRows = [];
     groups.forEach((group) => {
       bodyRows.push([
         {
-          content: group.brand,
+          content: isRepo && !/DEPOSITED/i.test(group.brand) ? `${group.brand} (REPO)` : group.brand,
           colSpan: totalColumns,
           styles: {
             fontStyle: 'bold',
             halign: 'left',
-            fillColor: [242, 239, 224],
+            fillColor: isRepo ? [245, 236, 233] : [242, 239, 224],
           },
         },
       ]);
@@ -16973,14 +22145,17 @@ function generateInventoryPdfForType(productType, reportDateStr, movementsList =
           const val = item.daily ? item.daily[d - 1] : (d <= asOfDay ? item.exportQty : null);
           return val !== null && Number(val) > 0 ? Number(val).toLocaleString('en-PH') : '';
         });
-        bodyRows.push([String(item.model || item.name || ''), priceText, ...dayCells]);
+        const rowCells = showOrigOrderCol
+          ? [String(item.model || item.name || ''), String(item.origOrderNo || '—'), priceText, ...dayCells]
+          : [String(item.model || item.name || ''), priceText, ...dayCells];
+        bodyRows.push(rowCells);
       });
     });
 
     const totalRow = [
       {
-        content: 'TOTAL STOCK BALANCE',
-        colSpan: 2,
+        content: isRepo ? 'TOTAL REPO UNITS BALANCE' : 'TOTAL STOCK BALANCE',
+        colSpan: fixedCols,
         styles: {
           fontStyle: 'bold',
           halign: 'left',
@@ -16995,23 +22170,55 @@ function generateInventoryPdfForType(productType, reportDateStr, movementsList =
     bodyRows.push(totalRow);
 
     const drawHeader = () => {
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(12);
-      doc.setTextColor(27, 25, 19);
-      doc.text(`AB-Gadgetz-${branchLabel}: Daily Inventory of ${productType}`, margin, 25 / 72);
+      if (isRepo) {
+        const badgeText = 'REPO / PRE-OWNED — NOT BRAND NEW';
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.5);
+        const bw = doc.getTextWidth(badgeText) + 14 / 72;
+        const bx = pageWidth - margin - bw;
+        doc.setFillColor(185, 28, 28);
+        doc.roundedRect(bx, 11 / 72, bw, 16 / 72, 3 / 72, 3 / 72, 'F');
+        doc.setTextColor(255, 255, 255);
+        doc.text(badgeText, bx + 7 / 72, 22 / 72);
 
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(9);
-      doc.setTextColor(79, 73, 58);
-      doc.text(`Month of ${monthName} ${year}`, pageWidth / 2, 44 / 72, { align: 'center' });
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(12);
+        doc.setTextColor(127, 29, 29);
+        doc.text(`AB-Gadgetz-${branchLabel}: REPO UNITS DAILY INVENTORY`, margin, 25 / 72);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.5);
+        doc.setTextColor(110, 42, 36);
+        doc.text(`Month of ${monthName} ${year} • Re-possessed Resale Stock Only • Prices = Suggested Repo SRP`, margin, 44 / 72);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7);
+        doc.setTextColor(145, 50, 45);
+        doc.text('AB-GADGETZ REPOSSESSED / PRE-OWNED INVENTORY — NOT BRAND-NEW CELLPHONE STOCK', pageWidth / 2, pageHeight - 12 / 72, { align: 'center' });
+      } else {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(12);
+        doc.setTextColor(27, 25, 19);
+        doc.text(`AB-Gadgetz-${branchLabel}: Daily Inventory of ${productType}`, margin, 25 / 72);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9);
+        doc.setTextColor(79, 73, 58);
+        doc.text(`Month of ${monthName} ${year}`, pageWidth / 2, 44 / 72, { align: 'center' });
+      }
     };
     drawHeader();
+
+    const priceColTitle = isRepo ? 'Repo SRP (P)' : 'Unit Price (P)';
+    const headRow = showOrigOrderCol
+      ? [['Model', 'Orig. Order #', priceColTitle, ...panelDays.map((d) => String(d))]]
+      : [['Model', priceColTitle, ...panelDays.map((d) => String(d))]];
 
     doc.autoTable({
       startY: topY,
       margin: { top: topY, left: margin, right: margin, bottom: bottomMargin },
       tableWidth: contentWidth,
-      head: [['Model', 'Unit Price (P)', ...panelDays.map((d) => String(d))]],
+      head: headRow,
       body: bodyRows,
       theme: 'grid',
       showHead: 'everyPage',
@@ -17022,16 +22229,16 @@ function generateInventoryPdfForType(productType, reportDateStr, movementsList =
         font: 'helvetica',
         fontSize,
         cellPadding,
-        lineColor: [27, 25, 19],
+        lineColor: isRepo ? [105, 32, 28] : [27, 25, 19],
         lineWidth: 1.15 / 72,
         textColor: [27, 25, 19],
         overflow: 'ellipsize',
         valign: 'middle',
       },
       headStyles: {
-        fillColor: [235, 226, 190],
-        textColor: [20, 18, 14],
-        lineColor: [20, 18, 14],
+        fillColor: isRepo ? [248, 224, 218] : [235, 226, 190],
+        textColor: isRepo ? [110, 20, 18] : [20, 18, 14],
+        lineColor: isRepo ? [127, 29, 29] : [20, 18, 14],
         lineWidth: 1.4 / 72,
         fontStyle: 'bold',
         halign: 'center',
@@ -17045,7 +22252,7 @@ function generateInventoryPdfForType(productType, reportDateStr, movementsList =
         }
       },
       didDrawCell(hookData) {
-        if (hookData.column.index !== 1) return;
+        if (hookData.column.index !== priceColIdx) return;
         const txt = String((hookData.cell.text && hookData.cell.text[0]) || '');
         if (!txt) return;
         const fs = hookData.cell.styles.fontSize || fontSize;
@@ -17080,13 +22287,53 @@ function generateInventoryPdfForType(productType, reportDateStr, movementsList =
     });
   });
 
-  const branchSlug = branchLabel.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '');
-  const dateSlug = reportDateStr || todayStr;
-  const suffix = blankQuantities ? 'Blank_Count_Sheet' : 'Daily_Stock_Balances';
-  const fileName = `AB_Gadgetz_${branchSlug}_${productType}_${suffix}_${dateSlug}.pdf`;
   doc.save(fileName);
   return fileName;
 }
+
+function generateInventoryPdfForType(productType, reportDateStr, movementsList = [], blankQuantities = false) {
+  const report = buildDailyInventoryReportData(productType, reportDateStr, movementsList);
+  const branchSlug = report.branchLabel.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '');
+  const dateSlug = reportDateStr || todayStr;
+  const suffix = blankQuantities ? 'Blank_Count_Sheet' : 'Daily_Stock_Balances';
+  const fileName = `AB_Gadgetz_${branchSlug}_${productType}_${suffix}_${dateSlug}.pdf`;
+  return renderDailyInventoryPdfDocument({ ...report, productType, fileName, blankQuantities });
+}
+
+async function downloadRepoDailyInventoryPdf() {
+  try {
+    if (!state.quotasData) {
+      state.quotasData = await api('/api/quotas').catch(() => state.quotasData);
+    }
+    if (!state.inventory?.items?.length) {
+      state.inventory = await api('/api/inventory').catch(() => state.inventory);
+    }
+    const scope = document.getElementById('repoScopeFilter')?.value || 'ALL_ACTIVE';
+    const pickedMonth = document.getElementById('repoMonthInput')?.value || todayStr.slice(0, 7);
+    let reportDateStr = document.getElementById('repoReportDate')?.value || document.getElementById('inventoryReportDate')?.value || todayStr;
+    if (scope === 'MONTH' && /^\d{4}-\d{2}$/.test(pickedMonth)) {
+      if (pickedMonth === todayStr.slice(0, 7)) {
+        reportDateStr = todayStr;
+      } else {
+        const [yy, mm] = pickedMonth.split('-').map(Number);
+        const lastD = new Date(yy, mm, 0).getDate();
+        reportDateStr = `${pickedMonth}-${String(lastD).padStart(2, '0')}`;
+      }
+    }
+    const report = buildRepoDailyInventoryReportData(reportDateStr);
+    if (!report.activeItems.length) {
+      alert('No repo units in inventory to export for this branch/month.');
+      return;
+    }
+    const branchSlug = report.branchLabel.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '');
+    const fileName = `AB_Gadgetz_${branchSlug}_REPO_UNITS_INVENTORY_${reportDateStr}.pdf`;
+    renderDailyInventoryPdfDocument({ ...report, productType: 'Repo Cellphones', fileName, blankQuantities: false, showOrigOrderCol: true, isRepoReport: true });
+  } catch (err) {
+    alert(err.message || 'Unable to generate Repo Daily Inventory PDF.');
+  }
+}
+
+document.getElementById('downloadRepoDailyPdfBtn')?.addEventListener('click', () => downloadRepoDailyInventoryPdf());
 
 async function downloadInventoryPdf(blankQuantities = false) {
   try {
@@ -17417,6 +22664,10 @@ function applyRolePermissions() {
   });
   document.getElementById('toggleSyncBtn')?.classList.toggle('hidden', !isAdmin);
   document.getElementById('quotaAuditSubTabBtn')?.classList.toggle('hidden', !(isAdmin || role === 'AUDITOR'));
+  document.getElementById('quotaCallsToolBtn')?.classList.toggle('hidden', !isAdmin);
+  if (!isAdmin && activeQuotaSubTab === 'calls') {
+    setQuotaSubTab('quotas');
+  }
   if (role === 'AUDITOR' && !state._auditorSubInit) {
     state._auditorSubInit = true;
     setQuotaSubTab('audit');
@@ -17433,7 +22684,7 @@ function applyRolePermissions() {
   if (showHiddenWrap) showHiddenWrap.classList.toggle('hidden', !isAdmin);
 
   // Cashier Inventory lockdown: hide Inventory Tools, bulk Cellphones/Accessories switcher, and limit Stock View to Available / Unavailable
-  document.querySelector('.inv-tools-wrap')?.classList.toggle('hidden', !isAdmin || state.activeTab !== 'inventory');
+  document.getElementById('invToolsWrap')?.classList.toggle('hidden', !isAdmin || state.activeTab !== 'inventory');
   document.getElementById('cashierCatalogFilters')?.classList.toggle('hidden', role !== 'CASHIER');
   if (!isAdmin) {
     state.selectedProducts.clear();
@@ -17475,18 +22726,19 @@ function applyRolePermissions() {
       invFilterBar.appendChild(datePdfWrap);
     }
   }
+  syncInventoryToolHeaderState();
 
-  // Restrict available tabs by role (Cashier uses integrated Inventory + Catalog view, so no separate Catalogs tab)
+  // Restrict available tabs by role (Cashiers get Inventory + dedicated branch-scoped Repo Units tab)
   const allowedTabs =
     role === 'CASHIER'
-      ? ['inventory']
+      ? ['inventory', 'repos']
       : role === 'CI'
         ? ['quotas', 'catalogs']
         : role === 'AUDITOR'
           ? ['quotas']
           : ['inventory', 'sales', 'cashflow', 'activity', 'finance', 'receivables', 'quotas', 'catalogs', 'websiteStock', 'staffPins'];
 
-  document.querySelectorAll('.tab[data-tab], .mnav-btn[data-tab]').forEach((btn) => {
+  document.querySelectorAll('.tab[data-tab], .mnav-btn[data-tab], .cashier-switch-btn[data-tab]').forEach((btn) => {
     const t = btn.dataset.tab;
     btn.classList.toggle('hidden', !allowedTabs.includes(t));
   });
@@ -17530,25 +22782,72 @@ let eventSource = null;
 // SSE live updates (only refresh active tab when actual changes occur)
 function connectEvents() {
   if (IS_STATIC_GH) {
-    getGhBundle().then((b) => updateSyncPill({
-      running: false, paused: false, lastSyncAt: b.syncedAt,
-      lastStatus: b.liveSynced ? 'OK' : 'WARN', adapterMode: 'ABGADGETZ_LIVE (GITHUB)',
-    })).catch(() => {});
-    if (!state.ghPollTimer) {
-      state.ghPollTimer = setInterval(async () => {
-        if (document.hidden) return;
-        try {
-          const prevTs = ghBundleCache?.syncedAt || '';
-          const b = await getGhBundle(true);
-          updateSyncPill({
-            running: false, paused: false, lastSyncAt: b.syncedAt,
-            lastStatus: b.liveSynced ? 'OK' : 'WARN', adapterMode: 'ABGADGETZ_LIVE (GITHUB)',
-          });
-          if (b?.syncedAt && b.syncedAt !== prevTs) {
-            state.salesFullCache = null;
-            await refreshActiveTab();
+    const pullLatestStatic = async (forceBundle = false) => {
+      try {
+        const prevBaseTs = ghBundleCache?._baseSyncedAt || ghBundleCache?.syncedAt || '';
+        const shouldReloadBundle = forceBundle || !ghBundleCache || (Date.now() - ghBundleFetchedAt > 300000);
+        let b;
+        if (shouldReloadBundle) {
+          b = await getGhBundle(true);
+        } else {
+          b = ghBundleCache;
+          const live = await fetchWorkerLiveCashflow(false).catch(() => null);
+          if (live) applyWorkerLiveToBundle(b, live);
+        }
+        updateSyncPill({
+          running: false,
+          paused: false,
+          lastSyncAt: b?.syncedAt,
+          lastStatus: b?.liveSynced ? 'OK' : 'WARN',
+          webAbOffline: b?.liveSynced === false,
+          syncNote: b?.liveSyncNote || '',
+          adapterMode: b?._workerApplied ? 'ABGADGETZ_LIVE (CLOUDFLARE)' : 'ABGADGETZ_LIVE (GITHUB)',
+        });
+        let followupsChanged = false;
+        if (['quotas', 'receivables'].includes(state.activeTab)) {
+          const prevF = workerFollowupsCache?.updatedAt || state.followupsData?.updatedAt || '';
+          const freshF = await fetchWorkerState('branch_followups', true).catch(() => null);
+          if (freshF?.updatedAt && freshF.updatedAt !== prevF) {
+            state._quotasLoadedAt = 0;
+            followupsChanged = true;
           }
-        } catch {}
+        }
+        if (state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo')) {
+          syncTimestampedCloudMap('repo_lifecycle', 'ab_repo_lifecycle_v1', {
+            force: true,
+            onApplied: () => { if (typeof renderRepoPricingTool === 'function') renderRepoPricingTool(); },
+          }).catch(() => {});
+        }
+        const curBaseTs = b?._baseSyncedAt || b?.syncedAt || '';
+        if ((curBaseTs && prevBaseTs && curBaseTs !== prevBaseTs) || followupsChanged) {
+          state.salesFullCache = null;
+          state._invLoadedAt = 0;
+          state._quotasLoadedAt = 0;
+          state._recLoadedAt = 0;
+          state._catalogCache = null;
+          if (b) {
+            b._forceReloadChunks = true;
+            b._forceChunkSet = new Set(['inventory', 'movements', 'transactions', 'expenses', 'history-installments']);
+          }
+          await refreshActiveTab();
+        }
+        if (state.userRole === 'ADMIN') syncAutoFolderBackupIfReady(false).catch(() => {});
+      } catch {}
+    };
+    pullLatestStatic(false);
+    flushOfflineSyncQueue().catch(() => {});
+    if (!state.ghVisListener) {
+      state.ghVisListener = true;
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && Date.now() - workerLiveFetchedAt > 45000) {
+          pullLatestStatic(false);
+          flushOfflineSyncQueue().catch(() => {});
+        }
+      });
+    }
+    if (!state.ghPollTimer) {
+      state.ghPollTimer = setInterval(() => {
+        if (!document.hidden) pullLatestStatic(false);
       }, 60000);
     }
     return;
@@ -17614,13 +22913,18 @@ async function bootApp() {
   document.getElementById('appShell').classList.remove('hidden');
   document.getElementById('mobileBottomNav')?.classList.remove('hidden');
   applyRolePermissions();
-  await refreshActiveTab();
-  applyRolePermissions();
   connectEvents();
+  await refreshActiveTab().catch((err) => console.error('Tab refresh error:', err));
+  applyRolePermissions();
   Promise.all([
     state.inventory ? Promise.resolve() : loadInventory().catch(() => {}),
     state.syncState ? Promise.resolve() : loadSyncLogs().catch(() => {}),
+    syncFinancialCloudStores().catch(() => {}),
   ]);
+  if (state.userRole === 'ADMIN') {
+    updateBackupFolderUi().catch(() => {});
+    syncAutoFolderBackupIfReady(false).catch(() => {});
+  }
 }
 
 async function loadStaffPins() {
@@ -17739,13 +23043,7 @@ document.getElementById('saveStaffPinsBtn')?.addEventListener('click', async () 
   }
 
   if (IS_STATIC_GH) {
-    const token = (document.getElementById('ghPublishTokenInput')?.value || '').trim();
-    if (!token) {
-      if (msg) msg.textContent = 'Paste your GitHub Token in the box above once so you can publish PIN changes from your phone without a PC.';
-      return;
-    }
-    localStorage.setItem('bs_gh_pub_token', token);
-    if (msg) msg.textContent = 'Publishing new Staff PINs to GitHub...';
+    if (msg) msg.textContent = 'Publishing new Staff PINs...';
     try {
       const hashes = {};
       for (const [k, v] of Object.entries(pins)) {
@@ -17754,6 +23052,19 @@ document.getElementById('saveStaffPinsBtn')?.addEventListener('click', async () 
         hashes[k] = btoa(String.fromCharCode(...new Uint8Array(digest)));
       }
       const encryptedPins = await encryptGhStaffPins(pins);
+      const wPub = await publishViaWorker('staff-pins', { hashes, encryptedPins }).catch(() => null);
+      if (wPub?.syncedToGh) {
+        if (msg) msg.textContent = '✓ Staff PINs published via Cloudflare! Your Staff Portal (/staff/) now uses the new PINs immediately—no PC needed.';
+        return;
+      }
+      const token = (document.getElementById('ghPublishTokenInput')?.value || localStorage.getItem('bs_gh_pub_token') || '').trim();
+      if (!token) {
+        if (msg) msg.textContent = wPub?.savedToCloud
+          ? 'Saved in Cloudflare D1 ✓. Add GITHUB_TOKEN in Worker (or paste your GitHub Token above) to rebuild Staff Portal now.'
+          : 'Paste your GitHub Token in the box above once so you can publish PIN changes from your phone without a PC.';
+        return;
+      }
+      localStorage.setItem('bs_gh_pub_token', token);
       const payloadText = JSON.stringify({ updatedAt: new Date().toISOString(), hashes, encryptedPins }, null, 2);
       await publishStaffPinsViaGhApi(token, payloadText);
       if (msg) msg.textContent = '✓ Staff PINs published! Your Staff Portal (/staff/) now uses the new PINs immediately—no PC needed.';
@@ -17928,5 +23239,335 @@ document.getElementById('logoutBtn').addEventListener('click', async () => {
   await api('/api/auth/logout', { method: 'POST' });
   await checkAuth();
 });
+
+// --- #2: End-of-Day Closing Card (Per-Branch, Mobile Full-Screen Screenshot Ready) ---
+const eodState = { date: '', branchId: 'br-molave', cleanMode: false };
+
+function computeEodClosingSummary(entries = [], dateIso = todayStr, branchId = 'br-molave', remittancesMap = {}) {
+  const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const branchName = branchNames[branchId] || branchId;
+  let cashSale = 0, cashSaleCount = 0;
+  let downpayment = 0, downpaymentCount = 0;
+  let collection = 0, collectionCount = 0;
+  let online = 0, onlineCount = 0;
+  let expense = 0, expenseCount = 0;
+  let stock = 0, stockCount = 0;
+
+  for (const e of entries || []) {
+    if (e.date !== dateIso || e.branchId !== branchId) continue;
+    const amt = Number(e.amount) || 0;
+    if (e.kind === 'cash_sale') { cashSale += amt; cashSaleCount++; }
+    else if (e.kind === 'downpayment') { downpayment += amt; downpaymentCount++; }
+    else if (e.kind === 'collection') { collection += amt; collectionCount++; }
+    else if (e.kind === 'online_out') { online += amt; onlineCount++; }
+    else if (e.kind === 'expense') { expense += amt; expenseCount++; }
+    else if (e.kind === 'stock') { stock += amt; stockCount++; }
+  }
+
+  const cashIn = cashSale + downpayment + collection;
+  const cashOut = expense + stock;
+  const netToRemit = cashIn - online - cashOut;
+  const remEntry = remittancesMap?.[`${dateIso}::${branchId}`] || remittancesMap?.[`${dateIso}|${branchId}`] || null;
+  const remittedAmt = Number(remEntry?.amount ?? remEntry?.remitted ?? 0) || 0;
+  const remDiff = remittedAmt > 0 ? remittedAmt - netToRemit : 0;
+
+  const [y, m, d] = String(dateIso || todayStr).split('-').map(Number);
+  const dateLabel = y && m && d
+    ? new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+    : dateIso;
+
+  return {
+    date: dateIso, dateLabel, branchId, branchName,
+    cashSale, cashSaleCount, downpayment, downpaymentCount,
+    collection, collectionCount, cashIn,
+    online, onlineCount, expense, expenseCount, stock, stockCount, cashOut,
+    netToRemit, remittedAmt, remDiff,
+  };
+}
+
+function renderEodClosingModal() {
+  const modal = document.getElementById('eodClosingModal');
+  const cardEl = document.getElementById('eodClosingCard');
+  const dateLblEl = document.getElementById('eodDateLabel');
+  const tabsEl = document.getElementById('eodBranchTabs');
+  const cleanBtn = document.getElementById('eodCleanToggleBtn');
+  const exitCleanBtn = document.getElementById('eodExitCleanBtn');
+  if (!modal || !cardEl) return;
+
+  const isAdmin = state.userRole === 'ADMIN';
+  const branchDefs = [
+    { id: 'br-molave', name: 'Molave' },
+    { id: 'br-tambulig', name: 'Tambulig' },
+    { id: 'br-bonifacio', name: 'Bonifacio' },
+  ];
+  const allowedBranches = (!isAdmin && state.userBranchId)
+    ? branchDefs.filter((b) => b.id === state.userBranchId)
+    : branchDefs;
+  if (!allowedBranches.some((b) => b.id === eodState.branchId)) {
+    eodState.branchId = allowedBranches[0]?.id || 'br-molave';
+  }
+  const dateIso = eodState.date || todayStr;
+  eodState.date = dateIso;
+
+  const entries = typeof buildCashFlowEntries === 'function' ? buildCashFlowEntries() : [];
+  const remMap = typeof getCfRemittancesMap === 'function' ? getCfRemittancesMap() : {};
+  const s = computeEodClosingSummary(entries, dateIso, eodState.branchId, remMap);
+
+  if (dateLblEl) dateLblEl.textContent = s.dateLabel;
+  if (tabsEl) {
+    tabsEl.classList.toggle('hidden', allowedBranches.length <= 1);
+    tabsEl.innerHTML = allowedBranches.map((b) => `
+      <button type="button" class="qfr-branch-pill ${b.id === eodState.branchId ? 'active' : ''}" data-eod-branch="${b.id}">${b.name}</button>
+    `).join('');
+    tabsEl.querySelectorAll('.qfr-branch-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        eodState.branchId = btn.dataset.eodBranch;
+        renderEodClosingModal();
+      });
+    });
+  }
+
+  modal.classList.toggle('qfr-clean', eodState.cleanMode);
+  if (exitCleanBtn) exitCleanBtn.classList.toggle('hidden', !eodState.cleanMode);
+  if (cleanBtn) cleanBtn.textContent = eodState.cleanMode ? '↩ Controls' : '📸 Screenshot View';
+
+  const isToday = dateIso === todayStr;
+  const nowTime = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Manila' });
+  const netColor = s.netToRemit >= 0 ? '#6ee7b7' : '#fca5a5';
+  const verdictCls = s.netToRemit >= 0 ? 'hit-max' : 'missed';
+
+  cardEl.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:10px;margin-bottom:11px;border-bottom:1px solid rgba(214,190,122,0.32);">
+      <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+        <img src="${LOGO_SQUARE_SRC}" alt="AB Gadgetz" style="width:38px;height:38px;border-radius:10px;object-fit:cover;border:1.5px solid rgba(214,190,122,0.65);flex-shrink:0;" />
+        <div style="min-width:0;">
+          <div style="font-size:9.5px;font-weight:800;letter-spacing:1px;color:#d6be7a;text-transform:uppercase;">AB-GADGETZ • END-OF-DAY CLOSING</div>
+          <div style="font-size:17px;font-weight:800;color:#ffffff;line-height:1.15;">${s.branchName.toUpperCase()} BRANCH</div>
+          <div style="font-size:12px;font-weight:700;color:#cbd5e1;margin-top:1px;">${s.dateLabel}</div>
+        </div>
+      </div>
+      <span class="qfr-pill neutral" style="${isToday ? 'color:#fde68a;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.14);' : ''}">${isToday ? `TODAY • ${nowTime}` : 'HISTORICAL DAY'}</span>
+    </div>
+
+    <div class="qfr-verdict ${verdictCls}">
+      <div style="font-size:10px;font-weight:800;letter-spacing:0.8px;color:#cbd5e1;text-transform:uppercase;">NET CASH ON HAND / TO REMIT</div>
+      <div style="font-size:24px;font-weight:900;letter-spacing:0.3px;color:${netColor};margin-top:3px;">${fmtCurrency(s.netToRemit)}</div>
+      <div style="font-size:11px;font-weight:600;color:#cbd5e1;margin-top:3px;">Cash In ${fmtCurrency(s.cashIn)} − Online ${fmtCurrency(s.online)} − Out ${fmtCurrency(s.cashOut)}</div>
+    </div>
+
+    <div class="qfr-sec">
+      <div class="qfr-sec-head">
+        <span class="qfr-sec-title">1. Daily Cash Inflows</span>
+        <span class="qfr-pill hit">+${fmtCurrency(s.cashIn)}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Cash Sales (${fmtNum(s.cashSaleCount)} tx)</span>
+        <span style="font-weight:700;color:#86efac;">${fmtCurrency(s.cashSale)}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Installment Downpayments (${fmtNum(s.downpaymentCount)})</span>
+        <span style="font-weight:700;color:#86efac;">${fmtCurrency(s.downpayment)}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Installment Collections (${fmtNum(s.collectionCount)} pmts)</span>
+        <span style="font-weight:700;color:#86efac;">${fmtCurrency(s.collection)}</span>
+      </div>
+      <div class="qfr-kv-row total">
+        <span style="color:#f8fafc;">Total Gross Inflow</span>
+        <span style="color:#6ee7b7;">${fmtCurrency(s.cashIn)}</span>
+      </div>
+    </div>
+
+    <div class="qfr-sec">
+      <div class="qfr-sec-head">
+        <span class="qfr-sec-title">2. Online / GCash &amp; Expenses</span>
+        <span class="qfr-pill miss">−${fmtCurrency(s.online + s.cashOut)}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Less: Online / GCash Payments (${fmtNum(s.onlineCount)})</span>
+        <span style="font-weight:700;color:#60a5fa;">−${fmtCurrency(s.online)}</span>
+      </div>
+      <div class="qfr-kv-row">
+        <span style="color:#94a3b8;">Less: Branch Expenses (${fmtNum(s.expenseCount)})</span>
+        <span style="font-weight:700;color:#fca5a5;">−${fmtCurrency(s.expense)}</span>
+      </div>
+      ${s.stock > 0 ? `
+        <div class="qfr-kv-row">
+          <span style="color:#94a3b8;">Less: Stock Deliveries (${fmtNum(s.stockCount)})</span>
+          <span style="font-weight:700;color:#fca5a5;">−${fmtCurrency(s.stock)}</span>
+        </div>` : ''}
+      <div class="qfr-kv-row total">
+        <span style="color:#f8fafc;">Total Deductions &amp; Outflows</span>
+        <span style="color:#fca5a5;">−${fmtCurrency(s.online + s.cashOut)}</span>
+      </div>
+    </div>
+
+    ${s.remittedAmt > 0 ? `
+      <div class="qfr-incentive-box">
+        <div class="qfr-kv-row">
+          <span style="color:#f3e2a2;font-weight:700;">Recorded Remittance</span>
+          <span style="font-weight:900;color:#6ee7b7;">${fmtCurrency(s.remittedAmt)}</span>
+        </div>
+        <div class="qfr-kv-row">
+          <span style="color:#cbd5e1;">Variance vs Net Cash</span>
+          <span style="font-weight:800;color:${Math.abs(s.remDiff) < 1 ? '#86efac' : '#fde68a'};">${Math.abs(s.remDiff) < 1 ? '✓ Balanced' : `${s.remDiff > 0 ? '+' : ''}${fmtCurrency(s.remDiff)}`}</span>
+        </div>
+      </div>` : ''}
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid #1f2835;font-size:9.5px;color:#64748b;">
+      <span>AB-Gadgetz Branch Daily Closing Card</span>
+      <span>${s.date}</span>
+    </div>
+  `;
+}
+
+async function openEodClosingModal(branchId = '', dateIso = '') {
+  const modal = document.getElementById('eodClosingModal');
+  const cardEl = document.getElementById('eodClosingCard');
+  if (!modal) return;
+  const isAdmin = state.userRole === 'ADMIN';
+  eodState.branchId = (!isAdmin && state.userBranchId)
+    ? state.userBranchId
+    : (branchId || document.getElementById('globalBranch')?.value || 'br-molave');
+  eodState.date = dateIso || document.getElementById('cfStart')?.value || todayStr;
+  eodState.cleanMode = false;
+  modal.classList.remove('hidden');
+  modal.scrollTop = 0;
+
+  if (!state.salesFullCache) {
+    if (cardEl) cardEl.innerHTML = '<div class="muted small" style="padding:24px;text-align:center;">Loading daily cash flow summary...</div>';
+    await loadSalesSummary(false).catch(() => {});
+  }
+  syncFinancialCloudStores(false).then(() => {
+    if (!modal.classList.contains('hidden')) renderEodClosingModal();
+  }).catch(() => {});
+  renderEodClosingModal();
+}
+
+function shiftEodClosingDay(delta) {
+  const cur = eodState.date || todayStr;
+  const [y, m, d] = cur.split('-').map(Number);
+  const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, (d || 1) + delta));
+  eodState.date = dt.toISOString().slice(0, 10);
+  renderEodClosingModal();
+}
+
+document.getElementById('cfClosingCardBtn')?.addEventListener('click', () => openEodClosingModal());
+document.getElementById('cashierClosingCardBtn')?.addEventListener('click', () => openEodClosingModal(state.userBranchId || 'br-molave', todayStr));
+document.getElementById('eodPrevDayBtn')?.addEventListener('click', () => shiftEodClosingDay(-1));
+document.getElementById('eodNextDayBtn')?.addEventListener('click', () => shiftEodClosingDay(1));
+document.getElementById('eodCleanToggleBtn')?.addEventListener('click', () => {
+  eodState.cleanMode = !eodState.cleanMode;
+  renderEodClosingModal();
+});
+document.getElementById('eodExitCleanBtn')?.addEventListener('click', () => {
+  eodState.cleanMode = false;
+  renderEodClosingModal();
+});
+document.getElementById('closeEodClosingBtn')?.addEventListener('click', () => {
+  eodState.cleanMode = false;
+  document.getElementById('eodClosingModal')?.classList.add('hidden');
+});
+document.getElementById('eodClosingModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'eodClosingModal') {
+    eodState.cleanMode = false;
+    e.currentTarget.classList.add('hidden');
+  }
+});
+
+// --- #3: Tap-to-Inspect Sync Health & 1-Tap Force Live Sync Popup ---
+function formatSyncAge(iso) {
+  if (!iso) return 'Not synced yet';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return String(iso);
+  const diffMin = Math.max(0, Math.round((Date.now() - ms) / 60000));
+  const tStr = new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Manila' });
+  const dStr = new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'Asia/Manila' });
+  const age = diffMin < 1 ? 'just now' : diffMin < 60 ? `${diffMin}m ago` : `${Math.floor(diffMin / 60)}h ${diffMin % 60}m ago`;
+  return `${dStr}, ${tStr} (${age})`;
+}
+
+function renderSyncHealthModal() {
+  const body = document.getElementById('syncHealthBody');
+  if (!body) return;
+  const liveTs = workerLiveCache?.syncedAt || ghBundleCache?._workerLive?.syncedAt || '';
+  const recTs = workerRecCache?.syncedAt || ghBundleCache?._recSyncedAt || '';
+  const invTs = ghBundleCache?._invSyncedAt || ghBundleCache?._baseSyncedAt || ghBundleCache?.syncedAt || '';
+  const ghTs = ghBundleCache?._baseSyncedAt || ghBundleCache?.syncedAt || '';
+  const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  const swActive = Boolean(typeof navigator !== 'undefined' && navigator.serviceWorker?.controller);
+
+  const row = (label, val, ok) => `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border-radius:9px;background:#161d27;border:1px solid #263141;">
+      <span style="color:#94a3b8;font-weight:700;">${label}</span>
+      <span style="font-weight:700;color:${ok ? '#86efac' : '#fde68a'};text-align:right;">${val}</span>
+    </div>
+  `;
+  body.innerHTML = [
+    row('Connection', isOnline ? '● Online' : '● Offline (Cached Mode)', isOnline),
+    row('Cloudflare Live Sync', formatSyncAge(liveTs), Boolean(liveTs)),
+    row('Inventory Stock Sync', formatSyncAge(invTs), Boolean(invTs)),
+    row('Receivables & Repos Live', formatSyncAge(recTs), Boolean(recTs)),
+    row('GitHub Pages Backup', formatSyncAge(ghTs), Boolean(ghTs)),
+    row('Offline App Cache (SW)', swActive ? '✓ Active (Fast Load)' : 'Standard', swActive),
+  ].join('');
+}
+
+function openSyncHealthModal() {
+  const modal = document.getElementById('syncHealthModal');
+  const msg = document.getElementById('syncHealthActionMsg');
+  if (!modal) return;
+  if (msg) msg.textContent = '';
+  renderSyncHealthModal();
+  modal.classList.remove('hidden');
+}
+
+document.getElementById('syncHealthPillBtn')?.addEventListener('click', openSyncHealthModal);
+document.getElementById('syncHealthPillBtn')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSyncHealthModal(); }
+});
+document.getElementById('closeSyncHealthBtn')?.addEventListener('click', () => {
+  document.getElementById('syncHealthModal')?.classList.add('hidden');
+});
+document.getElementById('syncHealthModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'syncHealthModal') e.currentTarget.classList.add('hidden');
+});
+document.getElementById('forceLiveSyncNowBtn')?.addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  const msg = document.getElementById('syncHealthActionMsg');
+  btn.disabled = true;
+  btn.textContent = 'Syncing live from Web AB...';
+  if (msg) msg.textContent = 'Fetching fresh cashflow, receivables, and repos...';
+  try {
+    if (IS_STATIC_GH) {
+      await Promise.all([
+        getGhBundle(true).catch(() => null),
+        fetchWorkerLiveReceivables(true).catch(() => null),
+      ]);
+      state.salesFullCache = null;
+      state._salesRenderedKey = '';
+      state._invLoadedAt = 0;
+      state._quotasLoadedAt = 0;
+      state._recLoadedAt = 0;
+      state._catalogCache = null;
+    }
+    await refreshActiveTab();
+    renderSyncHealthModal();
+    if (msg) msg.textContent = '✓ Live sync completed just now!';
+  } catch (err) {
+    if (msg) msg.textContent = err?.message || 'Sync failed — showing latest cached backup.';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔄 Force Live Sync Now';
+  }
+});
+
+// --- #4: Register Offline-First Service Worker (0ms impact on first paint) ---
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && window.location.protocol === 'https:') {
+  window.addEventListener('load', () => {
+    const swUrl = IS_STATIC_GH ? '../sw.js' : '/sw.js';
+    navigator.serviceWorker.register(swUrl).catch(() => {});
+  }, { once: true });
+}
 
 checkAuth();

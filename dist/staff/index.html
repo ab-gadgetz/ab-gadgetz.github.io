@@ -5,15 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#15191f" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black" />
   <meta name="apple-mobile-web-app-title" content="AB Gadgetz" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" href="../ab-logo-square.png" type="image/png" />
   <link rel="apple-touch-icon" href="../ab-logo-square.png" />
   <title>Staff Portal — AB Gadgetz</title>
-  <link rel="stylesheet" href="../styles.css?v=1796819199012" />
+  <link rel="stylesheet" href="../styles.css?v=1798303459966" />
   <script defer fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script defer fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.4/jspdf.plugin.autotable.min.js"></script>
+  <script defer src="../vendor/qrcode.min.js?v=1798303459966"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
 </head>
 <body>
@@ -67,7 +68,7 @@
       <div class="owner-bar-top">
         <strong id="portalGreeting">Welcome, Maynard</strong>
         <div class="owner-icon-actions">
-          <div class="sync-pill">
+          <div class="sync-pill" id="syncHealthPillBtn" role="button" tabindex="0" style="cursor:pointer;" title="Tap to inspect Sync Health &amp; Force Live Sync">
             <span class="dot" id="syncDot"></span>
             <span id="syncStatusText">Connecting...</span>
           </div>
@@ -85,6 +86,8 @@
       </div>
     </div>
 
+    <div id="webAbOfflineBanner" class="sub-panel hidden" style="margin-bottom:10px;padding:9px 12px;border-color:#f59e0b;background:rgba(245,158,11,0.12);color:#fde68a;font-size:12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"></div>
+
     <div class="nav-drawer-wrap">
       <div class="nav-toggle-bar">
         <div class="nav-heading-row">
@@ -92,6 +95,11 @@
             <span id="menuHamburgerIcon" aria-hidden="true">☰</span>
             <span id="currentTabLabel">CASH FLOW</span>
           </button>
+          <div id="cashierTabSwitch" class="cashier-tab-switch cashier-only-el hidden" role="tablist" aria-label="Cashier sections">
+            <button type="button" class="cashier-switch-btn active" data-tab="inventory">📱 Inventory</button>
+            <button type="button" class="cashier-switch-btn" data-tab="repos">🏷️ Repo Units</button>
+            <button type="button" id="cashierClosingCardBtn" class="secondary" style="padding:5px 9px;font-size:11.5px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;" title="End-of-Day Closing Card (Screenshot Ready)">🌙 Closing</button>
+          </div>
           <div id="cashFlowHeaderActions" class="cf-top-actions">
             <label class="restock-check-chip cf-icon-chip" title="Online Cash Flow (Cash Only) — Active: deduct Online Payments; Inactive: include Online money" aria-label="Online Cash Flow (Cash Only)">
               <input type="checkbox" id="cfSeparateOnlineChk" checked />
@@ -101,13 +109,36 @@
               <input type="checkbox" id="cfIncludeStockChk" />
               <span aria-hidden="true">📦</span>
             </label>
+            <button type="button" id="cfClosingCardBtn" class="secondary cf-apply-icon-btn" title="End-of-Day Closing Card (Screenshot Ready)" aria-label="End-of-Day Closing Card" style="border-color:rgba(214,190,122,0.55);color:#dfd09b;">🌙</button>
+            <button type="button" id="cfPdfBtn" class="secondary cf-apply-icon-btn" title="Download Cash Flow Executive PDF" aria-label="Download Cash Flow PDF" style="font-size:11px;font-weight:800;color:#fca5a5;">PDF</button>
+            <button type="button" id="cfExcelBtn" class="secondary cf-apply-icon-btn" title="Download Financial Workbook (Excel)" aria-label="Download Financial Excel" style="font-size:11px;font-weight:800;color:#8ecfb0;">XLS</button>
             <button type="button" id="cfRefreshBtn" class="secondary cf-apply-icon-btn" title="Refresh Cash Flow" aria-label="Refresh Cash Flow">🔄</button>
           </div>
           <div id="salesHeaderActions" class="cf-top-actions hidden">
             <button type="button" id="salesApplyBtn" class="cf-apply-icon-btn" title="Apply Date Range" aria-label="Apply Date Range">✓</button>
+            <button type="button" id="salesPdfBtn" class="secondary cf-apply-icon-btn" title="Download Financial P&amp;L PDF" aria-label="Download P&amp;L PDF" style="font-size:11px;font-weight:800;color:#fca5a5;">PDF</button>
+            <button type="button" id="salesExcelBtn" class="secondary cf-apply-icon-btn" title="Download Consolidated Financial Excel" aria-label="Download P&amp;L Excel" style="font-size:11px;font-weight:800;color:#8ecfb0;">XLS</button>
             <button type="button" id="salesRefreshBtn" class="secondary cf-apply-icon-btn" title="Refresh Sales" aria-label="Refresh Sales">🔄</button>
+            <div style="position:relative;display:inline-block;margin-bottom:0;">
+              <button type="button" id="salesToolsMenuBtn" class="grid-menu-btn inv-tools-icon-btn" aria-expanded="false" aria-controls="salesToolsMenu" title="Sales Tools" aria-label="Sales Tools">
+                <svg width="16" height="16" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
+                  <rect x="1" y="2" width="4" height="4" rx="1"/>
+                  <rect x="7" y="2" width="4" height="4" rx="1"/>
+                  <rect x="13" y="2" width="4" height="4" rx="1"/>
+                  <rect x="1" y="9" width="4" height="4" rx="1"/>
+                  <rect x="7" y="9" width="4" height="4" rx="1"/>
+                  <rect x="13" y="9" width="4" height="4" rx="1"/>
+                </svg>
+              </button>
+              <div class="inventory-tool-tabs hidden" id="salesToolsMenu">
+                <button type="button" class="sales-tool-btn active" data-salestool="consolidated" aria-expanded="true">CONSOLIDATED P&amp;L</button>
+                <button type="button" class="sales-tool-btn" data-salestool="rebates" aria-expanded="false">REBATES &amp; PENALTIES</button>
+                <button type="button" class="sales-tool-btn" data-salestool="charts" aria-expanded="false">CHARTS (MONTHLY &amp; YEARLY)</button>
+                <button type="button" class="sales-tool-btn" data-salestool="abcompare" aria-expanded="false">AB WEB VS APP NET INCOME</button>
+              </div>
+            </div>
           </div>
-          <div id="quotaHeaderActions" class="cf-top-actions hidden">
+          <div id="quotaHeaderActions" class="cf-top-actions hidden" style="flex-wrap:wrap;">
             <button type="button" id="quotaPrevMonthBtn" class="secondary" style="padding:4px 7px;font-size:12px;min-height:0;" title="Previous Month">‹</button>
             <input type="month" id="quotaMonthInput" aria-label="Target Month" style="width:auto;padding:4px 6px;font-size:11.5px;min-height:0;" />
             <button type="button" id="quotaNextMonthBtn" class="secondary" style="padding:4px 7px;font-size:12px;min-height:0;" title="Next Month">›</button>
@@ -119,6 +150,26 @@
             <button type="button" id="quotaInfoToggleBtn" class="secondary cf-apply-icon-btn" title="Show/Hide Quota Formula" aria-label="Show/Hide Quota Formula" aria-expanded="false">ℹ️</button>
             <button type="button" id="quotaTopCopyBtn" class="secondary cf-apply-icon-btn" title="Copy Target Summary" aria-label="Copy Target Summary">📋</button>
             <button type="button" id="quotaTopPreviewBtn" class="secondary cf-apply-icon-btn" title="Open Clean Preview" aria-label="Open Clean Preview">📸</button>
+            <button type="button" id="quotaFinalReportBtn" class="secondary cf-apply-icon-btn" title="Final Monthly Report (Hit / Not Hit)" aria-label="Final Monthly Report" style="border-color:rgba(214,190,122,0.55);color:#dfd09b;">🏆</button>
+            <div id="quotaToolsWrap" style="position:relative;display:inline-block;margin-bottom:0;">
+              <button type="button" id="quotaToolsMenuBtn" class="grid-menu-btn inv-tools-icon-btn" style="position:relative;" aria-expanded="false" aria-controls="quotaToolsMenu" title="Target &amp; Quota Tools" aria-label="Target &amp; Quota Tools">
+                <svg width="16" height="16" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
+                  <rect x="1" y="2" width="4" height="4" rx="1"/>
+                  <rect x="7" y="2" width="4" height="4" rx="1"/>
+                  <rect x="13" y="2" width="4" height="4" rx="1"/>
+                  <rect x="1" y="9" width="4" height="4" rx="1"/>
+                  <rect x="7" y="9" width="4" height="4" rx="1"/>
+                  <rect x="13" y="9" width="4" height="4" rx="1"/>
+                </svg>
+                <span id="quotaToolsNotifyDot" class="hidden" style="position:absolute;top:-3px;right:-3px;width:8px;height:8px;border-radius:999px;background:#ef4444;border:1.5px solid #15191f;"></span>
+              </button>
+              <div class="inventory-tool-tabs hidden" id="quotaToolsMenu" style="right:0;left:auto;">
+                <button type="button" class="quota-tool-btn active" data-qsub="quotas" aria-expanded="true">📊 TARGETS &amp; QUOTAS</button>
+                <button type="button" class="quota-tool-btn" data-qsub="summary" aria-expanded="false">📋 CI FOLLOW-UP SUMMARY <span id="quotaSummaryBadge" class="hidden" style="margin-left:4px;padding:1px 6px;border-radius:999px;background:rgba(41,38,29,0.22);color:#29261d;font-size:10.5px;font-weight:800;">0</span></button>
+                <button type="button" class="quota-tool-btn admin-only-el" data-qsub="calls" id="quotaCallsToolBtn" aria-expanded="false">📞 CI CALLS &amp; TEXTS</button>
+                <button type="button" class="quota-tool-btn hidden" data-qsub="audit" id="quotaAuditSubTabBtn" aria-expanded="false">🛡️ AUDIT &amp; RISK COMMAND <span id="quotaAuditBadge" class="hidden" style="margin-left:4px;padding:1px 6px;border-radius:999px;background:rgba(153,27,27,0.22);color:#7f1d1d;font-size:10.5px;font-weight:800;">0</span></button>
+              </div>
+            </div>
           </div>
           <div class="nav-type-checks inv-type-icons hidden" id="productTypeFilter">
             <label class="stock-view-option inv-type-icon selected" title="Cellphones" aria-label="Cellphones">
@@ -130,7 +181,7 @@
               <span aria-hidden="true">🎧</span>
             </label>
           </div>
-          <div class="inv-tools-wrap hidden" style="margin-bottom:0;">
+          <div id="invToolsWrap" class="inv-tools-wrap hidden" style="margin-bottom:0;">
             <button type="button" id="invToolsMenuBtn" class="grid-menu-btn inv-tools-icon-btn" aria-expanded="false" aria-controls="invToolsMenu" title="Inventory Tools" aria-label="Inventory Tools">
               <svg width="16" height="16" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
                 <rect x="1" y="2" width="4" height="4" rx="1"/>
@@ -159,6 +210,7 @@
       <nav class="tabs hidden" id="mainTabsMenu" role="tablist">
         <button type="button" class="tab active" data-tab="cashflow">CASH FLOW</button>
         <button type="button" class="tab" data-tab="inventory">INVENTORY</button>
+        <button type="button" class="tab hidden" data-tab="repos">REPO UNITS</button>
         <button type="button" class="tab" data-tab="sales">SALES</button>
         <button type="button" class="tab" data-tab="receivables">RECEIVABLES</button>
         <button type="button" class="tab" data-tab="quotas">TARGET &amp; QUOTA</button>
@@ -169,6 +221,9 @@
         <button type="button" class="tab" data-tab="staffPins">STAFF PINS</button>
       </nav>
     </div>
+
+    <!-- MANAGER TODAY'S ACTION ALERTS BANNER (ADMIN ONLY, ZERO-LAG IN-MEMORY) -->
+    <div id="adminActionAlertsBar" class="hidden" style="margin-bottom:10px;padding:8px 11px;border-radius:10px;background:linear-gradient(135deg,rgba(214,190,122,0.1),rgba(21,27,35,0.96));border:1px solid rgba(214,190,122,0.35);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"></div>
 
     <!-- TAB 1: INVENTORY -->
     <section id="tab-inventory" class="tab-panel card">
@@ -183,11 +238,13 @@
         <div class="inv-stockview-wrap">
           <select id="stockViewSelect" aria-label="Stock View" title="Stock View">
             <option value="available">Available phones</option>
+            <option value="deposited_repo">⏳ Deposited (Subject for Repo)</option>
             <option value="subject_phaseout">Subject to Phaseout (&lt; 3 mos)</option>
             <option value="phaseout">Phaseout / Do Not Reorder (incl. 0)</option>
             <option value="all">All products, incl. unavailable</option>
             <option value="unavailable">Unavailable</option>
             <option value="reorder">Reorder suggestions</option>
+            <option value="missing_cost" class="admin-only-el">⚠️ Missing Cost (₱0)</option>
           </select>
         </div>
 
@@ -227,6 +284,8 @@
                 <path fill="#fff" d="M14 2v6h6"/>
               </svg>
             </button>
+            <button type="button" id="openQrStickersBtn" class="secondary cf-apply-icon-btn" title="Print Unique QR Stickers (A4 / Thermal)" aria-label="Print QR Stickers" style="border-color:rgba(214,190,122,0.5);color:#dfd09b;">🏷️</button>
+            <button type="button" id="openQrScanCountBtn" class="secondary cf-apply-icon-btn" title="QR Physical Inventory Scan Count" aria-label="QR Scan Count" style="border-color:rgba(52,211,153,0.5);color:#86efac;">📷</button>
           </div>
         </div>
       </div>
@@ -760,51 +819,104 @@
       </div>
 
       <div id="tool-repo" class="sub-panel hidden">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-          <div>
-            <h3 style="margin:0;color:var(--gold-bright);">Repo Units &amp; Resale Pricing</h3>
-            <p class="muted small" style="margin:2px 0 0;">Web AB repo units with Current SRP matching, smooth 20% base markdown (no bracket cliffs), proportional monthly aging (max 3 mos), and Cashier Final Pricing flags.</p>
-          </div>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <div style="display:flex;gap:4px;align-items:center;">
-              <input type="search" id="repoSearchInput" placeholder="Search model, acct #, customer..." style="width:185px;padding:5px 8px;font-size:12px;" />
-              <button type="button" id="repoSearchBtn" class="secondary" style="padding:5px 9px;font-size:12px;" title="Search Repo Units">🔍 Search</button>
+        <div id="repoToolMount">
+          <div id="repoPricingPanel">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <div>
+                <h3 style="margin:0;color:var(--gold-bright);">Repo Units &amp; Resale Pricing</h3>
+                <p class="muted small" style="margin:2px 0 0;">Synced live from Web AB • Tap a brand or card to view units, Orig. Order #, &amp; resale income.</p>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <div style="display:flex;gap:4px;align-items:center;">
+                  <input type="search" id="repoSearchInput" placeholder="Search model, acct #, customer..." style="width:185px;padding:5px 8px;font-size:12px;" />
+                  <button type="button" id="repoSearchBtn" class="secondary" style="padding:5px 9px;font-size:12px;" title="Search Repo Units">🔍</button>
+                </div>
+                <select id="repoViewMode" style="width:auto;padding:5px 9px;font-size:12px;" title="Switch Repo layout">
+                  <option value="brands" selected>Group by Brand</option>
+                  <option value="flat">Product Cards</option>
+                  <option value="table">Detailed Table</option>
+                </select>
+                <select id="repoScopeFilter" style="width:auto;padding:5px 9px;font-size:12px;">
+                  <option value="THIS_MONTH">This Month</option>
+                  <option value="ALL_ACTIVE" selected>All Repos</option>
+                  <option value="MONTH">Pick Month...</option>
+                </select>
+                <input type="month" id="repoMonthInput" class="hidden" style="width:auto;padding:4px 7px;font-size:12px;" />
+                <select id="repoConfirmFilter" style="width:auto;padding:5px 9px;font-size:12px;" title="Filter by Physical Status">
+                  <option value="ACTIVE_VIEW" selected>📦 In Inv. &amp; 🆕 Review</option>
+                  <option value="IN_INVENTORY">📦 In Inventory Only</option>
+                  <option value="UNREVIEWED">🆕 Untagged / New Review</option>
+                  <option value="DAMAGED">⚠️ Damaged</option>
+                  <option value="SOLD">✅ Sold</option>
+                  <option value="ALL">All Statuses</option>
+                </select>
+                <button type="button" id="markRestSoldBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:var(--green);color:var(--green);font-weight:700;" title="Mark every remaining untagged repo in this view as Sold">✅ Mark Rest as Sold</button>
+                <input type="date" id="repoReportDate" aria-label="Repo report as of date" title="Repo PDF as of date" style="width:auto;padding:4px 6px;font-size:11.5px;min-height:30px;" />
+                <button type="button" id="downloadRepoDailyPdfBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:#bd3b32;color:#fca5a5;font-weight:700;" title="Download REPO UNITS Daily Inventory PDF (clearly marked Pre-Owned / Not Brand New)">🏷️ Repo Inv. PDF</button>
+                <button type="button" id="repoQrStickersBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:rgba(214,190,122,0.55);color:#dfd09b;font-weight:700;" title="Print unique QR stickers with Orig. Inst. Order # for Repo &amp; Deposited units">🏷️ QR Stickers</button>
+                <button type="button" id="repoQrScanBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:rgba(52,211,153,0.55);color:#86efac;font-weight:700;" title="Scan Repo QR stickers to verify units on hand or mark Sold">📷 Scan Count</button>
+              </div>
             </div>
-            <select id="repoScopeFilter" style="width:auto;padding:5px 9px;font-size:12px;">
-              <option value="THIS_MONTH">This Month</option>
-              <option value="ALL_ACTIVE" selected>All Active Repos</option>
-              <option value="MONTH">Pick Month...</option>
-            </select>
-            <input type="month" id="repoMonthInput" class="hidden" style="width:auto;padding:4px 7px;font-size:12px;" />
-            <select id="repoConfirmFilter" style="width:auto;padding:5px 9px;font-size:12px;" title="Filter by This-Month Confirmation">
-              <option value="ALL">All Status</option>
-              <option value="CONFIRMED">✓ Confirmed This Month</option>
-              <option value="UNCONFIRMED">Unconfirmed / Other</option>
-            </select>
-            <button type="button" id="copyRepoListBtn" class="secondary" style="padding:5px 10px;font-size:12px;">📋 Copy List</button>
-            <button type="button" id="downloadRepoPdfBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:var(--gold);color:var(--gold-bright);">📄 Download PDF</button>
+            <div id="repoPricingSummary" class="repo-chip-bar" style="margin-bottom:10px;"></div>
+            <div id="repoBrandGrid" class="brand-grid"></div>
+            <div id="repoTableWrap" class="table-wrap hidden">
+              <table class="data-table" id="repoPricingTable">
+                <thead>
+                  <tr>
+                    <th title="Tag units still in showcase or damaged; mark the rest as Sold">Showcase Status</th>
+                    <th>Branch</th>
+                    <th>Repo Date</th>
+                    <th>Orig. Inst. Order #</th>
+                    <th>Unit &amp; Customer</th>
+                    <th id="repoWebAmtTh">Web AB Amt</th>
+                    <th id="repoCiAmortTh" title="1-Month Amortization deducted from Credit Investigator Target Quota (click to reconcile)">Amort. (CI Ded.)</th>
+                    <th>Current New SRP</th>
+                    <th id="repoOldRuleTh">Old Rule Price</th>
+                    <th>Suggested Repo SRP</th>
+                    <th>Cash Price</th>
+                    <th id="repoGainLossTh" title="Projected Cash Resale Price (or ₱0 if Damaged) minus Original Unit Cost">Orig. Cost &amp; Gain/Loss</th>
+                    <th>Stage / Action</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+
+            <div id="repoDepositedSection" class="sub-panel" style="margin-top:14px;border-color:rgba(245,158,11,0.45);background:rgba(120,53,15,0.12);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+                <div>
+                  <h4 style="margin:0;color:#fbbf24;font-size:13.5px;">⏳ Deposited — Subject for Repo (This Month &amp; Next Month)</h4>
+                  <p class="small muted" style="margin:2px 0 0;">Units held on Web AB Deposits become Repo Units <strong>1 month</strong> after Deposit Date. Tap a Deposit Date below to set or update (synced across Owner &amp; Cashiers).</p>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <select id="repoDepositWindowFilter" style="width:auto;padding:5px 9px;font-size:12px;">
+                    <option value="SUBJECT_OR_PENDING" selected>Subject This/Next Mo (+ Needs Date)</option>
+                    <option value="DUE_THIS_NEXT">Subject This or Next Month Only</option>
+                    <option value="THIS_MONTH">Subject This Month Only</option>
+                    <option value="NEXT_MONTH">Subject Next Month Only</option>
+                    <option value="ALL">All Deposited Units</option>
+                  </select>
+                </div>
+              </div>
+              <div id="repoDepositedSummary" class="small muted" style="margin-bottom:8px;"></div>
+              <div class="table-wrap">
+                <table class="data-table" id="repoDepositedTable">
+                  <thead>
+                    <tr>
+                      <th>Branch</th>
+                      <th>Orig. Release &amp; Order #</th>
+                      <th>Unit &amp; Customer</th>
+                      <th title="Set exact date customer deposited the phone (1 month before Repo)">Deposit Date</th>
+                      <th>Repo Due &amp; Window</th>
+                      <th>Balance Due</th>
+                      <th>Projected Repo Resale</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
           </div>
-        </div>
-        <div id="repoPricingSummary" class="small muted" style="margin-bottom:10px;"></div>
-        <div class="table-wrap">
-          <table class="data-table" id="repoPricingTable">
-            <thead>
-              <tr>
-                <th title="Confirm this unit is a repo for this month">Confirm</th>
-                <th>Branch</th>
-                <th>Repo Date</th>
-                <th>Unit &amp; Account</th>
-                <th>Web AB Amt</th>
-                <th title="1-Month Amortization deducted from Credit Investigator Target Quota (click to reconcile)">Amort. (CI Ded.)</th>
-                <th>Current New SRP</th>
-                <th>Old Rule Price</th>
-                <th>Suggested Repo SRP</th>
-                <th>Cash Price</th>
-                <th>Stage / Action</th>
-              </tr>
-            </thead>
-            <tbody></tbody>
-          </table>
         </div>
       </div>
 
@@ -855,14 +967,6 @@
               <option value="Accessories">Accessories</option>
             </select>
           </div>
-        </div>
-
-        <div id="salesToolsBar" class="sales-tools-bar">
-          <button type="button" class="sales-tool-btn active" data-salestool="consolidated">CONSOLIDATED P&amp;L (REAL NET INCOME)</button>
-          <button type="button" class="secondary sales-tool-btn" data-salestool="summary">DAILY &amp; MONTHLY CASH</button>
-          <button type="button" class="secondary sales-tool-btn" data-salestool="rebates">REBATES &amp; PENALTIES</button>
-          <button type="button" class="secondary sales-tool-btn" data-salestool="charts">CHARTS (MONTHLY &amp; YEARLY)</button>
-          <button type="button" class="secondary sales-tool-btn" data-salestool="abcompare">AB WEB VS APP NET INCOME</button>
         </div>
 
         <div id="salesTool-summary" class="hidden">
@@ -941,6 +1045,10 @@
               </label>
               <button type="button" id="consInfoToggleBtn" class="secondary cf-apply-icon-btn" title="Show/Hide P&amp;L Details" aria-label="Show/Hide P&amp;L Details" aria-expanded="false">ℹ️</button>
               <button type="button" id="consFullYearBtn" class="secondary" style="padding:4px 9px;font-size:11.5px;min-height:0;" title="Toggle Consolidated P&amp;L between Month and Full Year">📆 Full Year</button>
+              <label class="restock-check-chip" title="Clamp corrupted Web AB unit costs on phones (&gt;= ₱2,500 above 45% margin, or cost &gt; net)" style="font-size:11px;padding:3px 8px;">
+                <input type="checkbox" id="salesOutlierGuardChk" checked />
+                <span>Guard Outliers</span>
+              </label>
             </div>
             <span id="consModeHint" class="small muted hidden">Showing Consolidated P&amp;L (Cash + Installment)</span>
           </div>
@@ -1209,6 +1317,41 @@
                 <tbody></tbody>
               </table>
             </div>
+
+            <div id="repoDepositedSection" class="sub-panel" style="margin-top:14px;border-color:rgba(245,158,11,0.45);background:rgba(120,53,15,0.12);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+                <div>
+                  <h4 style="margin:0;color:#fbbf24;font-size:13.5px;">⏳ Deposited — Subject for Repo (This Month &amp; Next Month)</h4>
+                  <p class="small muted" style="margin:2px 0 0;">Units held on Web AB Deposits become Repo Units <strong>1 month</strong> after Deposit Date. Tap a Deposit Date below to set or update (synced across Owner &amp; Cashiers).</p>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <select id="repoDepositWindowFilter" style="width:auto;padding:5px 9px;font-size:12px;">
+                    <option value="SUBJECT_OR_PENDING" selected>Subject This/Next Mo (+ Needs Date)</option>
+                    <option value="DUE_THIS_NEXT">Subject This or Next Month Only</option>
+                    <option value="THIS_MONTH">Subject This Month Only</option>
+                    <option value="NEXT_MONTH">Subject Next Month Only</option>
+                    <option value="ALL">All Deposited Units</option>
+                  </select>
+                </div>
+              </div>
+              <div id="repoDepositedSummary" class="small muted" style="margin-bottom:8px;"></div>
+              <div class="table-wrap">
+                <table class="data-table" id="repoDepositedTable">
+                  <thead>
+                    <tr>
+                      <th>Branch</th>
+                      <th>Orig. Release &amp; Order #</th>
+                      <th>Unit &amp; Customer</th>
+                      <th title="Set exact date customer deposited the phone (1 month before Repo)">Deposit Date</th>
+                      <th>Repo Due &amp; Window</th>
+                      <th>Balance Due</th>
+                      <th>Projected Repo Resale</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -1220,13 +1363,7 @@
         <h3 style="margin:0 0 8px;">Daily &amp; Monthly Cash Flow</h3>
 
         <div class="sales-controls-bar cf-controls-bar">
-          <div class="cf-ctrl-month">
-            <div style="display:flex;align-items:center;gap:2px;">
-              <button type="button" id="cfPrevMonthBtn" class="secondary" style="padding:3px 6px;font-size:12px;" title="Previous Month" aria-label="Previous Month">‹</button>
-              <input type="month" id="cfMonthInput" aria-label="Month" title="Month" style="width:auto;padding:3px 5px;font-size:11px;" />
-              <button type="button" id="cfNextMonthBtn" class="secondary" style="padding:3px 6px;font-size:12px;" title="Next Month" aria-label="Next Month">›</button>
-            </div>
-          </div>
+          <input type="hidden" id="cfMonthInput" />
           <div class="cf-ctrl-days" title="Date Range (click to pick from calendar)">
             <input type="date" id="cfStart" aria-label="Start Date" title="Start Date" style="width:auto;padding:3px 6px;font-size:11px;min-height:0;cursor:pointer;" />
             <span class="muted" style="font-size:11px;">–</span>
@@ -1235,7 +1372,9 @@
           <button type="button" id="cfOnlineAdjBtn" class="secondary" style="padding:3px 8px;font-size:11px;min-height:0;white-space:nowrap;" title="Adjust Online Payments (e.g., GCash downpayment not visible on franchise portal)">+ Online Adj.</button>
         </div>
 
-        <div class="sales-big-grid" id="cfKpiGrid" style="margin-bottom:14px;"></div>
+        <div class="sales-big-grid" id="cfKpiGrid" style="margin-bottom:12px;"></div>
+
+        <div class="grid-2" id="cfInsightsRow" style="margin-bottom:14px;"></div>
 
         <div class="sub-panel restock-section" style="margin-bottom:12px;">
           <div id="cfDailyToggle" class="restock-section-head">
@@ -1300,6 +1439,41 @@
                 <tbody></tbody>
               </table>
             </div>
+
+            <div id="repoDepositedSection" class="sub-panel" style="margin-top:14px;border-color:rgba(245,158,11,0.45);background:rgba(120,53,15,0.12);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+                <div>
+                  <h4 style="margin:0;color:#fbbf24;font-size:13.5px;">⏳ Deposited — Subject for Repo (This Month &amp; Next Month)</h4>
+                  <p class="small muted" style="margin:2px 0 0;">Units held on Web AB Deposits become Repo Units <strong>1 month</strong> after Deposit Date. Tap a Deposit Date below to set or update (synced across Owner &amp; Cashiers).</p>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <select id="repoDepositWindowFilter" style="width:auto;padding:5px 9px;font-size:12px;">
+                    <option value="SUBJECT_OR_PENDING" selected>Subject This/Next Mo (+ Needs Date)</option>
+                    <option value="DUE_THIS_NEXT">Subject This or Next Month Only</option>
+                    <option value="THIS_MONTH">Subject This Month Only</option>
+                    <option value="NEXT_MONTH">Subject Next Month Only</option>
+                    <option value="ALL">All Deposited Units</option>
+                  </select>
+                </div>
+              </div>
+              <div id="repoDepositedSummary" class="small muted" style="margin-bottom:8px;"></div>
+              <div class="table-wrap">
+                <table class="data-table" id="repoDepositedTable">
+                  <thead>
+                    <tr>
+                      <th>Branch</th>
+                      <th>Orig. Release &amp; Order #</th>
+                      <th>Unit &amp; Customer</th>
+                      <th title="Set exact date customer deposited the phone (1 month before Repo)">Deposit Date</th>
+                      <th>Repo Due &amp; Window</th>
+                      <th>Balance Due</th>
+                      <th>Projected Repo Resale</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -1321,12 +1495,6 @@
           </div>
         </div>
 
-        <div id="quotaSubTabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;border-bottom:1px solid var(--border-soft);padding-bottom:8px;">
-          <button type="button" class="q-subtab-btn active" data-qsub="quotas" style="padding:6px 12px;font-size:12px;min-height:0;">📊 Targets &amp; Quotas</button>
-          <button type="button" class="secondary q-subtab-btn" data-qsub="summary" style="padding:6px 12px;font-size:12px;min-height:0;">📋 CI Follow-Up Summary <span id="quotaSummaryBadge" class="hidden" style="margin-left:4px;padding:1px 6px;border-radius:999px;background:rgba(214,190,122,0.2);color:#dfd09b;font-size:10.5px;font-weight:700;">0</span></button>
-          <button type="button" class="secondary q-subtab-btn hidden" data-qsub="audit" id="quotaAuditSubTabBtn" style="padding:6px 12px;font-size:12px;min-height:0;">🛡️ Audit &amp; Risk Command <span id="quotaAuditBadge" class="hidden" style="margin-left:4px;padding:1px 6px;border-radius:999px;background:rgba(226,154,154,0.22);color:#e29a9a;font-size:10.5px;font-weight:700;">0</span></button>
-        </div>
-
         <div id="quotaSubViewQuotas">
           <div id="quotaSummaryWrap" class="hidden" style="margin-bottom:10px;">
             <button type="button" id="quotaSummaryToggleBtn" class="secondary" style="width:100%;display:flex;justify-content:space-between;align-items:center;padding:7px 11px;font-size:12px;text-align:left;">
@@ -1338,6 +1506,9 @@
           <div id="quotaBranchCards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;"></div>
         </div>
         <div id="quotaSubViewSummary" class="hidden"></div>
+        <div id="quotaSubViewCalls" class="hidden">
+          <div id="adminCallSummaryPanel" style="margin-bottom:12px;"></div>
+        </div>
         <div id="quotaSubViewAudit" class="hidden"></div>
       </div>
     </section>
@@ -1393,6 +1564,31 @@
                 <th>Past-Due Balance</th>
                 <th>Required Allowance</th>
                 <th>Risk Management Action</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="sub-panel" id="receivablesHealthPanel" style="margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <h3 style="margin:0;">Collection Efficiency, First-Payment Default (FPD) &amp; Repo Loss Calibration</h3>
+            <p class="muted small" style="margin:3px 0 0;">Measures recent releases (35–120d) with 0 payments, monthly collection efficiency vs. expected amortizations, and actual repo recovery loss vs. the 5% reserve.</p>
+          </div>
+          <div id="receivablesRepoCalibBadge" class="badge badge-warn" style="font-size:11.5px;"></div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="receivablesHealthTable">
+            <thead>
+              <tr>
+                <th>Branch</th>
+                <th>Recent Cohort (35–120d)</th>
+                <th>1st-Payment Defaults (FPD)</th>
+                <th>Collection Efficiency (Mo)</th>
+                <th>Active Repos</th>
+                <th>Repo Balance vs. Resale Loss</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -1485,18 +1681,42 @@
               <input type="date" id="finEnd" style="width:auto;" />
             </div>
             <button type="button" id="refreshFinanceBtn">APPLY DATES</button>
+            <div class="download-actions" aria-label="Download financial report">
+              <button type="button" id="finPdfBtn" class="download-icon" title="Download Executive P&amp;L &amp; Balance Sheet PDF" aria-label="Download Financial PDF">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="#bd3b32" d="M4 2h11l5 5v15H4z"/>
+                  <path fill="#fff" d="M14 2v6h6"/>
+                  <text x="5.5" y="17" fill="#fff" font-size="6.5" font-family="Arial" font-weight="700">PDF</text>
+                </svg>
+                <span>PDF</span>
+              </button>
+              <button type="button" id="finExcelBtn" class="download-icon admin-only-el" title="Download Full Financial Excel Pack" aria-label="Download Financial Excel">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="#1f7244" d="M4 2h11l5 5v15H4z"/>
+                  <path fill="#fff" d="M14 2v6h6"/>
+                  <text x="5" y="17" fill="#fff" font-size="6" font-family="Arial" font-weight="700">XLS</text>
+                </svg>
+                <span>EXCEL</span>
+              </button>
+            </div>
           </div>
         </div>
 
         <div class="summary-grid" id="financeKpiGrid" style="grid-template-columns:repeat(4,minmax(0,1fr));"></div>
       </div>
 
+      <div class="grid-2" id="financeExecGrid" style="margin-bottom:14px;">
+        <div class="sub-panel" id="financeBalanceSheetCard"></div>
+        <div class="sub-panel" id="financeBreakEvenCard"></div>
+      </div>
+
       <div class="sub-panel" id="financeIncomeStatementCard" style="margin-bottom:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
           <div>
-            <h3 style="margin:0;">Comparative Income Statement (Proper P&amp;L vs AB Web Dashboard)</h3>
-            <p class="muted small" style="margin:3px 0 0;">Separates true Sales Revenue, COGS, Financing Income, and Expenses—and spots why AB Web's "Gross Sales" differs (Cash Inflow vs Revenue).</p>
+            <h3 style="margin:0;">Unified Consolidated P&amp;L vs. AB Web (Click Any Row to Audit)</h3>
+            <p class="muted small" style="margin:3px 0 0;">Synced with Sales Consolidated P&amp;L (Accrual &amp; Cash-Interest Rebate methods) and highlights why AB Web "Gross Sales" differs.</p>
           </div>
+          <button type="button" id="finOpenSalesBtn" class="secondary" style="padding:5px 10px;font-size:11.5px;min-height:0;">Open Annual &amp; Charts in Sales ↗</button>
         </div>
         <div id="financeAnalysisNote" class="sub-panel" style="padding:10px 12px;margin-bottom:10px;font-size:12px;border-left:3px solid var(--gold);"></div>
         <div class="table-wrap">
@@ -1535,13 +1755,21 @@
         </div>
 
         <div class="sub-panel">
-          <h3>Expenses by Category</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <h3 style="margin:0;">Expenses by Category &amp; Prior-Period Variance</h3>
+            <span class="small muted">Click any row to inspect vouchers</span>
+          </div>
           <div class="table-wrap">
             <table class="data-table" id="financeExpenseTypeTable">
               <thead>
                 <tr>
-                  <th>Expense Type</th>
-                  <th>Total Amount</th>
+                  <th>Expense Category</th>
+                  <th>Molave</th>
+                  <th>Tambulig</th>
+                  <th>Bonifacio</th>
+                  <th>Total</th>
+                  <th>Prior Period</th>
+                  <th>Change / % GP</th>
                 </tr>
               </thead>
               <tbody></tbody>
@@ -1610,6 +1838,13 @@
               <tbody></tbody>
             </table>
           </div>
+          <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button" id="downloadFullBackupBtn" class="secondary" style="border-color:var(--gold);color:var(--gold-bright);font-weight:700;">💾 Download Full Off-Web-AB Backup (.json)</button>
+            <button type="button" id="linkBackupFolderBtn" class="secondary" style="border-color:#60a5fa;color:#93c5fd;font-weight:700;" title="Select a local PC or OneDrive folder to auto-save backups every 5 minutes">📁 Link Auto-Backup Folder (PC/OneDrive)</button>
+            <button type="button" id="unlinkBackupFolderBtn" class="secondary hidden" style="padding:5px 9px;font-size:11px;" title="Disconnect auto-backup folder">✕ Unlink</button>
+            <span id="backupDownloadMsg" class="small muted"></span>
+            <span id="backupFolderStatus" class="small muted" style="width:100%;"></span>
+          </div>
         </div>
 
         <div class="sub-panel">
@@ -1638,6 +1873,7 @@
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <select id="catProductType" style="width:auto;padding:6px 10px;font-size:12px;">
               <option value="Cellphones">Cellphones</option>
+              <option value="REPO">Repo Units</option>
               <option value="Accessories">Accessories</option>
               <option value="ALL">All Products</option>
             </select>
@@ -1811,6 +2047,11 @@
         <div id="staffPinsMsg" class="status-msg" style="margin-top:10px;"></div>
       </div>
     </section>
+
+    <!-- TAB 9: REPO UNITS (DEDICATED CASHIER & STAFF TRIAGE TAB) -->
+    <section id="tab-repos" class="tab-panel card">
+      <div class="sub-panel" id="repoTabMount"></div>
+    </section>
     </div>
   </div>
 
@@ -1819,6 +2060,10 @@
     <button type="button" class="mnav-btn active" data-tab="inventory">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
       <span>Inventory</span>
+    </button>
+    <button type="button" class="mnav-btn hidden" data-tab="repos">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+      <span>Repo Units</span>
     </button>
     <button type="button" class="mnav-btn" data-tab="catalogs">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
@@ -1978,8 +2223,10 @@
           <button type="button" id="closeQuotaFollowUpBtn" class="secondary" style="padding:5px 10px;">✕</button>
         </div>
       </div>
-      <div style="margin-bottom:8px;">
-        <input type="text" id="quotaFollowUpSearch" placeholder="Search customer name, barangay, account #..." style="width:100%;padding:6px 9px;font-size:12px;" />
+      <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+        <input type="search" id="quotaFollowUpSearch" placeholder="Search name, order/acct #, contact #, barangay..." style="flex:1;min-width:0;padding:6px 9px;font-size:12px;" />
+        <button type="button" id="quotaFollowUpSearchBtn" class="secondary" style="padding:6px 10px;font-size:11.5px;min-height:0;flex-shrink:0;" title="Search Aged Accounts">🔍 Search</button>
+        <button type="button" id="quotaFollowUpClearSearchBtn" class="secondary hidden" style="padding:6px 8px;font-size:11.5px;min-height:0;flex-shrink:0;" title="Clear Search">✕</button>
       </div>
       <div id="quotaFollowUpAgingPills" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;"></div>
       <div id="quotaFollowUpActionHeader" style="margin-bottom:8px;padding:9px 11px;border-radius:8px;background:#151b23;border:1px solid #28313e;border-left:3px solid #b89446;"></div>
@@ -1998,6 +2245,11 @@
         <button type="button" id="closeQuotaDrillBtn" class="secondary" style="padding:5px 10px;">✕</button>
       </div>
       <div id="quotaDrillFormula" style="margin-bottom:8px;padding:9px 11px;border-radius:8px;background:#151b23;border:1px solid #28313e;border-left:3px solid #b89446;font-size:11.5px;color:#cbd5e1;line-height:1.45;"></div>
+      <div id="quotaDrillSearchWrap" class="hidden" style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+        <input type="search" id="quotaDrillSearch" placeholder="Search name, order/acct #, contact #..." style="flex:1;min-width:0;padding:6px 9px;font-size:12px;" />
+        <button type="button" id="quotaDrillSearchBtn" class="secondary" style="padding:6px 10px;font-size:11.5px;min-height:0;flex-shrink:0;" title="Search Accounts">🔍 Search</button>
+        <button type="button" id="quotaDrillClearSearchBtn" class="secondary hidden" style="padding:6px 8px;font-size:11.5px;min-height:0;flex-shrink:0;" title="Clear Search">✕</button>
+      </div>
       <div id="quotaDrillBody" class="table-wrap" style="max-height:60vh;overflow-y:auto;"></div>
     </div>
   </div>
@@ -2016,6 +2268,282 @@
         </div>
       </div>
       <div id="quotaPreviewPoster" style="background:#11161d;color:#f8fafc;border-radius:14px;padding:20px 18px;border:1px solid #2b3441;box-shadow:0 12px 30px rgba(0,0,0,0.45);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;"></div>
+    </div>
+  </div>
+
+  <!-- FINAL MONTHLY QUOTA REPORT MODAL (MOBILE FULL-SCREEN SCREENSHOT READY) -->
+  <div id="quotaFinalReportModal" class="calc-modal qfr-modal hidden" role="dialog" aria-modal="true" aria-label="Final Monthly Quota Report">
+    <div class="qfr-shell">
+      <div id="qfrControlsBar" class="qfr-controls-bar">
+        <div class="qfr-nav-row">
+          <div class="qfr-month-nav">
+            <button type="button" id="qfrPrevMonthBtn" class="secondary qfr-icon-btn" title="Previous Month" aria-label="Previous Month">‹</button>
+            <span id="qfrMonthLabel" class="qfr-month-label">Month</span>
+            <button type="button" id="qfrNextMonthBtn" class="secondary qfr-icon-btn" title="Next Month" aria-label="Next Month">›</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" id="qfrCleanToggleBtn" class="secondary qfr-action-btn" title="Hide controls for full-screen mobile screenshot">📸 Screenshot View</button>
+            <button type="button" id="closeQuotaFinalReportBtn" class="secondary qfr-icon-btn" title="Close" aria-label="Close">✕</button>
+          </div>
+        </div>
+        <div id="qfrBranchTabs" class="qfr-branch-tabs"></div>
+      </div>
+      <button type="button" id="qfrExitCleanBtn" class="qfr-exit-clean-btn hidden" title="Show Controls">✕ Show Controls</button>
+      <div id="quotaFinalReportCard" class="qfr-card"></div>
+    </div>
+  </div>
+
+  <!-- END-OF-DAY CLOSING CARD MODAL (MOBILE FULL-SCREEN SCREENSHOT READY) -->
+  <div id="eodClosingModal" class="calc-modal qfr-modal hidden" role="dialog" aria-modal="true" aria-label="End-of-Day Closing Card">
+    <div class="qfr-shell">
+      <div id="eodControlsBar" class="qfr-controls-bar">
+        <div class="qfr-nav-row">
+          <div class="qfr-month-nav">
+            <button type="button" id="eodPrevDayBtn" class="secondary qfr-icon-btn" title="Previous Day" aria-label="Previous Day">‹</button>
+            <span id="eodDateLabel" class="qfr-month-label">Today</span>
+            <button type="button" id="eodNextDayBtn" class="secondary qfr-icon-btn" title="Next Day" aria-label="Next Day">›</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" id="eodCleanToggleBtn" class="secondary qfr-action-btn" title="Hide controls for full-screen mobile screenshot">📸 Screenshot View</button>
+            <button type="button" id="closeEodClosingBtn" class="secondary qfr-icon-btn" title="Close" aria-label="Close">✕</button>
+          </div>
+        </div>
+        <div id="eodBranchTabs" class="qfr-branch-tabs"></div>
+      </div>
+      <button type="button" id="eodExitCleanBtn" class="qfr-exit-clean-btn hidden" title="Show Controls">✕ Show Controls</button>
+      <div id="eodClosingCard" class="qfr-card"></div>
+    </div>
+  </div>
+
+  <!-- SYNC HEALTH & FORCE LIVE SYNC MODAL -->
+  <div id="syncHealthModal" class="calc-modal hidden" role="dialog" aria-modal="true" aria-label="Sync Health Status">
+    <div class="calc-modal-sheet" style="max-width:440px;background:#11161d;border:1px solid #2b3545;padding:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 style="margin:0;color:var(--gold-bright);font-size:15px;">⚡ Live Sync Health</h3>
+        <button type="button" id="closeSyncHealthBtn" class="secondary" style="padding:4px 10px;font-size:12px;min-height:0;">✕</button>
+      </div>
+      <div id="syncHealthBody" style="display:grid;gap:8px;font-size:12px;"></div>
+      <div style="display:flex;gap:8px;margin-top:12px;">
+        <button type="button" id="forceLiveSyncNowBtn" style="flex:1;padding:9px 12px;font-size:12.5px;font-weight:800;">🔄 Force Live Sync Now</button>
+      </div>
+      <div id="syncHealthActionMsg" class="small muted" style="margin-top:6px;text-align:center;"></div>
+    </div>
+  </div>
+
+  <!-- QR STICKER PRINT MODAL (SIGNED BATCHES, VOID REGISTRY, A4 & THERMAL) -->
+  <div id="qrStickerModal" class="calc-modal hidden" role="dialog" aria-modal="true" aria-label="Print QR Inventory Stickers">
+    <div class="calc-modal-sheet" style="max-width:710px;background:#11161d;border:1px solid #2b3545;padding:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <div>
+          <h3 style="margin:0;color:var(--gold-bright);font-size:15.5px;">🏷️ Signed QR Inventory Stickers</h3>
+          <div class="small muted">Cryptographically signed, branch-locked &amp; tracked in Cloudflare D1</div>
+        </div>
+        <button type="button" id="closeQrStickerModalBtn" class="secondary" style="padding:5px 10px;font-size:12px;min-height:0;">✕</button>
+      </div>
+
+      <div id="qrStickerViewTabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+        <button type="button" class="secondary qr-sv-tab active" data-qsv="print" style="padding:5px 10px;font-size:11.5px;min-height:0;">🖨️ Print Stickers</button>
+        <button type="button" class="secondary qr-sv-tab" data-qsv="batches" style="padding:5px 10px;font-size:11.5px;min-height:0;">🛡️ Batches &amp; Void</button>
+        <button type="button" class="secondary qr-sv-tab" data-qsv="rules" style="padding:5px 10px;font-size:11.5px;min-height:0;">⚙️ Security Rules</button>
+      </div>
+
+      <div id="qrStickerPinLockBanner" class="hidden" style="padding:10px 12px;border-radius:10px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.45);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div style="font-size:11.5px;color:#fde68a;font-weight:700;">🔒 Printing &amp; voiding QR stickers is locked to Owner PIN to prevent spare/fake stickers.</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" id="qrUnlockPrintPinBtn" style="padding:5px 10px;font-size:11.5px;font-weight:800;min-height:0;">🔑 Unlock with Owner PIN</button>
+          <button type="button" id="qrSwitchToScannerBtn" class="secondary" style="padding:5px 10px;font-size:11.5px;min-height:0;color:#86efac;border-color:rgba(52,211,153,0.5);">📷 Open Scanner Instead</button>
+        </div>
+      </div>
+
+      <div id="qrStickerPrintView">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:10px;">
+          <div>
+            <label class="small muted" for="qrStickerScopeSelect">ITEM GROUP</label>
+            <select id="qrStickerScopeSelect" style="width:100%;padding:6px 8px;font-size:12px;">
+              <option value="repo">🟠 Repo Units (In Inv.)</option>
+              <option value="brandnew">📱 Brand New Cellphones</option>
+              <option value="deposited">⏳ Deposited Units</option>
+              <option value="accessories">🎧 Accessories</option>
+            </select>
+          </div>
+          <div>
+            <label class="small muted" for="qrStickerFormatSelect">LABEL FORMAT</label>
+            <select id="qrStickerFormatSelect" style="width:100%;padding:6px 8px;font-size:12px;">
+              <option value="a4">A4 Sticker Sheet (24/page)</option>
+              <option value="40x30">Thermal Roll (40×30 mm)</option>
+              <option value="50x30">Thermal Roll (50×30 mm)</option>
+            </select>
+          </div>
+          <div>
+            <label class="small muted" for="qrStickerModeSelect">STICKER MODE</label>
+            <select id="qrStickerModeSelect" style="width:100%;padding:6px 8px;font-size:12px;">
+              <option value="unique">1 Unique Signed QR / Unit</option>
+              <option value="shelf">1 Shelf QR / Model (Accessories Only)</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+          <input type="search" id="qrStickerSearchInput" placeholder="Filter model, brand, branch, or Orig. Inst. Order #..." style="flex:1;min-width:150px;padding:6px 9px;font-size:12px;" />
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:#cbd5e1;margin:0;cursor:pointer;">
+            <input type="checkbox" id="qrStickerSelectAllChk" checked style="margin:0;" />
+            <span>All</span>
+          </label>
+          <button type="button" id="qrQtyRemainingBtn" class="secondary" style="padding:4px 8px;font-size:11px;min-height:0;border-color:rgba(52,211,153,0.5);color:#86efac;" title="Set quantity to only Stock minus Active already-printed QRs">✨ Unprinted Only</button>
+          <button type="button" id="qrQtyFullBtn" class="secondary" style="padding:4px 8px;font-size:11px;min-height:0;" title="Reset quantity to full Web AB stock">Full Stock</button>
+          <span id="qrStickerCountMeta" class="small" style="color:#dfd09b;font-weight:700;">0 stickers</span>
+        </div>
+        <div id="qrSupersedeOldWrap" class="hidden" style="margin-bottom:8px;padding:6px 9px;border-radius:8px;background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.3);font-size:11.5px;">
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:#fde68a;">
+            <input type="checkbox" id="qrSupersedeOldChk" style="margin:0;" />
+            <span>Invalidate previous Repo/Deposited sticker(s) for re-printed units (blocks old peeled QRs!)</span>
+          </label>
+        </div>
+        <div id="qrStickerItemList" style="max-height:40vh;overflow-y:auto;border:1px solid #243040;border-radius:9px;padding:6px;background:#0d1218;display:grid;gap:4px;"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;">
+          <span id="qrStickerStatusMsg" class="small muted"></span>
+          <button type="button" id="qrGeneratePdfBtn" style="padding:8px 16px;font-size:12.5px;font-weight:800;">📄 Register Batch &amp; Download PDF</button>
+        </div>
+      </div>
+
+      <div id="qrStickerBatchesView" class="hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+          <div class="small muted">Jammed printer or lost sheet? Void the entire batch or only a serial range (e.g., #4–#6).</div>
+          <button type="button" id="qrRefreshRegistryBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;">🔄 Sync D1</button>
+        </div>
+        <div id="qrBatchHistoryList" style="max-height:52vh;overflow-y:auto;border:1px solid #243040;border-radius:9px;padding:6px;background:#0d1218;display:grid;gap:6px;"></div>
+      </div>
+
+      <div id="qrStickerRulesView" class="hidden">
+        <div style="display:grid;gap:8px;background:#0d1218;border:1px solid #243040;border-radius:10px;padding:12px;">
+          <label style="display:flex;align-items:flex-start;gap:8px;margin:0;cursor:pointer;font-size:12px;color:#e2e8f0;">
+            <input type="checkbox" id="qrRuleLockPrintChk" style="margin-top:2px;" />
+            <span><strong>🔑 Lock Printing &amp; Voiding to Owner PIN</strong><br><span class="small muted">Cashiers/CI can scan anytime, but cannot print spare stickers without Owner PIN.</span></span>
+          </label>
+          <label style="display:flex;align-items:flex-start;gap:8px;margin:0;cursor:pointer;font-size:12px;color:#e2e8f0;">
+            <input type="checkbox" id="qrRuleBranchLockChk" style="margin-top:2px;" />
+            <span><strong>📍 Branch-Lock Brand New &amp; Accessory QRs</strong><br><span class="small muted">Rejects Molave stickers if scanned in Tambulig/Bonifacio (same protection as Repo).</span></span>
+          </label>
+          <label style="display:flex;align-items:flex-start;gap:8px;margin:0;cursor:pointer;font-size:12px;color:#e2e8f0;">
+            <input type="checkbox" id="qrRuleSpotCheckChk" style="margin-top:2px;" />
+            <span><strong>🎯 Random Physical Box / IMEI Spot-Check</strong><br><span class="small muted">System randomly challenges 2–3 scanned boxes per count so staff cannot scan empty boxes.</span></span>
+          </label>
+          <label style="display:flex;align-items:flex-start;gap:8px;margin:0;cursor:pointer;font-size:12px;color:#e2e8f0;">
+            <input type="checkbox" id="qrRuleStrictSignedChk" style="margin-top:2px;" />
+            <span><strong>🔒 Strict Signed-Only Mode (Block Legacy Unsigned QRs)</strong><br><span class="small muted">Turn ON after replacing all old unsigned stickers; blocks self-made v1 QR codes.</span></span>
+          </label>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;flex-wrap:wrap;">
+            <span id="qrRulesStatusMsg" class="small muted"></span>
+            <button type="button" id="qrSaveRulesBtn" style="padding:7px 14px;font-size:12px;font-weight:800;">💾 Save Security Rules to D1</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- QR PHYSICAL INVENTORY SCANNER MODAL (CAMERA + USB/BLUETOOTH + LIVE D1 SYNC) -->
+  <div id="qrScanModal" class="calc-modal hidden" role="dialog" aria-modal="true" aria-label="QR Physical Inventory Scanner">
+    <div class="calc-modal-sheet" style="max-width:740px;background:#11161d;border:1px solid #2b3545;padding:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <div style="min-width:0;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3 style="margin:0;color:#86efac;font-size:15.5px;">📷 QR Physical Inventory Scanner</h3>
+            <span id="qrScanCloudPill" style="font-size:10px;font-weight:800;padding:2px 7px;border-radius:999px;background:rgba(56,189,248,0.16);border:1px solid rgba(56,189,248,0.45);color:#7dd3fc;">☁️ D1 Sync</span>
+          </div>
+          <div id="qrScanBranchSub" class="small muted">Scan QR stickers with Phone Camera or USB/Bluetooth Scanner</div>
+        </div>
+        <button type="button" id="closeQrScanModalBtn" class="secondary" style="padding:5px 10px;font-size:12px;min-height:0;">✕</button>
+      </div>
+
+      <div id="qrScanViewTabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+        <button type="button" class="secondary qr-sm-tab active" data-qrm="scanner" style="padding:5px 10px;font-size:11.5px;min-height:0;">📷 Live Count</button>
+        <button type="button" class="secondary qr-sm-tab" data-qrm="alerts" id="qrAlertsViewTabBtn" style="padding:5px 10px;font-size:11.5px;min-height:0;">🚨 Security Log</button>
+        <button type="button" class="secondary qr-sm-tab" data-qrm="history" style="padding:5px 10px;font-size:11.5px;min-height:0;">📜 Audit History</button>
+      </div>
+
+      <div id="qrScanMainView">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:10px;">
+          <div>
+            <label class="small muted" for="qrScanScopeSelect">COUNT SCOPE</label>
+            <select id="qrScanScopeSelect" style="width:100%;padding:6px 8px;font-size:12px;">
+              <option value="repo">🟠 Repo Units (In Inv.)</option>
+              <option value="brandnew">📱 Brand New Cellphones</option>
+              <option value="deposited">⏳ Deposited Units</option>
+              <option value="accessories">🎧 Accessories</option>
+            </select>
+          </div>
+          <div>
+            <label class="small muted" for="qrScanActionMode">SCAN ACTION</label>
+            <select id="qrScanActionMode" style="width:100%;padding:6px 8px;font-size:12px;">
+              <option value="count">📋 Verify On-Hand Count</option>
+              <option value="mark_sold">✅ Quick Mark Repo as Sold</option>
+            </select>
+          </div>
+          <div style="display:flex;align-items:flex-end;gap:6px;">
+            <button type="button" id="qrToggleCameraBtn" style="flex:1;padding:7px 10px;font-size:12px;font-weight:800;">📷 Start Camera</button>
+          </div>
+        </div>
+
+        <div id="qrCameraWrap" class="hidden" style="position:relative;margin-bottom:10px;border-radius:12px;overflow:hidden;border:1.5px solid rgba(52,211,153,0.55);background:#000;max-height:260px;">
+          <video id="qrCameraVideo" playsinline muted style="width:100%;max-height:260px;object-fit:cover;display:block;"></video>
+          <div style="position:absolute;inset:0;pointer-events:none;display:flex;align-items:center;justify-content:center;">
+            <div style="width:168px;height:168px;border:2.5px solid #4ade80;border-radius:14px;box-shadow:0 0 0 9999px rgba(0,0,0,0.38);"></div>
+          </div>
+          <canvas id="qrCameraCanvas" class="hidden"></canvas>
+        </div>
+
+        <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+          <input type="text" id="qrScanManualInput" placeholder="USB/Bluetooth scanner auto-reads here (or paste QR code &amp; press Enter)..." autocomplete="off" style="flex:1;padding:7px 10px;font-size:12px;" />
+          <button type="button" id="qrScanManualSubmitBtn" class="secondary" style="padding:7px 12px;font-size:12px;">Verify</button>
+        </div>
+
+        <div id="qrScanFeedbackBanner" class="hidden" style="padding:8px 11px;border-radius:9px;margin-bottom:8px;font-size:12px;font-weight:700;"></div>
+        <div id="qrScanFeedbackAction" class="hidden" style="margin-bottom:8px;"></div>
+
+        <div id="qrSpotCheckBanner" class="hidden" style="padding:10px 12px;border-radius:10px;margin-bottom:10px;background:rgba(214,190,122,0.12);border:1.5px solid rgba(214,190,122,0.65);">
+          <div style="font-size:11.5px;font-weight:900;color:#f3e2a2;margin-bottom:4px;">🎯 RANDOM PHYSICAL BOX SPOT-CHECK (ANTI-EMPTY-BOX SECURITY)</div>
+          <div id="qrSpotCheckTargetText" style="font-size:12px;color:#f8fafc;margin-bottom:7px;"></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <input type="text" id="qrSpotCheckImeiInput" placeholder="Last 4 digits of IMEI / Seal note..." maxlength="24" style="flex:1;min-width:140px;padding:6px 8px;font-size:12px;" />
+            <button type="button" id="qrSpotCheckPassBtn" style="padding:6px 10px;font-size:11.5px;font-weight:800;min-height:0;">✅ Verified Phone Inside</button>
+            <button type="button" id="qrSpotCheckFailBtn" class="secondary" style="padding:6px 10px;font-size:11.5px;min-height:0;border-color:rgba(248,113,113,0.65);color:#fca5a5;">⚠️ Empty / Damaged</button>
+          </div>
+        </div>
+
+        <div id="qrScanKpiRow" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px;"></div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+          <div id="qrScanFilterTabs" style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button type="button" class="secondary qr-scan-ftab active" data-qrf="missing" style="padding:4px 9px;font-size:11px;min-height:0;">❌ Not Scanned</button>
+            <button type="button" class="secondary qr-scan-ftab" data-qrf="verified" style="padding:4px 9px;font-size:11px;min-height:0;">✅ Verified</button>
+            <button type="button" class="secondary qr-scan-ftab" data-qrf="issues" style="padding:4px 9px;font-size:11px;min-height:0;">⚠️ Mismatches</button>
+            <button type="button" class="secondary qr-scan-ftab" data-qrf="all" style="padding:4px 9px;font-size:11px;min-height:0;">All</button>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button type="button" id="qrSpotCheckNowBtn" class="secondary" style="padding:4px 8px;font-size:11px;min-height:0;border-color:rgba(214,190,122,0.5);color:#f3e2a2;" title="Challenge a random verified box right now">🎯 Spot-Check</button>
+            <button type="button" id="qrFinalizeAuditBtn" style="padding:4px 10px;font-size:11.5px;font-weight:800;min-height:0;" title="Save finalized audit snapshot to Cloudflare D1 & download Audit PDF">🔒 Finalize &amp; PDF</button>
+            <button type="button" id="qrExportAuditPdfBtn" class="secondary" style="padding:4px 9px;font-size:11.5px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;">📄 PDF</button>
+            <button type="button" id="qrResetScanBtn" class="secondary" style="padding:4px 9px;font-size:11.5px;min-height:0;">🔄 Reset</button>
+          </div>
+        </div>
+
+        <div id="qrScanListWrap" style="max-height:36vh;overflow-y:auto;border:1px solid #243040;border-radius:9px;padding:6px;background:#0d1218;display:grid;gap:5px;"></div>
+      </div>
+
+      <div id="qrScanAlertsView" class="hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+          <div class="small muted">Voided sticker scans, tampered signatures, wrong-branch attempts, empty-box flags &amp; mid-audit resets.</div>
+          <button type="button" id="qrClearAlertsBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;">Clear Alerts (Owner PIN)</button>
+        </div>
+        <div id="qrSecurityAlertsList" style="max-height:52vh;overflow-y:auto;border:1px solid #243040;border-radius:9px;padding:6px;background:#0d1218;display:grid;gap:6px;"></div>
+      </div>
+
+      <div id="qrScanHistoryView" class="hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <div class="small muted">Finalized &amp; signed-off physical audits archived in Cloudflare D1.</div>
+          <button type="button" id="qrRefreshHistoryBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;">🔄 Refresh</button>
+        </div>
+        <div id="qrAuditHistoryList" style="max-height:52vh;overflow-y:auto;border:1px solid #243040;border-radius:9px;padding:6px;background:#0d1218;display:grid;gap:6px;"></div>
+      </div>
     </div>
   </div>
 
@@ -2147,6 +2675,24 @@
     </div>
   </div>
 
+  <!-- REPO PRODUCT CARD UNIT DETAILS & TRIAGE MODAL -->
+  <div id="repoUnitDetailModal" class="calc-modal hidden" role="dialog" aria-modal="true" aria-labelledby="repoUnitModalTitle">
+    <div class="calc-modal-sheet" style="max-width:760px;">
+      <div class="calc-modal-head">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+          <div id="repoUnitModalThumb" style="flex-shrink:0;"></div>
+          <div style="min-width:0;">
+            <h3 id="repoUnitModalTitle" style="margin:0;color:var(--gold-bright);">Repo Units</h3>
+            <div id="repoUnitModalSub" class="small muted"></div>
+          </div>
+        </div>
+        <button type="button" id="closeRepoUnitModalBtn" class="secondary" style="padding:6px 12px;">✕</button>
+      </div>
+      <div id="repoUnitModalIncome" class="sub-panel" style="padding:8px 12px;margin-bottom:10px;border-left:3px solid var(--green);background:rgba(34,197,94,0.08);"></div>
+      <div id="repoUnitModalBody" style="max-height:62vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:2px;"></div>
+    </div>
+  </div>
+
   <!-- SALES LINE-ITEM AUDIT DRILL-DOWN MODAL -->
   <div id="salesDrilldownModal" class="calc-modal hidden" role="dialog" aria-modal="true">
     <div class="calc-modal-sheet" style="max-width:920px;">
@@ -2167,6 +2713,8 @@
     </div>
   </div>
 
-  <script>window.AB_PORTAL_MODE="staff";</script><script src="../app.js?v=1796819199012"></script>
+  <script src="../math-core.js?v=1798303459966"></script>
+  <script>window.AB_PORTAL_MODE="staff";</script><script src="../app.js?v=1798303459966"></script>
+  <script defer src="../qr-inventory.js?v=1798303459966"></script>
 </body>
 </html>
