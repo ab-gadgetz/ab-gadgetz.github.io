@@ -1144,18 +1144,18 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
       instPool.get(k).push(idx);
     });
     const unmatchedInstRows = [];
-    for (let page = 1; page <= 150; page++) {
+    for (let page = 1; page <= 250; page++) {
       const r = await fetch(`${PORTAL_BASE}/panel/installments?page=${page}`, { headers: { Cookie: cookieHeader(jar) } });
       if (!r.ok) break;
       const html = await r.text();
       let rows = 0;
-      let olderThanCutoff = false;
+      let oldRowsOnPage = 0;
       for (const tr of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
         const tds = extractCells(tr[1]);
         if (tds.length < 8 || !/^\d{4}-\d{2}-\d{2}/.test(tds[0])) continue;
         rows++;
         const saleDate = tds[0].slice(0, 10);
-        if (saleDate < cutoff14) { olderThanCutoff = true; continue; }
+        if (saleDate < cutoff14) { oldRowsOnPage++; continue; }
         const branchId = brByUpper.get(String(tds[6] || '').trim().toUpperCase());
         if (!branchId) continue;
         const acctMatch = String(tds[1] || '').match(/Account\s*#:\s*(.+)$/i);
@@ -1181,7 +1181,7 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
           unmatchedInstRows.push({ branchId, saleDate, unitClean, acctNo, custName, mon, bal, st, ph });
         }
       }
-      if (rows === 0 || olderThanCutoff || !html.includes(`page=${page + 1}`)) break;
+      if (rows === 0 || oldRowsOnPage === rows || !html.includes(`page=${page + 1}`)) break;
     }
 
     // Secondary fuzzy match before recovery so date/rounding diffs never duplicate rows
@@ -1216,7 +1216,8 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
       const isOpenRow = row.bal > 0 && !/^(paid|fully paid|closed|canceled|cancelled|void|repo)$/i.test(row.st);
       const acctKey = row.acctNo ? `${row.branchId}::${row.acctNo.toUpperCase()}` : '';
       const cuKey = row.custName ? `${row.branchId}::${row.custName.toUpperCase()}::${row.unitClean.toUpperCase()}` : '';
-      if (isOpenRow && (!acctKey || !enrichedAcctKeys.has(acctKey)) && (!cuKey || !enrichedCustUnitKeys.has(cuKey))) {
+      const isDuplicateWithoutAcct = !acctKey && cuKey && enrichedCustUnitKeys.has(cuKey);
+      if (isOpenRow && (!acctKey || !enrichedAcctKeys.has(acctKey)) && !isDuplicateWithoutAcct) {
         const estTerm = row.mon > 0 && row.bal / row.mon > 6.5 ? 12 : 6;
         const estAmount = row.mon > 0 ? Number((row.mon * estTerm).toFixed(2)) : row.bal;
         liveInstallments.push({

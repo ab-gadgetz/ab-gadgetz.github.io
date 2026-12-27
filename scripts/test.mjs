@@ -601,7 +601,8 @@ assert.equal(aggRaw.length, 2, 'Raw mode collapses all 6 OTHER EXPENSES into one
 assert(
   buildMjs.includes('recoveredFromInstallmentsList') &&
   buildMjs.includes('unmatchedInstRows') &&
-  buildMjs.includes('page <= 150') &&
+  buildMjs.includes('isDuplicateWithoutAcct') &&
+  buildMjs.includes('oldRowsOnPage === rows') &&
   buildMjs.includes('/Account\\s*#:\\s*(.+)$/i'),
   'build-catalog.mjs preserves spaced account numbers and recovers unmatched open accounts from /panel/installments'
 );
