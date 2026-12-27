@@ -18562,12 +18562,15 @@ function renderCashFlow() {
   const mLastDay = new Date(Date.UTC(mY || Number(todayStr.slice(0, 4)), mM || Number(todayStr.slice(5, 7)), 0)).getUTCDate();
   const monthStart = `${monthYm}-01`;
   const monthEnd = monthYm === todayStr.slice(0, 7) ? todayStr : `${monthYm}-${String(mLastDay).padStart(2, '0')}`;
-  const isDefaultToday = start === todayStr && end === todayStr;
-  const box2Start = isDefaultToday ? monthStart : start;
-  const box2End = isDefaultToday ? monthEnd : end;
-  const box2Period = isDefaultToday ? monthYm : '';
-  const box2Title = isDefaultToday ? `WHOLE MONTH NET CASH FLOW (${box2Start} → ${box2End})` : `RANGE NET CASH FLOW (${box2Start} → ${box2End})`;
-  const box2Label = isDefaultToday ? `Whole Month Cash Flow (${monthYm})` : 'Range Cash Flow';
+  const isSingleDay = start === end;
+  const box1Date = isSingleDay ? start : todayStr;
+  const box1Title = box1Date === todayStr ? `TODAY'S NET CASH FLOW (${box1Date})` : `DAILY NET CASH FLOW (${box1Date})`;
+  const box1Label = box1Date === todayStr ? "Today's Cash Flow" : `Daily Cash Flow (${box1Date})`;
+  const box2Start = isSingleDay ? monthStart : start;
+  const box2End = isSingleDay ? monthEnd : end;
+  const box2Period = isSingleDay ? monthYm : '';
+  const box2Title = isSingleDay ? `WHOLE MONTH NET CASH FLOW (${box2Start} → ${box2End})` : `RANGE NET CASH FLOW (${box2Start} → ${box2End})`;
+  const box2Label = isSingleDay ? `Whole Month Cash Flow (${monthYm})` : 'Range Cash Flow';
   const branchFilter = document.getElementById('globalBranch')?.value || 'ALL';
   const branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio'];
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
@@ -18598,7 +18601,7 @@ function renderCashFlow() {
       if (!branchDayMap.has(bdKey)) branchDayMap.set(bdKey, mkBucket());
       addEntry(branchDayMap.get(bdKey), e);
     }
-    if (e.date === todayStr) {
+    if (e.date === box1Date) {
       addEntry(todayByBranch[e.branchId], e);
       if (branchFilter === 'ALL' || e.branchId === branchFilter) addEntry(todayAll, e);
     }
@@ -18625,15 +18628,17 @@ function renderCashFlow() {
     const pen = Number(p.penalties) || 0;
     if (!dt || pen === 0) continue;
     if (branchFilter !== 'ALL' && branchFilter && p.branch_id !== branchFilter) continue;
-    if (dt === todayStr) todayPenalties += pen;
+    if (dt === box1Date) todayPenalties += pen;
     if (dt >= box2Start && dt <= box2End) box2Penalties += pen;
   }
+  const nextDayBtn = document.getElementById('cfNextDayBtn');
+  if (nextDayBtn) nextDayBtn.disabled = end >= todayStr;
   const kpiGrid = document.getElementById('cfKpiGrid');
   if (kpiGrid) {
     const renderBigCfBox = (title, allB, byBr, periodFilter, labelPrefix, borderGold, penAmt = 0) => {
       const grossSalesBase = allB.cashIn - penAmt;
       const penNoteHtml = penAmt !== 0
-        ? `<div class="small muted" style="margin-top:2px;">Web AB Gross Sales: <strong>${fmtCurrency(grossSalesBase)}</strong> + Penalties: <strong>${fmtCurrency(penAmt)}</strong> = Total In</div>`
+        ? `<div class="small muted cf-gross-note">Web AB Gross Sales: <b>${fmtCurrency(grossSalesBase)}</b> + Penalties: <b>${fmtCurrency(penAmt)}</b> = Total In</div>`
         : '';
       return `
       <div class="summary-box sales-big-box"${borderGold ? ' style="border-color:var(--gold);"' : ''}>
@@ -18662,7 +18667,7 @@ function renderCashFlow() {
     };
 
     kpiGrid.innerHTML =
-      renderBigCfBox(`TODAY'S NET CASH FLOW (${todayStr})`, todayAll, todayByBranch, todayStr, "Today's Cash Flow", true, todayPenalties) +
+      renderBigCfBox(box1Title, todayAll, todayByBranch, box1Date, box1Label, true, todayPenalties) +
       renderBigCfBox(box2Title, rangeAll, rangeByBranch, box2Period, box2Label, false, box2Penalties);
 
     kpiGrid.querySelectorAll('.cf-kpi-drill').forEach((el) => {
@@ -18931,6 +18936,31 @@ const onCfDatePick = () => {
   if (!state.salesFullCache) loadCashFlow();
   else renderCashFlow();
 };
+const shiftCfDay = (delta) => {
+  const sEl = document.getElementById('cfStart');
+  const eEl = document.getElementById('cfEnd');
+  const mEl = document.getElementById('cfMonthInput');
+  const curStart = sEl?.value || todayStr;
+  const curEnd = eEl?.value || curStart;
+  if (delta > 0 && curEnd >= todayStr) return;
+  const addDays = (iso, d) => {
+    const ms = new Date(`${iso}T00:00:00Z`).getTime();
+    return Number.isFinite(ms) ? new Date(ms + d * 86400000).toISOString().slice(0, 10) : todayStr;
+  };
+  let nextStart = addDays(curStart, delta);
+  let nextEnd = addDays(curEnd, delta);
+  if (delta > 0 && nextEnd > todayStr) {
+    nextEnd = todayStr;
+    if (curStart === curEnd || nextStart > nextEnd) nextStart = todayStr;
+  }
+  if (sEl) sEl.value = nextStart;
+  if (eEl) eEl.value = nextEnd;
+  if (mEl) mEl.value = nextEnd.slice(0, 7);
+  if (!state.salesFullCache) loadCashFlow();
+  else renderCashFlow();
+};
+document.getElementById('cfPrevDayBtn')?.addEventListener('click', () => shiftCfDay(-1));
+document.getElementById('cfNextDayBtn')?.addEventListener('click', () => shiftCfDay(1));
 ['cfStart', 'cfEnd'].forEach((id) => {
   const el = document.getElementById(id);
   if (!el) return;

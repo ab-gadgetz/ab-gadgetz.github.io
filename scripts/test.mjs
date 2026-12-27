@@ -1342,6 +1342,14 @@ assert.equal(unchangedLive.deliveriesChanged, false);
 // Strict-mode parse/run check of math-core.js + Cash Flow concurrency/negative-adjustment guards
 new Function('"use strict";\n' + fs.readFileSync(path.join(rootDir, 'public/math-core.js'), 'utf8'))();
 assert(
+  indexHtml.includes('id="cfPrevDayBtn"') &&
+  indexHtml.includes('id="cfNextDayBtn"') &&
+  appJs.includes('shiftCfDay') &&
+  appJs.includes("getElementById('cfPrevDayBtn')") &&
+  appJs.includes("getElementById('cfNextDayBtn')"),
+  'Daily Cash Flow has backward/forward day navigation arrows wired end-to-end'
+);
+assert(
   appJs.includes('bundle._chunkPromises') &&
   appJs.includes('hasCriticalData') &&
   appJs.includes('amt === 0') &&

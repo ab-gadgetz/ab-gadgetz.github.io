@@ -2511,6 +2511,26 @@ body.role-cashier input[type="date"] {
   align-items: center;
   gap: 3px;
 }
+.cf-day-nav-btn {
+  padding: 3px 8px !important;
+  min-height: 28px !important;
+  font-size: 11px !important;
+  line-height: 1;
+  flex: 0 0 auto;
+}
+.cf-day-nav-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.cf-gross-note {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.cf-gross-note b {
+  color: var(--text);
+  font-weight: 700;
+}
 .cf-ctrl-days input[type="number"] {
   width: 42px !important;
   text-align: center;
@@ -2557,8 +2577,9 @@ body.role-cashier input[type="date"] {
     min-height: 26px;
   }
   .cf-controls-bar #cfPrevMonthBtn,
-  .cf-controls-bar #cfNextMonthBtn {
-    padding: 3px 5px !important;
+  .cf-controls-bar #cfNextMonthBtn,
+  .cf-controls-bar .cf-day-nav-btn {
+    padding: 3px 6px !important;
     min-height: 26px !important;
   }
 }

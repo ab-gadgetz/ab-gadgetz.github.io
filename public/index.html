@@ -1411,10 +1411,12 @@
 
         <div class="sales-controls-bar cf-controls-bar">
           <input type="hidden" id="cfMonthInput" />
-          <div class="cf-ctrl-days" title="Date Range (click to pick from calendar)">
+          <div class="cf-ctrl-days" title="Date Range (click arrows to step day by day or pick from calendar)">
+            <button type="button" id="cfPrevDayBtn" class="secondary cf-day-nav-btn" title="Previous Day" aria-label="Previous Day">◀</button>
             <input type="date" id="cfStart" aria-label="Start Date" title="Start Date" style="width:auto;padding:3px 6px;font-size:11px;min-height:0;cursor:pointer;" />
             <span class="muted" style="font-size:11px;">–</span>
             <input type="date" id="cfEnd" aria-label="End Date" title="End Date" style="width:auto;padding:3px 6px;font-size:11px;min-height:0;cursor:pointer;" />
+            <button type="button" id="cfNextDayBtn" class="secondary cf-day-nav-btn" title="Next Day" aria-label="Next Day">▶</button>
           </div>
           <button type="button" id="cfOnlineAdjBtn" class="secondary" style="padding:3px 8px;font-size:11px;min-height:0;white-space:nowrap;" title="Adjust Online Payments (e.g., GCash downpayment not visible on franchise portal)">+ Online Adj.</button>
         </div>
