@@ -1,5 +1,5 @@
 {
- "updatedAt": "2026-12-27T02:34:25.670Z",
+ "updatedAt": "2026-12-27T02:34:36.264Z",
  "orders": [
   {
    "id": "PO-PH-20261227-01",
@@ -441,10 +441,10 @@
    "qtyVariance": -36,
    "costVariance": -332051.5,
    "createdAt": "2026-12-27T02:01:45.036Z",
-   "updatedAt": "2026-12-27T02:34:06.274Z",
+   "updatedAt": "2026-12-27T02:34:34.763Z",
    "previewFormat": {
     "v": 1,
-    "includeCost": false,
+    "includeCost": true,
     "splitBySupplier": false,
     "distMode": "single",
     "singleBranchId": "br-molave",
@@ -496,7 +496,7 @@
       "previewSrp": 12590
      }
     },
-    "savedAt": "2026-12-27T02:34:06.273Z"
+    "savedAt": "2026-12-27T02:34:34.762Z"
    }
   }
  ]
