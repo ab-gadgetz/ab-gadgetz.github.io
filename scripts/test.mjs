@@ -1129,13 +1129,45 @@ for (const id of [
 assert(
   buildMjs.includes('fetchWebStockSwapsForBranch') &&
   buildMjs.includes('webStockSwaps') &&
+  buildMjs.includes('buildWebStockSwapsFromMovements') &&
   buildMjs.includes('ref_no') &&
   appJs.includes('reconcileStockSwapsWithWebAb') &&
+  appJs.includes('buildWebStockSwapsFromMovements') &&
   appJs.includes('renderWebAbStockSwapMirror') &&
   appJs.includes('linkStockSwapToWebAbSwNo') &&
   appJs.includes('openWebSwapDetailModal'),
-  'Web AB Stockswaps scraping, mirror panels, and SW # matching are wired across build-catalog, math-core, and portals'
+  'Web AB Stockswaps scraping, Stock Card transfer reconstruction, mirror panels, and SW # matching are wired across build-catalog, math-core, and portals'
 );
+
+const rebuiltSwaps = mathCore.buildWebStockSwapsFromMovements([
+  {
+    id: 'sc-br-molave-prd-honor-123-2026-12-19-JCS-MO-2026-0079',
+    branch_id: 'br-molave',
+    product_id: 'prd-honor-123',
+    sku: 'HONOR-123',
+    model: 'X5c Plus 4/128gb',
+    delta_qty: -1,
+    movement_type: 'STOCKCARD_TRANSFER',
+    recorded_at: '2026-12-19T12:00:00.000Z',
+  },
+  {
+    id: 'sc-br-tambulig-prd-honor-123-2026-12-19-JCS-MO-2026-0079',
+    branch_id: 'br-tambulig',
+    product_id: 'prd-honor-123',
+    sku: 'HONOR-123',
+    model: 'X5c Plus 4/128gb',
+    delta_qty: 1,
+    movement_type: 'STOCKCARD_TRANSFER',
+    recorded_at: '2026-12-19T12:00:00.000Z',
+  },
+]);
+assert.equal(rebuiltSwaps.length, 1);
+assert.equal(rebuiltSwaps[0].swNo, 'JCS-MO-2026-0079');
+assert.equal(rebuiltSwaps[0].fromBranchId, 'br-molave');
+assert.equal(rebuiltSwaps[0].toBranchId, 'br-tambulig');
+assert.equal(rebuiltSwaps[0].status, 'RECIEVED');
+assert.equal(rebuiltSwaps[0].items.length, 1);
+assert.equal(rebuiltSwaps[0].items[0].qty, 1, 'Bidirectional Stock Card entry does not double-count qty');
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');

@@ -1,7 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import seedSnapshot from '../seedSnapshot.js';
+
+const require = createRequire(import.meta.url);
+const mathCore = require('../public/math-core.js');
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const publicDir = path.join(rootDir, 'public');
@@ -2389,32 +2393,7 @@ async function main() {
     allDeliveries,
     allRepos,
     allDeposits,
-    webStockSwaps: (() => {
-      // Cross-enrich Web AB stockswap items from Stock Card TRANSFER/ref_no movements when item list wasn't in table HTML
-      const trMoves = (allMovements || []).filter((m) => {
-        const mt = String(m.movement_type || '').toUpperCase();
-        const rf = String(m.ref_no || '').trim();
-        return mt.includes('TRANSFER') || mt.includes('SWAP') || /^[A-Z]{2,5}-(?:MO|TM|BO)-\d{4}-\d+$/i.test(rf);
-      });
-      const byRef = new Map();
-      for (const m of trMoves) {
-        const rf = String(m.ref_no || '').trim().toUpperCase();
-        if (!rf) continue;
-        if (!byRef.has(rf)) byRef.set(rf, []);
-        byRef.get(rf).push({
-          code: m.sku || '',
-          productName: m.model || m.product_name || '',
-          productId: m.product_id || '',
-          qty: Math.abs(Number(m.delta_qty) || 1),
-        });
-      }
-      return (allWebStockSwaps || []).map((w) => {
-        if (Array.isArray(w.items) && w.items.length > 0) return w;
-        const rf = String(w.swNo || '').trim().toUpperCase();
-        if (rf && byRef.has(rf)) return { ...w, items: byRef.get(rf) };
-        return w;
-      });
-    })(),
+    webStockSwaps: mathCore.buildWebStockSwapsFromMovements(allMovements || [], allWebStockSwaps || []).slice(0, 300),
     branchFollowups: (() => {
       const fPath = path.join(publicDir, 'branch-followups.json');
       try {

@@ -4558,39 +4558,13 @@ function formatSwapBadgeHtml(reqOrPriority) {
 }
 
 function getWebAbStockSwapsList() {
-  const raw = Array.isArray(ghBundleCache?.webStockSwaps) ? ghBundleCache.webStockSwaps : [];
-  if (raw.length > 0) return raw;
-  // Fallback from Stock Card transfer movements if snapshot has no direct list yet
+  const scraped = Array.isArray(ghBundleCache?.webStockSwaps) ? ghBundleCache.webStockSwaps : [];
   const mvs = state.planningActivity?.allMovements || ghBundleCache?.allMovements || [];
-  const byKey = new Map();
-  for (const m of mvs) {
-    const mt = String(m?.movement_type || '').toUpperCase();
-    const rf = String(m?.ref_no || '').trim().toUpperCase();
-    if (!mt.includes('TRANSFER') && !mt.includes('SWAP') && !/^[A-Z]{2,5}-(?:MO|TM|BO)-\d{4}-\d+$/i.test(rf)) continue;
-    const dt = String(m.recorded_at || '').slice(0, 10);
-    const k = rf ? `TR-${rf}` : `TR-${m.branch_id}-${dt}`;
-    if (!byKey.has(k)) {
-      byKey.set(k, {
-        id: k,
-        kind: (Number(m.delta_qty) || 0) < 0 ? 'transfer' : 'incoming',
-        date: dt,
-        swNo: rf,
-        fromBranchId: (Number(m.delta_qty) || 0) < 0 ? m.branch_id : '',
-        fromBranch: (Number(m.delta_qty) || 0) < 0 ? (STOCKSWAP_BRANCH_NAMES[m.branch_id] || m.branch_name || '') : '',
-        toBranchId: (Number(m.delta_qty) || 0) > 0 ? m.branch_id : '',
-        toBranch: (Number(m.delta_qty) || 0) > 0 ? (STOCKSWAP_BRANCH_NAMES[m.branch_id] || m.branch_name || '') : '',
-        status: 'RECIEVED',
-        items: [],
-      });
-    }
-    byKey.get(k).items.push({
-      code: m.sku || '',
-      productName: m.model || m.product_name || '',
-      productId: m.product_id || '',
-      qty: Math.abs(Number(m.delta_qty) || 1),
-    });
+  if (window.ABMathCore && typeof window.ABMathCore.buildWebStockSwapsFromMovements === 'function') {
+    const built = window.ABMathCore.buildWebStockSwapsFromMovements(mvs, scraped);
+    if (built.length > 0) return built;
   }
-  return [...byKey.values()].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  return scraped;
 }
 
 function getReconciledStockSwapsState() {

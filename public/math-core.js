@@ -1206,6 +1206,141 @@
     };
   }
 
+  function buildWebStockSwapsFromMovements(movements = [], existingSwaps = []) {
+    const brNames = {
+      'br-molave': 'Molave',
+      'br-tambulig': 'Tambulig',
+      'br-bonifacio': 'Bonifacio',
+      'br-dumingag': 'Dumingag',
+    };
+    const refBranchHint = (swNo) => {
+      const parts = String(swNo || '').toUpperCase().split('-');
+      const tag = parts[1] || '';
+      if (tag === 'MO') return 'br-molave';
+      if (tag === 'TB' || tag === 'TM') return 'br-tambulig';
+      if (tag === 'BO') return 'br-bonifacio';
+      if (tag === 'DU') return 'br-dumingag';
+      return '';
+    };
+    const extractRef = (m) => {
+      const r1 = String(m?.ref_no || '').trim().toUpperCase();
+      if (r1 && r1 !== 'N/A') return r1;
+      const idMatch = String(m?.id || '').match(/-\d{4}-\d{2}-\d{2}-(.+)$/);
+      const r2 = idMatch ? idMatch[1].trim().toUpperCase() : '';
+      return r2 && r2 !== 'N/A' ? r2 : '';
+    };
+
+    const byKey = new Map();
+    for (const w of Array.isArray(existingSwaps) ? existingSwaps : []) {
+      if (!w) continue;
+      const sw = String(w.swNo || '').trim().toUpperCase();
+      const k = sw ? `SW::${sw}` : String(w.id || '');
+      if (!k) continue;
+      byKey.set(k, { ...w, swNo: sw || w.swNo || '' });
+    }
+
+    const mvGroups = new Map();
+    for (const m of Array.isArray(movements) ? movements : []) {
+      if (!m) continue;
+      const mt = String(m.movement_type || '').toUpperCase();
+      const swNo = extractRef(m);
+      const looksTransferRef = /^[A-Z0-9]{2,6}-(?:MO|TB|TM|BO|DU)-\d{4}-\d+$/i.test(swNo);
+      if (!mt.includes('TRANSFER') && !mt.includes('SWAP') && !looksTransferRef) continue;
+      const dt = String(m.recorded_at || '').slice(0, 10);
+      const key = swNo ? `SW::${swNo}` : `DT::${dt}::${m.branch_id || ''}`;
+      if (!mvGroups.has(key)) {
+        mvGroups.set(key, {
+          swNo,
+          date: dt,
+          outBranches: new Map(),
+          inBranches: new Map(),
+          outItems: new Map(),
+          inItems: new Map(),
+        });
+      }
+      const grp = mvGroups.get(key);
+      if (dt && (!grp.date || dt > grp.date)) grp.date = dt;
+      const dq = Number(m.delta_qty) || 0;
+      const qty = Math.max(1, Math.abs(Math.round(dq)) || 1);
+      const bid = String(m.branch_id || '').trim();
+      const pKey = String(m.product_id || m.sku || m.model || m.product_name || '').trim().toUpperCase();
+      const itemEntry = {
+        code: String(m.sku || '').trim(),
+        productName: String(m.model || m.product_name || 'Unit').trim(),
+        productId: String(m.product_id || '').trim(),
+        qty,
+      };
+      if (dq < 0) {
+        if (bid) grp.outBranches.set(bid, (grp.outBranches.get(bid) || 0) + qty);
+        const prev = grp.outItems.get(pKey);
+        if (prev) prev.qty += qty;
+        else if (pKey) grp.outItems.set(pKey, { ...itemEntry });
+      } else if (dq > 0) {
+        if (bid) grp.inBranches.set(bid, (grp.inBranches.get(bid) || 0) + qty);
+        const prev = grp.inItems.get(pKey);
+        if (prev) prev.qty += qty;
+        else if (pKey) grp.inItems.set(pKey, { ...itemEntry });
+      }
+    }
+
+    const pickTopBranch = (m) => {
+      let best = '';
+      let bestQ = -1;
+      for (const [b, q] of m.entries()) {
+        if (q > bestQ) { best = b; bestQ = q; }
+      }
+      return best;
+    };
+
+    for (const [key, grp] of mvGroups.entries()) {
+      const ex = byKey.get(key) || null;
+      const topOut = pickTopBranch(grp.outBranches);
+      const topIn = pickTopBranch(grp.inBranches);
+      const hintBr = refBranchHint(grp.swNo);
+      const fromBranchId = topOut || ex?.fromBranchId || (hintBr && hintBr !== topIn ? hintBr : '');
+      const toBranchId = topIn || ex?.toBranchId || '';
+
+      const mergedItemsMap = new Map();
+      for (const [pk, it] of grp.outItems.entries()) mergedItemsMap.set(pk, { ...it });
+      for (const [pk, it] of grp.inItems.entries()) {
+        if (mergedItemsMap.has(pk)) {
+          mergedItemsMap.get(pk).qty = Math.max(mergedItemsMap.get(pk).qty, it.qty);
+        } else {
+          mergedItemsMap.set(pk, { ...it });
+        }
+      }
+      const items = mergedItemsMap.size
+        ? [...mergedItemsMap.values()]
+        : (Array.isArray(ex?.items) ? ex.items : []);
+
+      let status = ex?.status || '';
+      if (!status) {
+        if (grp.outBranches.size > 0 && grp.inBranches.size > 0) status = 'RECIEVED';
+        else if (grp.inBranches.size > 0) status = 'RECIEVED';
+        else status = 'INITIAL';
+      } else if (grp.outBranches.size > 0 && grp.inBranches.size > 0) {
+        status = 'RECIEVED';
+      }
+
+      const kind = ex?.kind || (fromBranchId ? 'transfer' : 'incoming');
+      byKey.set(key, {
+        id: ex?.id || (grp.swNo ? `TR-${grp.swNo}` : `TR-${key}`),
+        kind,
+        date: ex?.date || grp.date || '',
+        swNo: grp.swNo || ex?.swNo || '',
+        fromBranchId,
+        fromBranch: brNames[fromBranchId] || ex?.fromBranch || (fromBranchId ? fromBranchId : 'Other Branch'),
+        toBranchId,
+        toBranch: brNames[toBranchId] || ex?.toBranch || toBranchId || '',
+        status,
+        items,
+      });
+    }
+
+    return [...byKey.values()]
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(b.swNo || '').localeCompare(String(a.swNo || '')));
+  }
+
   return {
     roundToNearest50,
     suggestedDownPayment,
@@ -1233,6 +1368,7 @@
     aggregateSmartExpenses,
     getManilaWeekdayInfo,
     computeDemandSafeStockSwaps,
+    buildWebStockSwapsFromMovements,
     reconcileStockSwapsWithWebAb,
   };
 });
