@@ -930,6 +930,7 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
     }
   } catch {}
 
+  let masterCatalogRows = [];
   // Optional: if branch cashier credentials are provided, fetch exact Online Payments
   // (including online downpayments) from /panel/reports/sales and override partial totals.
   try {
@@ -993,7 +994,6 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
       return masterRows;
     };
 
-    let masterCatalogRows = [];
     if (cashierCreds && typeof cashierCreds === 'object') {
       const onlineMap = new Map(liveOnlinePayments.map((r) => [`${r.branch_id}|${r.pay_date}`, r]));
       for (const [branchId, cred] of Object.entries(cashierCreds)) {
@@ -1731,7 +1731,7 @@ async function main() {
       liveSynced = true;
       liveSyncNote = partialWarnings.length > 0
         ? `Partial sync (${partialWarnings.join('; ')})`
-        : `Live stock & prices synced from app.abgadgetz.com.ph (${newProducts.size} new item(s) auto-added)`;
+        : `Live stock & prices synced from app.abgadgetz.com.ph (${newProducts.size} new item(s) auto-added, master=${fetchedMasterCatalogRows?.length || 0})`;
       console.log('Live portal sync succeeded.', partialWarnings.length ? `Warnings: ${partialWarnings.join('; ')}` : '');
     } catch (err) {
       liveSyncNote = `Live sync FAILED, showing last published snapshot${prevSyncedAt ? ` (${prevSyncedAt})` : ''}: ${err.message}`;

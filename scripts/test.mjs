@@ -408,8 +408,9 @@ assert(
   buildMjs.includes('/panel/cashier/inventory') &&
   buildMjs.includes('fetchMasterCatalogFromJar') &&
   buildMjs.includes('row.unitPrice > 0') &&
-  buildMjs.includes('masterCatalogRows'),
-  'build-catalog.mjs imports zero-stock active Web AB master SKUs (e.g. APPLIANCES / BTS-041)'
+  buildMjs.includes('masterCatalogRows') &&
+  (buildMjs.includes('let masterCatalogRows = [];\n  // Optional: if branch cashier credentials') || buildMjs.includes('let masterCatalogRows = [];\r\n  // Optional: if branch cashier credentials')),
+  'build-catalog.mjs declares masterCatalogRows outside try{} and imports zero-stock active Web AB master SKUs (e.g. APPLIANCES / BTS-041)'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
