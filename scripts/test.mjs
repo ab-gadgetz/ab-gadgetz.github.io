@@ -324,5 +324,76 @@ assert(
   'All financial and report tables freeze the first label column on horizontal scroll and prevent negative number wrapping'
 );
 
+// POS Supplier Order Entry, Historical Pricing Suggestion & System Input Sheet Tests
+const akSuggested = mathCore.suggestPosSupplierPricing(
+  { base_price: 6790, cost_ak: 6050, cost_online: 6120, cost_price: 6100, cost_ab: 6200 },
+  'A&K'
+);
+assert.equal(akSuggested.srp, 6790);
+assert.equal(akSuggested.cost, 6050);
+assert.equal(akSuggested.costSource, 'Hist. A&K');
+
+const onlineFallback = mathCore.suggestPosSupplierPricing(
+  { base_price: 8190, cost_ak: 7270, cost_online: 0, cost_price: 7300 },
+  'Online Purchase'
+);
+assert.equal(onlineFallback.srp, 8190);
+assert.equal(onlineFallback.cost, 7300, 'Online falls back cleanly to live Web AB Cost before A&K');
+assert.equal(onlineFallback.costSource, 'Web AB Cost');
+
+const split38 = mathCore.distributeQtyAcrossBranches(38, { 'br-molave': 2, 'br-tambulig': 1, 'br-bonifacio': 1 });
+assert.equal(split38['br-molave'] + split38['br-tambulig'] + split38['br-bonifacio'], 38);
+assert.equal(split38['br-molave'], 19);
+
+const sheetItemsSample = [
+  { displayName: 'Infinix Smart 20 HD 3/64gb', qty: 6, branchQtys: { 'br-molave': 4, 'br-tambulig': 2, 'br-bonifacio': 0 }, cost: 6050, srp: 6790 },
+  { displayName: 'Infinix Smart 20 4/128gb', qty: 8, branchQtys: { 'br-molave': 6, 'br-tambulig': 2, 'br-bonifacio': 0 }, cost: 7270, srp: 8190 },
+  { displayName: 'Bluetooth Speaker- Brodu 2348', qty: 4, branchQtys: { 'br-molave': 4, 'br-tambulig': 0, 'br-bonifacio': 0 }, cost: 2250, srp: 3390 },
+];
+const singleMolaveWithCost = mathCore.buildSystemInputSheets(sheetItemsSample, {
+  includeCost: true,
+  distributionMode: 'single',
+  targetBranchId: 'br-molave',
+});
+assert.equal(singleMolaveWithCost.length, 1);
+assert.equal(singleMolaveWithCost[0].headerTitle, 'FOR SYSTEM INPUT: MOLAVE');
+assert.equal(singleMolaveWithCost[0].includeCost, true);
+assert.equal(singleMolaveWithCost[0].totalPieces, 18);
+
+const singleSrpOnly = mathCore.buildSystemInputSheets(sheetItemsSample, {
+  includeCost: false,
+  distributionMode: 'single',
+  targetBranchId: 'br-tambulig',
+});
+assert.equal(singleSrpOnly[0].headerTitle, 'FOR SYSTEM INPUT: TAMBULIG');
+assert.equal(singleSrpOnly[0].includeCost, false);
+assert.equal(singleSrpOnly[0].totalPieces, 18, 'Single branch mode consolidates all pieces to chosen branch');
+
+const distSheets = mathCore.buildSystemInputSheets(sheetItemsSample, {
+  includeCost: true,
+  distributionMode: 'distributed',
+});
+assert.equal(distSheets.length, 2, 'Empty Bonifacio branch omits empty sheet in distributed mode');
+assert.equal(distSheets[0].headerTitle, 'FOR SYSTEM INPUT: MOLAVE');
+assert.equal(distSheets[0].totalPieces, 14);
+assert.equal(distSheets[1].headerTitle, 'FOR SYSTEM INPUT: TAMBULIG');
+assert.equal(distSheets[1].totalPieces, 4);
+
+for (const id of [
+  'openPosOrderModalBtn', 'posOrderModal', 'systemInputPreviewModal',
+  'reorderSystemInputBtn', 'sysInputDownloadPngBtn', 'sysInputMessengerBtn',
+  'sysInputSingleBranchSel', 'posCustomForm', 'posCartList',
+]) {
+  assert(indexHtml.includes(`id="${id}"`), `index.html missing #${id}`);
+}
+assert(
+  appJs.includes('renderSystemInputSheetsToCanvas') &&
+  appJs.includes('shareSystemInputToMessenger') &&
+  appJs.includes('savePosCartAsPendingOrder') &&
+  stylesCss.includes('.sysinput-excel-table') &&
+  stylesCss.includes('body.printing-system-input'),
+  'POS Order Entry, System Input Canvas PNG, Branch Distribution & Messenger export helpers wired cleanly'
+);
+
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');

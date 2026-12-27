@@ -6157,6 +6157,7 @@ function renderSavedOrdersPanel() {
           <div class="po-order-actions">
             <button type="button" class="saved-po-edit-btn" data-poid="${o.id}">${o.status === 'Draft' ? 'EDIT / FINALIZE' : 'EDIT / RECORD DELIVERY'}</button>
             <button type="button" class="secondary saved-po-preview-btn" data-poid="${o.id}">${o.status === 'Draft' ? 'PREVIEW / FINALIZE' : 'PREVIEW'}</button>
+            <button type="button" class="secondary saved-po-sysinput-btn" data-poid="${o.id}" title="Open System Input Sheet (PNG / Messenger)">PNG</button>
             <button type="button" class="secondary saved-po-copy-btn" data-poid="${o.id}">COPY</button>
             <button type="button" class="secondary saved-po-pdf-btn" data-poid="${o.id}">PDF</button>
             <button type="button" class="secondary saved-po-del-btn" data-poid="${o.id}" style="color:var(--danger);">✕</button>
@@ -6180,6 +6181,14 @@ function renderSavedOrdersPanel() {
       state.previewOrderOverride = ord;
       renderReorderPreviewModal();
       document.getElementById('reorderPreviewModal')?.classList.remove('hidden');
+    });
+  });
+
+  listEl.querySelectorAll('.saved-po-sysinput-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ord = (state.savedOrders || []).find((o) => o.id === btn.dataset.poid);
+      if (!ord) return;
+      openSystemInputPreviewFromOrder(ord);
     });
   });
 
@@ -6609,6 +6618,7 @@ function renderSavedOrderInlineEditor(statusMsg = '') {
         <button type="button" id="mainPoFillDeliveredBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;" title="Mark all lines as physically delivered equal to Approved Qty (tagged Not Yet in AB Web)">MARK ALL DELIVERED</button>
         <button type="button" id="mainPoMatchAbBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;" title="Sync & match from AB Web /panel/deliveries">MATCH AB WEB (${recentDeliveries.length})</button>
         <button type="button" id="mainPoPreviewBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;">PREVIEW</button>
+        <button type="button" id="mainPoSystemInputBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;" title="Open System Input Sheet (PNG / Messenger)">PNG SHEET</button>
         <button type="button" id="mainPoCopyBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;">COPY</button>
         <button type="button" id="mainPoCloseBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;">CLOSE</button>
       </div>
@@ -6834,6 +6844,10 @@ function renderSavedOrderInlineEditor(statusMsg = '') {
     state.previewOrderOverride = po;
     renderReorderPreviewModal();
     document.getElementById('reorderPreviewModal')?.classList.remove('hidden');
+  });
+
+  wrap.querySelector('#mainPoSystemInputBtn')?.addEventListener('click', () => {
+    openSystemInputPreviewFromOrder(po);
   });
 
   wrap.querySelector('#mainPoCopyBtn')?.addEventListener('click', async (e) => {
@@ -23556,6 +23570,1448 @@ document.getElementById('forceLiveSyncNowBtn')?.addEventListener('click', async 
     btn.disabled = false;
     btn.textContent = '🔄 Force Live Sync Now';
   }
+});
+
+// =========================================================
+// POS SUPPLIER ORDER ENTRY + SYSTEM INPUT PNG / MESSENGER
+// =========================================================
+const POS_BRANCH_IDS = ['br-molave', 'br-tambulig', 'br-bonifacio'];
+const POS_BRANCH_NAMES = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+const POS_BRANCH_LABELS = { 'br-molave': 'MOLAVE', 'br-tambulig': 'TAMBULIG', 'br-bonifacio': 'BONIFACIO' };
+const POS_DRAFT_STORAGE_KEY = 'ab_pos_order_draft_v1';
+const POS_CUSTOM_HIST_KEY = 'ab_pos_custom_items_v1';
+
+const posOrderState = {
+  supplier: 'A&K',
+  distMode: 'single', // 'single' | 'distributed'
+  singleBranchId: 'br-molave',
+  orderTitle: '',
+  search: '',
+  productType: 'ALL', // 'ALL' | 'Cellphones' | 'Accessories'
+  brand: '',
+  mobilePane: 'catalog',
+  cart: [],
+};
+
+const sysInputPreviewState = {
+  source: 'pos', // 'pos' | 'reorder'
+  includeCost: true,
+  distMode: 'single',
+  singleBranchId: 'br-molave',
+  supplierLabel: 'A&K',
+  items: [],
+};
+
+function escPosHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function fmtSheetMoney(n) {
+  return Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function loadCustomPosHistory() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(POS_CUSTOM_HIST_KEY) || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomPosHistoryEntry(entry) {
+  if (!entry || !entry.name) return;
+  const list = loadCustomPosHistory();
+  const key = String(entry.name).trim().toLowerCase();
+  const next = list.filter((x) => String(x.name || '').trim().toLowerCase() !== key);
+  next.unshift({
+    id: entry.id || `custom::${key.replace(/[^a-z0-9]+/g, '-')}`,
+    name: String(entry.name).trim(),
+    product_type: entry.product_type || 'Accessories',
+    base_price: Math.max(0, Number(entry.srp) || 0),
+    cost_ak: Math.max(0, Number(entry.costAk) || 0),
+    cost_online: Math.max(0, Number(entry.costOnline) || 0),
+    cost_ab: Math.max(0, Number(entry.costAb) || 0),
+    cost_price: Math.max(0, Number(entry.costWeb) || 0),
+    updatedAt: new Date().toISOString(),
+  });
+  try {
+    localStorage.setItem(POS_CUSTOM_HIST_KEY, JSON.stringify(next.slice(0, 120)));
+  } catch {}
+}
+
+function persistPosDraft() {
+  try {
+    localStorage.setItem(
+      POS_DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        supplier: posOrderState.supplier,
+        distMode: posOrderState.distMode,
+        singleBranchId: posOrderState.singleBranchId,
+        orderTitle: posOrderState.orderTitle,
+        cart: posOrderState.cart,
+      })
+    );
+  } catch {}
+}
+
+function restorePosDraftOnce() {
+  if (posOrderState._restored) return;
+  posOrderState._restored = true;
+  try {
+    const raw = JSON.parse(localStorage.getItem(POS_DRAFT_STORAGE_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return;
+    if (['A&K', 'Online Purchase', 'AB Main Supplier'].includes(raw.supplier)) posOrderState.supplier = raw.supplier;
+    if (['single', 'distributed'].includes(raw.distMode)) posOrderState.distMode = raw.distMode;
+    if (POS_BRANCH_LABELS[raw.singleBranchId]) posOrderState.singleBranchId = raw.singleBranchId;
+    if (typeof raw.orderTitle === 'string') posOrderState.orderTitle = raw.orderTitle;
+    if (Array.isArray(raw.cart)) {
+      posOrderState.cart = raw.cart.filter((x) => x && x.displayName);
+    }
+  } catch {}
+}
+
+function getPosDisplayNameForItem(item) {
+  if (!item) return '';
+  if (item._isCustom) return String(item.name || '').trim();
+  const base = formatSwapModelName({ brand: item.brand || '', model: item.model || item.name || '' });
+  return base || String(item.name || '').trim();
+}
+
+function suggestPosPricing(item, supplierMode = posOrderState.supplier) {
+  if (window.ABMathCore && typeof window.ABMathCore.suggestPosSupplierPricing === 'function') {
+    return window.ABMathCore.suggestPosSupplierPricing(item, supplierMode);
+  }
+  return {
+    srp: Math.max(0, Number(item?.base_price ?? item?.srp) || 0),
+    cost: Math.max(0, Number(item?.cost_ak || item?.cost_online || item?.cost_price || item?.cost_ab) || 0),
+    costSource: 'Manual',
+    costAk: Math.max(0, Number(item?.cost_ak) || 0),
+    costOnline: Math.max(0, Number(item?.cost_online) || 0),
+    costAb: Math.max(0, Number(item?.cost_ab) || 0),
+    costWeb: Math.max(0, Number(item?.cost_price) || 0),
+  };
+}
+
+function getBranchNeedWeightsForProduct(productId) {
+  const defaultWeights = { 'br-molave': 2, 'br-tambulig': 1, 'br-bonifacio': 1 };
+  const prod = (state.inventory?.items || []).find((i) => i.id === productId);
+  if (!prod || !prod.byBranch) return defaultWeights;
+  const out = {};
+  let anyPositive = false;
+  for (const bid of POS_BRANCH_IDS) {
+    const b = prod.byBranch[bid] || {};
+    const demand = Math.max(0, Number(b.sold90 ?? b.demand90 ?? b.outflow90 ?? b.velocity90) || 0);
+    const avail = Math.max(0, Number(b.qtyAvailable) || 0);
+    const baseIdeal = bid === 'br-molave' ? 2 : 1;
+    const w = demand > 0 ? demand + Math.max(0, baseIdeal - avail) : Math.max(0.25, baseIdeal - Math.min(avail, baseIdeal - 0.25));
+    out[bid] = w;
+    if (w > 0) anyPositive = true;
+  }
+  return anyPositive ? out : defaultWeights;
+}
+
+function getItemTotalPieces(it) {
+  if (it?.branchQtys && typeof it.branchQtys === 'object' && Object.keys(it.branchQtys).length > 0) {
+    return POS_BRANCH_IDS.reduce((s, bid) => s + Math.max(0, Math.round(Number(it.branchQtys[bid]) || 0)), 0);
+  }
+  return Math.max(0, Math.round(Number(it?.qty) || 0));
+}
+
+function applySplitModeToItems(items, splitMode) {
+  const core = window.ABMathCore;
+  for (const it of items) {
+    const total = getItemTotalPieces(it);
+    if (!it.branchQtys || typeof it.branchQtys !== 'object') {
+      it.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+    }
+    if (POS_BRANCH_LABELS[splitMode]) {
+      for (const bid of POS_BRANCH_IDS) it.branchQtys[bid] = bid === splitMode ? total : 0;
+    } else if (splitMode === 'even' && core?.distributeQtyAcrossBranches) {
+      it.branchQtys = core.distributeQtyAcrossBranches(total, { 'br-molave': 1, 'br-tambulig': 1, 'br-bonifacio': 1 }, POS_BRANCH_IDS);
+    } else if (splitMode === 'ratio211' && core?.distributeQtyAcrossBranches) {
+      it.branchQtys = core.distributeQtyAcrossBranches(total, { 'br-molave': 2, 'br-tambulig': 1, 'br-bonifacio': 1 }, POS_BRANCH_IDS);
+    } else if (splitMode === 'demand' && core?.distributeQtyAcrossBranches) {
+      const weights = getBranchNeedWeightsForProduct(it.productId);
+      it.branchQtys = core.distributeQtyAcrossBranches(total, weights, POS_BRANCH_IDS);
+    }
+    it.qty = total;
+  }
+}
+
+function setPosMobilePane(pane) {
+  posOrderState.mobilePane = pane === 'cart' ? 'cart' : 'catalog';
+  const ws = document.getElementById('posWorkspace');
+  if (ws) ws.setAttribute('data-mobile-pane', posOrderState.mobilePane);
+  document.querySelectorAll('#posMobilePaneTabs .pos-pane-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.pane === posOrderState.mobilePane);
+  });
+}
+
+function getPosOrderableCatalog() {
+  const realItems = (state.inventory?.items || []).filter(
+    (it) => !isNonOrderablePromoOrRepo(it) && !isRepoInventoryItem(it) && !isFreebieAccessory(it)
+  );
+  // Enrich any product missing cost_ak / cost_online / cost_ab from historical saved orders (newest first)
+  const histByPid = new Map();
+  const sortedOrders = [...(state.savedOrders || [])].sort((a, b) =>
+    String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+  );
+  for (const ord of sortedOrders) {
+    for (const line of ord.items || []) {
+      const pid = String(line.productId || '');
+      const unitC = Number(line.receivedCost || line.unitCost || line.requestedCost || 0);
+      if (!pid || unitC <= 0) continue;
+      if (!histByPid.has(pid)) histByPid.set(pid, {});
+      const h = histByPid.get(pid);
+      const sup = String(line.supplier || ord.supplierFilter || '');
+      if ((sup === 'A&K' || sup === 'AK') && !h.cost_ak) h.cost_ak = unitC;
+      else if ((sup === 'Online Purchase' || sup === 'ONLINE') && !h.cost_online) h.cost_online = unitC;
+      else if ((sup === 'AB Main Supplier' || sup === 'AB') && !h.cost_ab) h.cost_ab = unitC;
+    }
+  }
+  const enrichedReal = realItems.map((it) => {
+    const h = histByPid.get(String(it.id));
+    if (!h) return it;
+    return {
+      ...it,
+      cost_ak: Number(it.cost_ak) > 0 ? it.cost_ak : (h.cost_ak || 0),
+      cost_online: Number(it.cost_online) > 0 ? it.cost_online : (h.cost_online || 0),
+      cost_ab: Number(it.cost_ab) > 0 ? it.cost_ab : (h.cost_ab || 0),
+    };
+  });
+  const realNames = new Set(enrichedReal.map((it) => getPosDisplayNameForItem(it).toLowerCase()));
+  const customHist = loadCustomPosHistory()
+    .filter((c) => c.name && !realNames.has(String(c.name).trim().toLowerCase()))
+    .map((c) => ({ ...c, _isCustom: true, byBranch: {} }));
+  return [...enrichedReal, ...customHist];
+}
+
+function populatePosBrandSelect(pool) {
+  const sel = document.getElementById('posBrandFilterSel');
+  if (!sel) return;
+  const current = posOrderState.brand || '';
+  const brands = [...new Set(pool.map((i) => String(i.brand || '').trim()).filter(Boolean))].sort((a, b) => {
+    const ia = INVENTORY_BRAND_ORDER.indexOf(a.toLowerCase());
+    const ib = INVENTORY_BRAND_ORDER.indexOf(b.toLowerCase());
+    return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib) || a.localeCompare(b);
+  });
+  sel.innerHTML = `<option value="">All Brands</option>${brands
+    .map((b) => `<option value="${escPosHtml(b)}" ${b === current ? 'selected' : ''}>${escPosHtml(b)}</option>`)
+    .join('')}`;
+}
+
+function renderPosCatalogList() {
+  const grid = document.getElementById('posCatalogGrid');
+  if (!grid) return;
+  const allPool = getPosOrderableCatalog();
+  populatePosBrandSelect(allPool);
+
+  const q = String(posOrderState.search || '').trim().toLowerCase();
+  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+  const pType = posOrderState.productType || 'ALL';
+  const brFilter = posOrderState.brand || '';
+
+  const matched = allPool.filter((it) => {
+    if (pType !== 'ALL' && (it.product_type || 'Cellphones') !== pType) return false;
+    if (brFilter && String(it.brand || '').trim() !== brFilter) return false;
+    if (!tokens.length) return true;
+    const hay = `${it.brand || ''} ${it.model || ''} ${it.name || ''} ${it.sku || ''} ${it.website_codes || ''}`.toLowerCase();
+    return tokens.every((tk) => hay.includes(tk));
+  });
+
+  matched.sort((a, b) => {
+    const aq = POS_BRANCH_IDS.reduce((s, bid) => s + (Number(a.byBranch?.[bid]?.qtyAvailable) || 0), 0);
+    const bq = POS_BRANCH_IDS.reduce((s, bid) => s + (Number(b.byBranch?.[bid]?.qtyAvailable) || 0), 0);
+    if ((aq > 0) !== (bq > 0)) return aq > 0 ? -1 : 1;
+    return getPosDisplayNameForItem(a).localeCompare(getPosDisplayNameForItem(b));
+  });
+
+  const cartQtyByPid = new Map();
+  for (const c of posOrderState.cart) {
+    if (c.productId) cartQtyByPid.set(c.productId, (cartQtyByPid.get(c.productId) || 0) + getItemTotalPieces(c));
+  }
+
+  const visible = matched.slice(0, 80);
+  if (!visible.length) {
+    grid.innerHTML = `<div class="muted small" style="padding:18px;text-align:center;">No matching products found. Click <strong>+ Custom Item</strong> above to add a new model or speaker.</div>`;
+    return;
+  }
+
+  grid.innerHTML = visible
+    .map((it) => {
+      const displayName = getPosDisplayNameForItem(it);
+      const pricing = suggestPosPricing(it, posOrderState.supplier);
+      const inCartQty = cartQtyByPid.get(it.id) || 0;
+      const mStock = Number(it.byBranch?.['br-molave']?.qtyAvailable) || 0;
+      const tStock = Number(it.byBranch?.['br-tambulig']?.qtyAvailable) || 0;
+      const bStock = Number(it.byBranch?.['br-bonifacio']?.qtyAvailable) || 0;
+      const costBadges = [];
+      if (pricing.cost > 0) {
+        costBadges.push(`<span class="pos-cost-tag">${escPosHtml(pricing.costSource)}: ₱${fmtNum(pricing.cost)}</span>`);
+      } else {
+        costBadges.push(`<span class="muted">No saved cost</span>`);
+      }
+      if (pricing.costAk > 0 && pricing.costSource !== 'Hist. A&K') costBadges.push(`<span>A&amp;K: ₱${fmtNum(pricing.costAk)}</span>`);
+      if (pricing.costOnline > 0 && pricing.costSource !== 'Hist. Online') costBadges.push(`<span>Online: ₱${fmtNum(pricing.costOnline)}</span>`);
+      if (pricing.costWeb > 0 && pricing.costSource !== 'Web AB Cost') costBadges.push(`<span>Web: ₱${fmtNum(pricing.costWeb)}</span>`);
+
+      return `
+        <div class="pos-prod-row ${inCartQty > 0 ? 'in-cart' : ''}" data-pos-pid="${escPosHtml(it.id)}">
+          <div class="pos-prod-main">
+            <div class="pos-prod-name">${escPosHtml(displayName)}${it._isCustom ? ' <span class="badge" style="font-size:9px;background:#334155;">Saved Custom</span>' : ''}</div>
+            <div class="pos-prod-meta">
+              <span class="pos-srp-tag">SRP: ${pricing.srp > 0 ? `₱${fmtNum(pricing.srp)}` : '₱0'}</span>
+              ${costBadges.join(' · ')}
+              ${it._isCustom ? '' : `<span class="pos-stock-tag">Stock M:${mStock} T:${tStock} B:${bStock}</span>`}
+            </div>
+          </div>
+          <button type="button" class="pos-add-btn" data-pos-add="${escPosHtml(it.id)}">
+            ${inCartQty > 0 ? `✓ ${inCartQty} (+1)` : '+ Add'}
+          </button>
+        </div>
+      `;
+    })
+    .join('');
+
+  grid.querySelectorAll('[data-pos-add]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      addCatalogItemToPosCart(btn.dataset.posAdd);
+    });
+  });
+  grid.querySelectorAll('.pos-prod-row').forEach((row) => {
+    row.addEventListener('click', () => addCatalogItemToPosCart(row.dataset.posPid));
+  });
+}
+
+function addCatalogItemToPosCart(productId) {
+  const pool = getPosOrderableCatalog();
+  const prod = pool.find((p) => String(p.id) === String(productId));
+  if (!prod) return;
+
+  const existing = posOrderState.cart.find((c) => String(c.productId) === String(prod.id));
+  const targetBid = POS_BRANCH_LABELS[posOrderState.singleBranchId] ? posOrderState.singleBranchId : 'br-molave';
+  if (existing) {
+    if (!existing.branchQtys) existing.branchQtys = { 'br-molave': existing.qty || 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+    existing.branchQtys[targetBid] = (Number(existing.branchQtys[targetBid]) || 0) + 1;
+    existing.qty = getItemTotalPieces(existing);
+  } else {
+    const pricing = suggestPosPricing(prod, posOrderState.supplier);
+    const branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+    branchQtys[targetBid] = 1;
+    posOrderState.cart.push({
+      uid: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      productId: prod.id,
+      displayName: getPosDisplayNameForItem(prod),
+      brand: prod.brand || '',
+      model: prod.model || prod.name || '',
+      sku: prod.website_codes || prod.sku || '',
+      productType: prod.product_type || 'Cellphones',
+      _isCustom: Boolean(prod._isCustom),
+      qty: 1,
+      branchQtys,
+      cost: pricing.cost,
+      costSource: pricing.costSource,
+      costAk: pricing.costAk,
+      costOnline: pricing.costOnline,
+      costAb: pricing.costAb,
+      costWeb: pricing.costWeb,
+      srp: pricing.srp,
+      webSrp: pricing.srp,
+    });
+  }
+  persistPosDraft();
+  renderPosCatalogList();
+  renderPosCartList();
+}
+
+function addCustomItemToPosCart() {
+  const nameEl = document.getElementById('posCustomName');
+  const qtyEl = document.getElementById('posCustomQty');
+  const costEl = document.getElementById('posCustomCost');
+  const srpEl = document.getElementById('posCustomSrp');
+  const msgEl = document.getElementById('posCartMsg');
+  const name = String(nameEl?.value || '').trim();
+  const qty = Math.max(1, Math.round(Number(qtyEl?.value) || 1));
+  const cost = Math.max(0, Number(costEl?.value) || 0);
+  const srp = Math.max(0, Number(srpEl?.value) || 0);
+  if (!name) {
+    if (msgEl) msgEl.textContent = 'Enter the model / product name first.';
+    nameEl?.focus();
+    return;
+  }
+
+  const targetBid = POS_BRANCH_LABELS[posOrderState.singleBranchId] ? posOrderState.singleBranchId : 'br-molave';
+  const branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+  branchQtys[targetBid] = qty;
+  const supPatch =
+    posOrderState.supplier === 'Online Purchase'
+      ? { costOnline: cost }
+      : posOrderState.supplier === 'AB Main Supplier'
+        ? { costAb: cost }
+        : { costAk: cost };
+
+  saveCustomPosHistoryEntry({ name, srp, ...supPatch });
+
+  posOrderState.cart.push({
+    uid: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    productId: `custom::${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+    displayName: name,
+    brand: '',
+    model: name,
+    sku: 'CUSTOM',
+    productType: 'Accessories',
+    _isCustom: true,
+    qty,
+    branchQtys,
+    cost,
+    costSource: 'Custom Entry',
+    costAk: supPatch.costAk || 0,
+    costOnline: supPatch.costOnline || 0,
+    costAb: supPatch.costAb || 0,
+    costWeb: 0,
+    srp,
+    webSrp: srp,
+  });
+
+  if (nameEl) nameEl.value = '';
+  if (qtyEl) qtyEl.value = '1';
+  if (costEl) costEl.value = '';
+  if (srpEl) srpEl.value = '';
+  if (msgEl) msgEl.textContent = `Added "${name}" (${qty} pcs) to cart ✓`;
+  persistPosDraft();
+  renderPosCatalogList();
+  renderPosCartList();
+}
+
+function renderPosCartList() {
+  const listEl = document.getElementById('posCartList');
+  const sumEl = document.getElementById('posCartSummaryBar');
+  const distBar = document.getElementById('posDistQuickBar');
+  const mobileCount = document.getElementById('posMobileCartCount');
+  if (!listEl || !sumEl) return;
+
+  const totalUnits = posOrderState.cart.reduce((s, r) => s + getItemTotalPieces(r), 0);
+  const totalCost = posOrderState.cart.reduce((s, r) => s + getItemTotalPieces(r) * (Number(r.cost) || 0), 0);
+  const totalSrp = posOrderState.cart.reduce((s, r) => s + getItemTotalPieces(r) * (Number(r.srp) || 0), 0);
+  const grossMargin = totalSrp - totalCost;
+  if (mobileCount) mobileCount.textContent = String(totalUnits);
+  if (distBar) distBar.classList.toggle('hidden', posOrderState.distMode !== 'distributed');
+
+  sumEl.innerHTML = `
+    <div>Models: <strong>${posOrderState.cart.length}</strong></div>
+    <div>Total Pieces: <strong style="color:var(--gold-bright);">${fmtNum(totalUnits)} pcs</strong></div>
+    <div>Total Cost: <strong style="color:#93c5fd;">${fmtCurrency(totalCost)}</strong></div>
+    <div>Total SRP: <strong style="color:#fde047;">${fmtCurrency(totalSrp)}</strong></div>
+    <div>Est. GP: <strong style="color:${grossMargin >= 0 ? '#86efac' : '#fca5a5'};">${fmtCurrency(grossMargin)}</strong></div>
+  `;
+
+  if (!posOrderState.cart.length) {
+    listEl.innerHTML = `
+      <div class="muted small" style="padding:26px 14px;text-align:center;">
+        Cart is empty.<br/>Tap any phone or accessory on the left (or use <strong>+ Custom Item</strong>) to start building your <strong>${escPosHtml(posOrderState.supplier)}</strong> order.
+      </div>`;
+    return;
+  }
+
+  listEl.innerHTML = posOrderState.cart
+    .map((row, idx) => {
+      const pcs = getItemTotalPieces(row);
+      const bq = row.branchQtys || { 'br-molave': pcs, 'br-tambulig': 0, 'br-bonifacio': 0 };
+      const unitMargin = (Number(row.srp) || 0) - (Number(row.cost) || 0);
+      const costChips = [];
+      if (row.costAk > 0) costChips.push(['A&K', row.costAk]);
+      if (row.costOnline > 0) costChips.push(['Online', row.costOnline]);
+      if (row.costWeb > 0) costChips.push(['Web', row.costWeb]);
+      if (row.costAb > 0) costChips.push(['AB Main', row.costAb]);
+
+      const qtyControlHtml =
+        posOrderState.distMode === 'single'
+          ? `
+            <div class="pos-qty-stepper">
+              <button type="button" class="secondary pos-qty-dec" data-idx="${idx}" aria-label="Decrease pieces">−</button>
+              <input type="number" class="pos-qty-inp" data-idx="${idx}" min="0" step="1" value="${pcs}" />
+              <button type="button" class="secondary pos-qty-inc" data-idx="${idx}" aria-label="Increase pieces">+</button>
+            </div>
+          `
+          : `
+            <div class="pos-branch-splits">
+              <label class="pos-br-box"><span>MOL</span><input type="number" class="pos-br-qty" data-idx="${idx}" data-bid="br-molave" min="0" step="1" value="${bq['br-molave'] || 0}" /></label>
+              <label class="pos-br-box"><span>TAM</span><input type="number" class="pos-br-qty" data-idx="${idx}" data-bid="br-tambulig" min="0" step="1" value="${bq['br-tambulig'] || 0}" /></label>
+              <label class="pos-br-box"><span>BON</span><input type="number" class="pos-br-qty" data-idx="${idx}" data-bid="br-bonifacio" min="0" step="1" value="${bq['br-bonifacio'] || 0}" /></label>
+            </div>
+          `;
+
+      return `
+        <div class="pos-cart-item" data-idx="${idx}">
+          <div class="pos-cart-item-head">
+            <input type="text" class="pos-cart-name-inp" data-idx="${idx}" value="${escPosHtml(row.displayName)}" />
+            <span class="badge" style="font-size:10px;background:#0f172a;color:#93c5fd;">${escPosHtml(row.costSource || 'Cost')}</span>
+            <button type="button" class="secondary pos-cart-del" data-idx="${idx}" style="padding:2px 7px;min-height:26px;color:#fca5a5;">✕</button>
+          </div>
+          <div class="pos-cart-fields">
+            <div>
+              <div style="font-size:10px;font-weight:700;color:var(--muted);margin-bottom:3px;">PIECES (${pcs})</div>
+              ${qtyControlHtml}
+            </div>
+            <div class="pos-money-col">
+              <label><span>COST ₱</span><span style="color:#86efac;">${row.srp > 0 ? `${unitMargin >= 0 ? '+' : ''}₱${fmtNum(Math.round(unitMargin))}` : ''}</span></label>
+              <input type="number" class="pos-cost-inp" data-idx="${idx}" min="0" step="0.01" value="${Number(row.cost) || ''}" placeholder="0.00" />
+              ${costChips.length ? `<div class="pos-cost-chips">${costChips.map(([lbl, val]) => `<button type="button" class="pos-cost-chip" data-idx="${idx}" data-val="${val}">${lbl}: ₱${fmtNum(val)}</button>`).join('')}</div>` : ''}
+            </div>
+            <div class="pos-money-col">
+              <label><span>SRP ₱</span><span>${row.webSrp > 0 && Number(row.srp) !== Number(row.webSrp) ? `Web: ₱${fmtNum(row.webSrp)}` : 'Web AB'}</span></label>
+              <input type="number" class="pos-srp-inp" data-idx="${idx}" min="0" step="0.01" value="${Number(row.srp) || ''}" placeholder="0.00" />
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  listEl.querySelectorAll('.pos-cart-name-inp').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      const r = posOrderState.cart[Number(inp.dataset.idx)];
+      if (!r) return;
+      r.displayName = inp.value.trim() || r.displayName;
+      persistPosDraft();
+    });
+  });
+
+  const updateRowSummaryLive = () => {
+    const u = posOrderState.cart.reduce((s, r) => s + getItemTotalPieces(r), 0);
+    const c = posOrderState.cart.reduce((s, r) => s + getItemTotalPieces(r) * (Number(r.cost) || 0), 0);
+    const sr = posOrderState.cart.reduce((s, r) => s + getItemTotalPieces(r) * (Number(r.srp) || 0), 0);
+    if (mobileCount) mobileCount.textContent = String(u);
+    sumEl.innerHTML = `
+      <div>Models: <strong>${posOrderState.cart.length}</strong></div>
+      <div>Total Pieces: <strong style="color:var(--gold-bright);">${fmtNum(u)} pcs</strong></div>
+      <div>Total Cost: <strong style="color:#93c5fd;">${fmtCurrency(c)}</strong></div>
+      <div>Total SRP: <strong style="color:#fde047;">${fmtCurrency(sr)}</strong></div>
+      <div>Est. GP: <strong style="color:${sr - c >= 0 ? '#86efac' : '#fca5a5'};">${fmtCurrency(sr - c)}</strong></div>
+    `;
+  };
+
+  listEl.querySelectorAll('.pos-qty-dec').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const r = posOrderState.cart[Number(btn.dataset.idx)];
+      if (!r) return;
+      const next = Math.max(0, getItemTotalPieces(r) - 1);
+      const tgt = POS_BRANCH_LABELS[posOrderState.singleBranchId] ? posOrderState.singleBranchId : 'br-molave';
+      r.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, [tgt]: next };
+      r.qty = next;
+      persistPosDraft();
+      renderPosCartList();
+      renderPosCatalogList();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-qty-inc').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const r = posOrderState.cart[Number(btn.dataset.idx)];
+      if (!r) return;
+      const next = getItemTotalPieces(r) + 1;
+      const tgt = POS_BRANCH_LABELS[posOrderState.singleBranchId] ? posOrderState.singleBranchId : 'br-molave';
+      r.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, [tgt]: next };
+      r.qty = next;
+      persistPosDraft();
+      renderPosCartList();
+      renderPosCatalogList();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-qty-inp').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const r = posOrderState.cart[Number(inp.dataset.idx)];
+      if (!r) return;
+      const next = Math.max(0, Math.round(Number(inp.value) || 0));
+      const tgt = POS_BRANCH_LABELS[posOrderState.singleBranchId] ? posOrderState.singleBranchId : 'br-molave';
+      r.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, [tgt]: next };
+      r.qty = next;
+      persistPosDraft();
+      updateRowSummaryLive();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-br-qty').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const r = posOrderState.cart[Number(inp.dataset.idx)];
+      const bid = inp.dataset.bid;
+      if (!r || !bid) return;
+      if (!r.branchQtys) r.branchQtys = { 'br-molave': r.qty || 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+      r.branchQtys[bid] = Math.max(0, Math.round(Number(inp.value) || 0));
+      r.qty = getItemTotalPieces(r);
+      persistPosDraft();
+      updateRowSummaryLive();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-cost-inp').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const r = posOrderState.cart[Number(inp.dataset.idx)];
+      if (!r) return;
+      r.cost = Math.max(0, Number(inp.value) || 0);
+      r.costSource = 'Edited';
+      persistPosDraft();
+      updateRowSummaryLive();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-srp-inp').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const r = posOrderState.cart[Number(inp.dataset.idx)];
+      if (!r) return;
+      r.srp = Math.max(0, Number(inp.value) || 0);
+      persistPosDraft();
+      updateRowSummaryLive();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-cost-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const r = posOrderState.cart[Number(btn.dataset.idx)];
+      if (!r) return;
+      r.cost = Math.max(0, Number(btn.dataset.val) || 0);
+      r.costSource = btn.textContent.split(':')[0];
+      persistPosDraft();
+      renderPosCartList();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-cart-del').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      posOrderState.cart.splice(Number(btn.dataset.idx), 1);
+      persistPosDraft();
+      renderPosCartList();
+      renderPosCatalogList();
+    });
+  });
+}
+
+async function syncPosEditedCostsToCatalog(cartItems, supplierName) {
+  const shouldRemember = Boolean(document.getElementById('posAutoSaveCostsChk')?.checked);
+  if (!shouldRemember) return;
+  const sup = supplierName || posOrderState.supplier;
+  const keyField = sup === 'Online Purchase' ? 'cost_online' : sup === 'AB Main Supplier' ? 'cost_ab' : 'cost_ak';
+  const patchKey = sup === 'Online Purchase' ? 'costOnline' : sup === 'AB Main Supplier' ? 'costAb' : 'costAk';
+
+  for (const row of cartItems) {
+    const cost = Number(row.cost) || 0;
+    if (row._isCustom || String(row.productId || '').startsWith('custom::')) {
+      saveCustomPosHistoryEntry({
+        name: row.displayName,
+        srp: Number(row.srp) || 0,
+        [patchKey]: cost,
+      });
+      continue;
+    }
+    if (cost <= 0 || !row.productId) continue;
+    const invItem = (state.inventory?.items || []).find((i) => i.id === row.productId);
+    if (invItem && Number(invItem[keyField] || 0) !== cost) {
+      invItem[keyField] = cost;
+      await saveProductSupplierCosts(row.productId, { [patchKey]: cost }).catch(() => null);
+    }
+  }
+}
+
+async function savePosCartAsPendingOrder() {
+  const msgEl = document.getElementById('posCartMsg');
+  const activeRows = posOrderState.cart.filter((r) => getItemTotalPieces(r) > 0);
+  if (!activeRows.length) {
+    if (msgEl) msgEl.textContent = 'Add at least 1 item with pieces > 0 first.';
+    return null;
+  }
+
+  const btn = document.getElementById('posSavePendingBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+  try {
+    await syncPosEditedCostsToCatalog(activeRows, posOrderState.supplier);
+
+    const itemsPayload = [];
+    for (const r of activeRows) {
+      const pcsMap =
+        posOrderState.distMode === 'single'
+          ? { [posOrderState.singleBranchId || 'br-molave']: getItemTotalPieces(r) }
+          : r.branchQtys || { [posOrderState.singleBranchId || 'br-molave']: getItemTotalPieces(r) };
+      for (const bid of POS_BRANCH_IDS) {
+        const q = Math.max(0, Math.round(Number(pcsMap[bid]) || 0));
+        if (q <= 0) continue;
+        const bName = POS_BRANCH_NAMES[bid] || 'Molave';
+        itemsPayload.push({
+          key: `${r.productId || r.displayName}::${bid}`,
+          productId: r.productId || '',
+          brand: r.brand || '',
+          model: r.model || r.displayName,
+          displayModel: r.displayName,
+          sku: r.sku || '',
+          branchId: bid,
+          branchName: bName,
+          supplier: posOrderState.supplier || 'A&K',
+          tierKey: r.productType === 'Cellphones' ? 'CORE' : 'ACCESSORY',
+          tierLabel: r.productType === 'Cellphones' ? 'Cellphone' : 'Accessory',
+          avail: 0,
+          branchDemand90: 0,
+          storewideDemand90: 0,
+          requestedQty: q,
+          qty: q,
+          requestedCost: Number(r.cost) || 0,
+          unitCost: Number(r.cost) || 0,
+          srp: Number(r.srp) || 0,
+          approved: true,
+          receivedQty: null,
+          receivedCost: Number(r.cost) || 0,
+          receivedDate: '',
+          abDeliveryNo: '',
+          abReportedQty: null,
+          isExtraItem: false,
+        });
+      }
+    }
+
+    const supFilter = posOrderState.supplier === 'Online Purchase' ? 'ONLINE' : posOrderState.supplier === 'AB Main Supplier' ? 'AB' : 'AK';
+    const titleInp = (document.getElementById('posOrderTitleInput')?.value || '').trim();
+    const title =
+      titleInp ||
+      `${posOrderState.supplier} • ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
+
+    let createdOrder = null;
+    if (IS_STATIC_GH) {
+      const now = new Date().toISOString();
+      const dayTag = now.slice(0, 10).replace(/-/g, '');
+      const all = getLocalSavedOrders();
+      const phCnt = all.filter((o) => String(o.id || '').startsWith(`PO-PH-${dayTag}-`)).length;
+      const id = `PO-PH-${dayTag}-${String(phCnt + 1).padStart(2, '0')}`;
+      createdOrder = {
+        id,
+        title,
+        status: 'Sent to Supplier',
+        supplierFilter: supFilter,
+        notes: `POS ${posOrderState.supplier} order (${posOrderState.distMode === 'single' ? POS_BRANCH_NAMES[posOrderState.singleBranchId] : 'Distributed'})`,
+        expectedDate: '',
+        abDeliveryRefs: '',
+        items: itemsPayload,
+        ...computeOrderSummaryMetrics(itemsPayload, 'Sent to Supplier'),
+        createdAt: now,
+        updatedAt: now,
+      };
+      all.unshift(createdOrder);
+      setLocalSavedOrders(all);
+      state.savedOrders = all;
+    } else {
+      const res = await api('/api/purchase-orders', {
+        method: 'POST',
+        body: JSON.stringify({ title, status: 'Sent to Supplier', supplierFilter: supFilter, notes: '', items: itemsPayload }),
+      });
+      createdOrder = res?.order || null;
+      await loadSavedPurchaseOrders();
+    }
+
+    if (createdOrder) {
+      renderSavedOrdersPanel();
+      buildRestockDraftPlan();
+      renderRestockCards();
+      if (msgEl) msgEl.innerHTML = `<span style="color:#86efac;">✓ Saved Pending Order <strong>${escPosHtml(createdOrder.id)}</strong> &amp; remembered supplier costs!</span>`;
+    }
+    return createdOrder;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '💾 Save Pending Order'; }
+  }
+}
+
+function openPosOrderModal() {
+  restorePosDraftOnce();
+  const modal = document.getElementById('posOrderModal');
+  if (!modal) return;
+  document.querySelectorAll('#posSupplierTabs .pos-pill').forEach((b) => b.classList.toggle('active', b.dataset.supplier === posOrderState.supplier));
+  document.querySelectorAll('#posDistModeTabs .pos-pill').forEach((b) => b.classList.toggle('active', b.dataset.dist === posOrderState.distMode));
+  const brSel = document.getElementById('posSingleBranchSel');
+  if (brSel) {
+    brSel.value = posOrderState.singleBranchId;
+    brSel.classList.toggle('hidden', posOrderState.distMode !== 'single');
+  }
+  const titleEl = document.getElementById('posOrderTitleInput');
+  if (titleEl && !titleEl.value) titleEl.value = posOrderState.orderTitle || '';
+  setPosMobilePane(posOrderState.mobilePane || 'catalog');
+  renderPosCatalogList();
+  renderPosCartList();
+  modal.classList.remove('hidden');
+  setTimeout(() => document.getElementById('posCatalogSearch')?.focus(), 60);
+}
+
+function convertOrderRowsToSysInputItems(rows) {
+  const map = new Map();
+  const itemsById = new Map((state.inventory?.items || []).map((p) => [p.id, p]));
+  for (const r of rows || []) {
+    const qty = Math.max(0, Math.round(Number(r.qty) || 0));
+    if (qty <= 0) continue;
+    const prod = itemsById.get(r.productId);
+    const displayName = String(r.displayModel || r.displayName || r.model || prod?.name || 'Item').trim();
+    const cost = Math.max(0, Number(r.unitCost ?? r.cost) || 0);
+    const srp = Math.max(0, Number(r.srp ?? prod?.base_price) || 0);
+    const bid = POS_BRANCH_LABELS[r.branchId]
+      ? r.branchId
+      : Object.entries(POS_BRANCH_NAMES).find(([, nm]) => nm.toLowerCase() === String(r.branchName || '').toLowerCase())?.[0] || 'br-molave';
+    const key = `${r.productId || displayName}::${cost.toFixed(2)}::${srp.toFixed(2)}`;
+    if (!map.has(key)) {
+      map.set(key, {
+        uid: key,
+        productId: r.productId || '',
+        displayName,
+        qty: 0,
+        branchQtys: { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 },
+        cost,
+        srp,
+      });
+    }
+    const entry = map.get(key);
+    entry.branchQtys[bid] += qty;
+    entry.qty = getItemTotalPieces(entry);
+  }
+  return [...map.values()];
+}
+
+function openSystemInputPreviewFromPos() {
+  const validRows = posOrderState.cart.filter((r) => getItemTotalPieces(r) > 0);
+  if (!validRows.length) {
+    const msg = document.getElementById('posCartMsg');
+    if (msg) msg.textContent = 'Add at least 1 product to preview.';
+    return;
+  }
+  syncPosEditedCostsToCatalog(validRows, posOrderState.supplier).catch(() => {});
+  sysInputPreviewState.source = 'pos';
+  sysInputPreviewState.distMode = posOrderState.distMode;
+  sysInputPreviewState.singleBranchId = posOrderState.singleBranchId;
+  sysInputPreviewState.supplierLabel = posOrderState.supplier;
+  sysInputPreviewState.items = validRows.map((r) => ({
+    uid: r.uid,
+    productId: r.productId,
+    displayName: r.displayName,
+    qty: getItemTotalPieces(r),
+    branchQtys: {
+      'br-molave': Number(r.branchQtys?.['br-molave']) || 0,
+      'br-tambulig': Number(r.branchQtys?.['br-tambulig']) || 0,
+      'br-bonifacio': Number(r.branchQtys?.['br-bonifacio']) || 0,
+    },
+    cost: Number(r.cost) || 0,
+    srp: Number(r.srp) || 0,
+  }));
+  renderSystemInputPreviewModal();
+  document.getElementById('systemInputPreviewModal')?.classList.remove('hidden');
+}
+
+function openSystemInputPreviewFromOrder(overrideOrder = null) {
+  const { selected, order } = getGroupedReorderPlan(overrideOrder, true);
+  if (!selected || !selected.length) {
+    alert('No selected units to preview.');
+    return;
+  }
+  const items = convertOrderRowsToSysInputItems(selected);
+  const activeBranches = new Set();
+  for (const it of items) {
+    for (const bid of POS_BRANCH_IDS) {
+      if ((it.branchQtys[bid] || 0) > 0) activeBranches.add(bid);
+    }
+  }
+  const branchArr = [...activeBranches];
+  sysInputPreviewState.source = 'reorder';
+  sysInputPreviewState.distMode = branchArr.length > 1 ? 'distributed' : 'single';
+  sysInputPreviewState.singleBranchId = branchArr[0] || 'br-molave';
+  sysInputPreviewState.supplierLabel = order?.title || selected[0]?.supplier || 'Order';
+  sysInputPreviewState.items = items;
+  renderSystemInputPreviewModal();
+  document.getElementById('systemInputPreviewModal')?.classList.remove('hidden');
+}
+
+function getComputedSystemInputSheets(branchFilterId = '') {
+  const opts = {
+    includeCost: sysInputPreviewState.includeCost,
+    distributionMode: sysInputPreviewState.distMode,
+    targetBranchId: sysInputPreviewState.singleBranchId,
+    branchOrder: branchFilterId ? [branchFilterId] : POS_BRANCH_IDS,
+    branchLabels: POS_BRANCH_LABELS,
+  };
+  if (window.ABMathCore && typeof window.ABMathCore.buildSystemInputSheets === 'function') {
+    const built = window.ABMathCore.buildSystemInputSheets(sysInputPreviewState.items, opts);
+    return branchFilterId ? built.filter((s) => s.branchId === branchFilterId) : built;
+  }
+  return [];
+}
+
+function syncSysInputBackToPosIfNeeded() {
+  if (sysInputPreviewState.source !== 'pos') return;
+  for (const it of sysInputPreviewState.items) {
+    const match = posOrderState.cart.find((c) => c.uid === it.uid);
+    if (match) {
+      match.branchQtys = { ...it.branchQtys };
+      match.qty = getItemTotalPieces(it);
+    }
+  }
+  persistPosDraft();
+  renderPosCartList();
+}
+
+function renderSystemInputSheetHtml(sheet) {
+  const showActions = sysInputPreviewState.distMode === 'distributed';
+  const rowsHtml = sheet.rows
+    .map(
+      (r) => `
+      <tr>
+        <td class="sysinput-excel-name">${escPosHtml(r.name)}</td>
+        <td class="sysinput-excel-pcs">${r.pieces}</td>
+        ${sheet.includeCost ? `<td class="sysinput-excel-num">${fmtSheetMoney(r.cost)}</td>` : ''}
+        <td class="sysinput-excel-num">${fmtSheetMoney(r.srp)}</td>
+      </tr>`
+    )
+    .join('');
+
+  return `
+    <div class="sysinput-sheet-card" data-branch-sheet="${escPosHtml(sheet.branchId)}">
+      ${
+        showActions
+          ? `<div class="sysinput-sheet-card-bar sysinput-no-print">
+              <span><strong>${escPosHtml(sheet.branchLabel)}</strong> · ${sheet.totalPieces} pcs${sheet.includeCost ? ` · Cost ₱${fmtSheetMoney(sheet.totalCostValue)}` : ''} · SRP ₱${fmtSheetMoney(sheet.totalSrpValue)}</span>
+              <span style="display:flex;gap:5px;">
+                <button type="button" class="sysinput-mini-btn sysinput-branch-png" data-bid="${escPosHtml(sheet.branchId)}" style="background:#15803d;color:#fff;border-color:#166534;">🖼️ ${escPosHtml(sheet.branchLabel)} PNG</button>
+                <button type="button" class="sysinput-mini-btn sysinput-branch-msg" data-bid="${escPosHtml(sheet.branchId)}" style="background:#0084ff;color:#fff;border-color:#0284c7;">💬 Messenger</button>
+              </span>
+            </div>`
+          : ''
+      }
+      <table class="sysinput-excel-table">
+        <thead>
+          <tr>
+            <td class="sysinput-excel-title" colspan="2">${escPosHtml(sheet.headerTitle)}</td>
+            ${sheet.includeCost ? '<td></td>' : ''}
+            <td></td>
+          </tr>
+          <tr class="sysinput-excel-head">
+            <th></th>
+            <th class="sysinput-excel-pcs">PIECES</th>
+            ${sheet.includeCost ? '<th class="sysinput-excel-num">COST</th>' : ''}
+            <th class="sysinput-excel-num">SRP</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+          <tr class="sysinput-excel-total">
+            <td></td>
+            <td class="sysinput-excel-pcs">${sheet.totalPieces}</td>
+            ${sheet.includeCost ? '<td></td>' : ''}
+            <td></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderSystemInputAllocTable() {
+  const wrap = document.getElementById('sysInputAllocTableWrap');
+  if (!wrap) return;
+  wrap.innerHTML = `
+    <table class="sysinput-alloc-table">
+      <thead>
+        <tr>
+          <th>Model</th>
+          <th>MOLAVE</th>
+          <th>TAMBULIG</th>
+          <th>BONIFACIO</th>
+          <th>Total</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${sysInputPreviewState.items
+          .map((it, idx) => {
+            const bq = it.branchQtys || { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+            const tot = getItemTotalPieces(it);
+            return `
+              <tr>
+                <td>${escPosHtml(it.displayName)}</td>
+                <td><input type="number" class="sysinput-alloc-inp" data-idx="${idx}" data-bid="br-molave" min="0" step="1" value="${bq['br-molave'] || 0}" /></td>
+                <td><input type="number" class="sysinput-alloc-inp" data-idx="${idx}" data-bid="br-tambulig" min="0" step="1" value="${bq['br-tambulig'] || 0}" /></td>
+                <td><input type="number" class="sysinput-alloc-inp" data-idx="${idx}" data-bid="br-bonifacio" min="0" step="1" value="${bq['br-bonifacio'] || 0}" /></td>
+                <td class="sysinput-alloc-rowtot" data-idx="${idx}"><strong>${tot}</strong></td>
+              </tr>`;
+          })
+          .join('')}
+      </tbody>
+    </table>
+  `;
+
+  wrap.querySelectorAll('.sysinput-alloc-inp').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const idx = Number(inp.dataset.idx);
+      const bid = inp.dataset.bid;
+      const it = sysInputPreviewState.items[idx];
+      if (!it || !bid) return;
+      if (!it.branchQtys) it.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+      it.branchQtys[bid] = Math.max(0, Math.round(Number(inp.value) || 0));
+      it.qty = getItemTotalPieces(it);
+      const totCell = wrap.querySelector(`.sysinput-alloc-rowtot[data-idx="${idx}"]`);
+      if (totCell) totCell.innerHTML = `<strong>${it.qty}</strong>`;
+      syncSysInputBackToPosIfNeeded();
+      renderSystemInputSheetsStage();
+    });
+  });
+}
+
+function renderSystemInputSheetsStage() {
+  const stage = document.getElementById('sysInputPaperStage');
+  const subEl = document.getElementById('sysInputModalSub');
+  if (!stage) return;
+  const sheets = getComputedSystemInputSheets();
+  const grandPieces = sheets.reduce((s, sh) => s + sh.totalPieces, 0);
+  const grandCost = sheets.reduce((s, sh) => s + sh.totalCostValue, 0);
+  const grandSrp = sheets.reduce((s, sh) => s + sh.totalSrpValue, 0);
+
+  if (subEl) {
+    subEl.textContent = `${sysInputPreviewState.supplierLabel || 'Order'} • ${sheets.length} sheet(s) • ${grandPieces} pcs${sysInputPreviewState.includeCost ? ` • Cost ₱${fmtSheetMoney(grandCost)}` : ''} • SRP ₱${fmtSheetMoney(grandSrp)}`;
+  }
+
+  if (!sheets.length) {
+    stage.innerHTML = `<div style="padding:24px;text-align:center;color:#57534e;background:#fff;border-radius:8px;">All branch quantities are 0. Assign at least 1 piece above.</div>`;
+    return;
+  }
+
+  stage.innerHTML = sheets.map(renderSystemInputSheetHtml).join('');
+  stage.querySelectorAll('.sysinput-branch-png').forEach((btn) => {
+    btn.addEventListener('click', () => downloadSystemInputPng(btn.dataset.bid));
+  });
+  stage.querySelectorAll('.sysinput-branch-msg').forEach((btn) => {
+    btn.addEventListener('click', () => shareSystemInputToMessenger(btn.dataset.bid));
+  });
+}
+
+function renderSystemInputPreviewModal() {
+  document.querySelectorAll('#sysInputCostTabs .sysinput-seg-btn').forEach((b) => {
+    b.classList.toggle('active', (b.dataset.cost === '1') === Boolean(sysInputPreviewState.includeCost));
+  });
+  document.querySelectorAll('#sysInputDistTabs .sysinput-seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.dist === sysInputPreviewState.distMode);
+  });
+  const brSel = document.getElementById('sysInputSingleBranchSel');
+  if (brSel) {
+    brSel.value = sysInputPreviewState.singleBranchId || 'br-molave';
+    brSel.classList.toggle('hidden', sysInputPreviewState.distMode !== 'single');
+  }
+  const allocBox = document.getElementById('sysInputAllocBox');
+  if (allocBox) allocBox.classList.toggle('hidden', sysInputPreviewState.distMode !== 'distributed');
+  const backBtn = document.getElementById('sysInputBackToPosBtn');
+  if (backBtn) backBtn.classList.toggle('hidden', sysInputPreviewState.source !== 'pos');
+  const msgEl = document.getElementById('sysInputStatusMsg');
+  if (msgEl) msgEl.innerHTML = '';
+
+  if (sysInputPreviewState.distMode === 'distributed') renderSystemInputAllocTable();
+  renderSystemInputSheetsStage();
+}
+
+function renderSystemInputSheetsToCanvas(sheets) {
+  const scale = 2;
+  const fontFamily = 'Calibri, Arial, Helvetica, sans-serif';
+  const rowH = 30;
+  const outerPadX = 16;
+  const outerPadY = 16;
+  const sheetGap = 24;
+  const extraRightColW = 36;
+
+  const tmpCanvas = document.createElement('canvas');
+  const tmpCtx = tmpCanvas.getContext('2d');
+  tmpCtx.font = `16px ${fontFamily}`;
+
+  let maxNameW = 240;
+  for (const sh of sheets) {
+    const titleW = Math.ceil(tmpCtx.measureText(sh.headerTitle || '').width);
+    maxNameW = Math.max(maxNameW, titleW - 70);
+    for (const r of sh.rows || []) {
+      maxNameW = Math.max(maxNameW, Math.ceil(tmpCtx.measureText(String(r.name || '')).width) + 26);
+    }
+  }
+  const colNameW = Math.min(500, Math.max(255, maxNameW));
+  const colPcsW = 92;
+  const colCostW = 120;
+  const colSrpW = 122;
+
+  const hasAnyCost = sheets.some((s) => s.includeCost);
+  const tableW = colNameW + colPcsW + (hasAnyCost ? colCostW : 0) + colSrpW + extraRightColW;
+  const totalCanvasW = tableW + outerPadX * 2;
+
+  const sheetHeights = sheets.map((sh) => (sh.rows.length + 4) * rowH);
+  const totalCanvasH = outerPadY * 2 + sheetHeights.reduce((s, h) => s + h, 0) + Math.max(0, sheets.length - 1) * sheetGap;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = totalCanvasW * scale;
+  canvas.height = totalCanvasH * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(scale, scale);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, totalCanvasW, totalCanvasH);
+
+  let yCursor = outerPadY;
+  for (const sh of sheets) {
+    const cols = sh.includeCost
+      ? [colNameW, colPcsW, colCostW, colSrpW, extraRightColW]
+      : [colNameW, colPcsW, colSrpW, extraRightColW];
+    const colX = [outerPadX];
+    for (let i = 0; i < cols.length; i++) colX.push(colX[i] + cols[i]);
+    const numRows = sh.rows.length + 4;
+
+    ctx.strokeStyle = '#d4d4d4';
+    ctx.lineWidth = 1;
+    for (let r = 0; r <= numRows; r++) {
+      const y = Math.round(yCursor + r * rowH) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(colX[0], y);
+      ctx.lineTo(colX[cols.length], y);
+      ctx.stroke();
+    }
+    for (let c = 0; c <= cols.length; c++) {
+      const x = Math.round(colX[c]) + 0.5;
+      ctx.beginPath();
+      const startY = c === 1 ? yCursor + rowH : yCursor;
+      ctx.moveTo(x, startY);
+      ctx.lineTo(x, yCursor + numRows * rowH);
+      ctx.stroke();
+    }
+
+    const headerBotY = Math.round(yCursor + 2 * rowH);
+    ctx.strokeStyle = '#737373';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(colX[0], headerBotY);
+    ctx.lineTo(colX[cols.length - 1], headerBotY);
+    ctx.stroke();
+
+    ctx.fillStyle = '#000000';
+    ctx.textBaseline = 'middle';
+
+    ctx.font = `700 16.5px ${fontFamily}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(sh.headerTitle, colX[0] + 10, yCursor + rowH * 0.52);
+
+    ctx.font = `700 16px ${fontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.fillText('PIECES', colX[1] + cols[1] / 2, yCursor + rowH * 1.5);
+    ctx.textAlign = 'left';
+    if (sh.includeCost) {
+      ctx.fillText('COST', colX[2] + 10, yCursor + rowH * 1.5);
+      ctx.fillText('SRP', colX[3] + 10, yCursor + rowH * 1.5);
+    } else {
+      ctx.fillText('SRP', colX[2] + 10, yCursor + rowH * 1.5);
+    }
+
+    ctx.font = `400 16px ${fontFamily}`;
+    sh.rows.forEach((row, i) => {
+      const midY = yCursor + (2 + i + 0.52) * rowH;
+      ctx.textAlign = 'left';
+      ctx.fillText(String(row.name || ''), colX[0] + 10, midY, cols[0] - 18);
+      ctx.textAlign = 'center';
+      ctx.fillText(String(row.pieces), colX[1] + cols[1] / 2, midY);
+      ctx.textAlign = 'right';
+      if (sh.includeCost) {
+        ctx.fillText(fmtSheetMoney(row.cost), colX[3] - 10, midY);
+        ctx.fillText(fmtSheetMoney(row.srp), colX[4] - 10, midY);
+      } else {
+        ctx.fillText(fmtSheetMoney(row.srp), colX[3] - 10, midY);
+      }
+    });
+
+    const totTopY = Math.round(yCursor + (2 + sh.rows.length) * rowH) + 0.5;
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(colX[1], totTopY);
+    ctx.lineTo(colX[2], totTopY);
+    ctx.stroke();
+
+    ctx.font = `400 16px ${fontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(String(sh.totalPieces), colX[1] + cols[1] / 2, totTopY + rowH * 0.5);
+
+    yCursor += numRows * rowH + sheetGap;
+  }
+
+  return canvas;
+}
+
+function canvasToPngBlob(canvas) {
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), 'image/png');
+  });
+}
+
+function buildSystemInputFilename(sheets) {
+  const day = todayStr || new Date().toISOString().slice(0, 10);
+  const tag = sheets.length === 1 ? sheets[0].branchLabel : 'ALL_BRANCHES';
+  const modeTag = sysInputPreviewState.includeCost ? 'WITH_COST' : 'SRP_ONLY';
+  return `FOR_SYSTEM_INPUT_${tag}_${modeTag}_${day}.png`;
+}
+
+function buildSystemInputCopyText(sheets) {
+  return sheets
+    .map((sh) => {
+      const lines = [sh.headerTitle];
+      for (const r of sh.rows) {
+        lines.push(
+          sh.includeCost
+            ? `${r.name} — ${r.pieces} pcs | Cost ₱${fmtSheetMoney(r.cost)} | SRP ₱${fmtSheetMoney(r.srp)}`
+            : `${r.name} — ${r.pieces} pcs | SRP ₱${fmtSheetMoney(r.srp)}`
+        );
+      }
+      lines.push(`TOTAL PIECES: ${sh.totalPieces}`);
+      return lines.join('\n');
+    })
+    .join('\n\n');
+}
+
+async function downloadSystemInputPng(branchFilterId = '') {
+  const sheets = getComputedSystemInputSheets(branchFilterId);
+  const msgEl = document.getElementById('sysInputStatusMsg');
+  if (!sheets.length) return;
+  const canvas = renderSystemInputSheetsToCanvas(sheets);
+  const blob = await canvasToPngBlob(canvas);
+  if (!blob) return;
+  const fname = buildSystemInputFilename(sheets);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fname;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  if (msgEl) msgEl.textContent = `✓ Downloaded picture: ${fname}`;
+}
+
+async function shareSystemInputToMessenger(branchFilterId = '') {
+  const sheets = getComputedSystemInputSheets(branchFilterId);
+  const msgEl = document.getElementById('sysInputStatusMsg');
+  if (!sheets.length) return;
+  const canvas = renderSystemInputSheetsToCanvas(sheets);
+  const blob = await canvasToPngBlob(canvas);
+  if (!blob) return;
+  const fname = buildSystemInputFilename(sheets);
+  const shareText = sheets.map((s) => `${s.headerTitle} (${s.totalPieces} pcs)`).join(' • ');
+
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof File === 'function') {
+    try {
+      const pngFile = new File([blob], fname, { type: 'image/png' });
+      if (!navigator.canShare || navigator.canShare({ files: [pngFile] })) {
+        await navigator.share({
+          files: [pngFile],
+          title: sheets[0]?.headerTitle || 'FOR SYSTEM INPUT',
+          text: shareText,
+        });
+        if (msgEl) msgEl.textContent = '✓ Shared picture via device Share Sheet (Messenger ready)!';
+        return;
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+
+  let copiedImage = false;
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem === 'function') {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      copiedImage = true;
+    } catch {
+      copiedImage = false;
+    }
+  }
+
+  if (!copiedImage) {
+    await downloadSystemInputPng(branchFilterId);
+  }
+
+  if (msgEl) {
+    msgEl.innerHTML = copiedImage
+      ? `<span>✓ Sheet picture copied! Press <strong>Ctrl+V</strong> inside Messenger chat to send →</span> <a href="https://www.messenger.com/" target="_blank" rel="noopener noreferrer">Open Messenger ↗</a>`
+      : `<span>✓ PNG picture saved (${escPosHtml(fname)}) — drag &amp; drop it into Messenger →</span> <a href="https://www.messenger.com/" target="_blank" rel="noopener noreferrer">Open Messenger ↗</a>`;
+  }
+}
+
+document.getElementById('openPosOrderModalBtn')?.addEventListener('click', openPosOrderModal);
+document.getElementById('closePosOrderBtn')?.addEventListener('click', () => {
+  document.getElementById('posOrderModal')?.classList.add('hidden');
+});
+document.getElementById('posOrderModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'posOrderModal') e.currentTarget.classList.add('hidden');
+});
+
+document.querySelectorAll('#posSupplierTabs .pos-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const nextSup = btn.dataset.supplier || 'A&K';
+    posOrderState.supplier = nextSup;
+    document.querySelectorAll('#posSupplierTabs .pos-pill').forEach((b) => b.classList.toggle('active', b === btn));
+    for (const r of posOrderState.cart) {
+      if (r.costSource && r.costSource !== 'Edited' && r.costSource !== 'Custom Entry') {
+        const sug = suggestPosPricing(
+          { base_price: r.srp, cost_ak: r.costAk, cost_online: r.costOnline, cost_ab: r.costAb, cost_price: r.costWeb },
+          nextSup
+        );
+        if (sug.cost > 0) {
+          r.cost = sug.cost;
+          r.costSource = sug.costSource;
+        }
+      }
+    }
+    persistPosDraft();
+    renderPosCatalogList();
+    renderPosCartList();
+  });
+});
+
+document.querySelectorAll('#posDistModeTabs .pos-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.dist === 'distributed' ? 'distributed' : 'single';
+    posOrderState.distMode = mode;
+    document.querySelectorAll('#posDistModeTabs .pos-pill').forEach((b) => b.classList.toggle('active', b === btn));
+    document.getElementById('posSingleBranchSel')?.classList.toggle('hidden', mode !== 'single');
+    if (mode === 'distributed') {
+      for (const r of posOrderState.cart) {
+        if (!r.branchQtys || getItemTotalPieces(r) === 0) {
+          const bid = posOrderState.singleBranchId || 'br-molave';
+          r.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, [bid]: r.qty || 0 };
+        }
+      }
+    }
+    persistPosDraft();
+    renderPosCartList();
+  });
+});
+
+document.getElementById('posSingleBranchSel')?.addEventListener('change', (e) => {
+  const newBid = e.target.value || 'br-molave';
+  posOrderState.singleBranchId = newBid;
+  if (posOrderState.distMode === 'single') {
+    for (const r of posOrderState.cart) {
+      const tot = getItemTotalPieces(r);
+      r.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, [newBid]: tot };
+      r.qty = tot;
+    }
+  }
+  persistPosDraft();
+  renderPosCartList();
+});
+
+document.getElementById('posOrderTitleInput')?.addEventListener('input', (e) => {
+  posOrderState.orderTitle = e.target.value;
+  persistPosDraft();
+});
+
+document.querySelectorAll('#posMobilePaneTabs .pos-pane-tab').forEach((btn) => {
+  btn.addEventListener('click', () => setPosMobilePane(btn.dataset.pane));
+});
+
+document.getElementById('posCatalogSearch')?.addEventListener('input', (e) => {
+  posOrderState.search = e.target.value;
+  renderPosCatalogList();
+});
+
+document.querySelectorAll('#posTypeFilterPills .pos-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    posOrderState.productType = btn.dataset.type || 'ALL';
+    document.querySelectorAll('#posTypeFilterPills .pos-pill').forEach((b) => b.classList.toggle('active', b === btn));
+    renderPosCatalogList();
+  });
+});
+
+document.getElementById('posBrandFilterSel')?.addEventListener('change', (e) => {
+  posOrderState.brand = e.target.value || '';
+  renderPosCatalogList();
+});
+
+document.getElementById('posCustomToggleBtn')?.addEventListener('click', () => {
+  const form = document.getElementById('posCustomForm');
+  if (!form) return;
+  const hidden = form.classList.toggle('hidden');
+  if (!hidden) document.getElementById('posCustomName')?.focus();
+});
+
+document.getElementById('posAddCustomBtn')?.addEventListener('click', addCustomItemToPosCart);
+document.getElementById('posCustomSrp')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); addCustomItemToPosCart(); }
+});
+document.querySelectorAll('.pos-quick-split-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    applySplitModeToItems(posOrderState.cart, btn.dataset.mode);
+    persistPosDraft();
+    renderPosCartList();
+  });
+});
+
+document.getElementById('posClearCartBtn')?.addEventListener('click', () => {
+  if (!posOrderState.cart.length) return;
+  if (!confirm('Clear all items from the POS cart?')) return;
+  posOrderState.cart = [];
+  persistPosDraft();
+  renderPosCatalogList();
+  renderPosCartList();
+});
+
+document.getElementById('posSavePendingBtn')?.addEventListener('click', savePosCartAsPendingOrder);
+document.getElementById('posOpenPreviewBtn')?.addEventListener('click', openSystemInputPreviewFromPos);
+
+document.getElementById('reorderSystemInputBtn')?.addEventListener('click', () => {
+  openSystemInputPreviewFromOrder(null);
+});
+document.getElementById('closeSysInputBtn')?.addEventListener('click', () => {
+  document.getElementById('systemInputPreviewModal')?.classList.add('hidden');
+});
+document.getElementById('systemInputPreviewModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'systemInputPreviewModal') e.currentTarget.classList.add('hidden');
+});
+document.getElementById('sysInputBackToPosBtn')?.addEventListener('click', () => {
+  document.getElementById('systemInputPreviewModal')?.classList.add('hidden');
+  openPosOrderModal();
+});
+
+document.querySelectorAll('#sysInputCostTabs .sysinput-seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    sysInputPreviewState.includeCost = btn.dataset.cost === '1';
+    renderSystemInputPreviewModal();
+  });
+});
+document.querySelectorAll('#sysInputDistTabs .sysinput-seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    sysInputPreviewState.distMode = btn.dataset.dist === 'distributed' ? 'distributed' : 'single';
+    renderSystemInputPreviewModal();
+  });
+});
+document.getElementById('sysInputSingleBranchSel')?.addEventListener('change', (e) => {
+  sysInputPreviewState.singleBranchId = e.target.value || 'br-molave';
+  renderSystemInputSheetsStage();
+});
+document.querySelectorAll('#sysInputAllocBox [data-split]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    applySplitModeToItems(sysInputPreviewState.items, btn.dataset.split);
+    syncSysInputBackToPosIfNeeded();
+    renderSystemInputPreviewModal();
+  });
+});
+
+document.getElementById('sysInputDownloadPngBtn')?.addEventListener('click', () => downloadSystemInputPng(''));
+document.getElementById('sysInputMessengerBtn')?.addEventListener('click', () => shareSystemInputToMessenger(''));
+document.getElementById('sysInputCopyTextBtn')?.addEventListener('click', async (e) => {
+  const sheets = getComputedSystemInputSheets();
+  const ok = await copyTextToClipboard(buildSystemInputCopyText(sheets));
+  const btn = e.currentTarget;
+  btn.textContent = ok ? '✓ COPIED' : 'ERR';
+  setTimeout(() => { btn.textContent = '📋 Copy Text'; }, 1400);
+});
+document.getElementById('sysInputPrintBtn')?.addEventListener('click', () => {
+  document.body.classList.add('printing-system-input');
+  const cleanup = () => document.body.classList.remove('printing-system-input');
+  window.addEventListener('afterprint', cleanup, { once: true });
+  window.print();
+  setTimeout(cleanup, 1500);
 });
 
 // --- #4: Register Offline-First Service Worker (0ms impact on first paint) ---

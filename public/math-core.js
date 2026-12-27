@@ -107,6 +107,181 @@
     return s.slice(0, 10);
   }
 
+  function suggestPosSupplierPricing(item, supplierMode = 'A&K') {
+    const srp = Math.max(0, Number(item?.base_price ?? item?.srp) || 0);
+    const costAk = Math.max(0, Number(item?.cost_ak) || 0);
+    const costOnline = Math.max(0, Number(item?.cost_online) || 0);
+    const costAb = Math.max(0, Number(item?.cost_ab) || 0);
+    const costWeb = Math.max(0, Number(item?.cost_price) || 0);
+
+    const sup = String(supplierMode || 'A&K');
+    let chain = [];
+    if (sup === 'Online Purchase' || sup === 'ONLINE') {
+      chain = [
+        ['Hist. Online', costOnline],
+        ['Web AB Cost', costWeb],
+        ['Hist. A&K', costAk],
+        ['Hist. AB Main', costAb],
+      ];
+    } else if (sup === 'AB Main Supplier' || sup === 'AB') {
+      chain = [
+        ['Hist. AB Main', costAb],
+        ['Web AB Cost', costWeb],
+        ['Hist. A&K', costAk],
+        ['Hist. Online', costOnline],
+      ];
+    } else {
+      chain = [
+        ['Hist. A&K', costAk],
+        ['Web AB Cost', costWeb],
+        ['Hist. Online', costOnline],
+        ['Hist. AB Main', costAb],
+      ];
+    }
+
+    let cost = 0;
+    let costSource = 'Manual';
+    for (const [label, val] of chain) {
+      if (val > 0) {
+        cost = val;
+        costSource = label;
+        break;
+      }
+    }
+    return { srp, cost, costSource, costAk, costOnline, costAb, costWeb };
+  }
+
+  function distributeQtyAcrossBranches(totalQty, weightsOrIds, branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio']) {
+    const total = Math.max(0, Math.round(Number(totalQty) || 0));
+    const ids = Array.isArray(branchIds) && branchIds.length ? branchIds : ['br-molave', 'br-tambulig', 'br-bonifacio'];
+    const out = {};
+    for (const id of ids) out[id] = 0;
+    if (total <= 0) return out;
+
+    const weights = ids.map((id) => {
+      if (weightsOrIds && typeof weightsOrIds === 'object' && !Array.isArray(weightsOrIds)) {
+        return Math.max(0, Number(weightsOrIds[id]) || 0);
+      }
+      return 1;
+    });
+    const weightSum = weights.reduce((s, w) => s + w, 0) || ids.length;
+    const normWeights = weights.some((w) => w > 0) ? weights : ids.map(() => 1);
+
+    const exacts = normWeights.map((w) => (total * w) / weightSum);
+    let allocated = 0;
+    const remainders = exacts.map((ex, idx) => {
+      const fl = Math.floor(ex);
+      out[ids[idx]] = fl;
+      allocated += fl;
+      return { idx, rem: ex - fl, weight: normWeights[idx] };
+    });
+    remainders.sort((a, b) => (b.rem - a.rem) || (b.weight - a.weight) || (a.idx - b.idx));
+    let leftover = total - allocated;
+    for (let i = 0; i < remainders.length && leftover > 0; i++) {
+      out[ids[remainders[i].idx]] += 1;
+      leftover -= 1;
+    }
+    return out;
+  }
+
+  function buildSystemInputSheets(items, options = {}) {
+    const {
+      includeCost = true,
+      distributionMode = 'single',
+      targetBranchId = 'br-molave',
+      branchOrder = ['br-molave', 'br-tambulig', 'br-bonifacio'],
+      branchLabels = { 'br-molave': 'MOLAVE', 'br-tambulig': 'TAMBULIG', 'br-bonifacio': 'BONIFACIO' },
+    } = options || {};
+
+    const normBranchIds = Array.isArray(branchOrder) && branchOrder.length ? branchOrder : ['br-molave', 'br-tambulig', 'br-bonifacio'];
+    const labels = branchLabels || { 'br-molave': 'MOLAVE', 'br-tambulig': 'TAMBULIG', 'br-bonifacio': 'BONIFACIO' };
+    const cleanItems = Array.isArray(items) ? items : [];
+
+    const resolveTotalItemQty = (it) => {
+      if (it?.branchQtys && typeof it.branchQtys === 'object' && Object.keys(it.branchQtys).length > 0) {
+        return normBranchIds.reduce((s, bid) => s + Math.max(0, Math.round(Number(it.branchQtys[bid]) || 0)), 0);
+      }
+      return Math.max(0, Math.round(Number(it?.qty) || 0));
+    };
+
+    const sheets = [];
+    if (distributionMode === 'single') {
+      const targetId = labels[targetBranchId] ? targetBranchId : normBranchIds[0];
+      const byRowKey = new Map();
+      for (const it of cleanItems) {
+        const qty = resolveTotalItemQty(it);
+        if (qty <= 0) continue;
+        const name = String(it.displayName || it.displayModel || it.model || it.name || 'Item').trim();
+        const cost = Math.max(0, Number(it.cost ?? it.unitCost) || 0);
+        const srp = Math.max(0, Number(it.srp ?? it.base_price) || 0);
+        const rowKey = `${name.toLowerCase()}::${cost.toFixed(2)}::${srp.toFixed(2)}`;
+        if (byRowKey.has(rowKey)) {
+          byRowKey.get(rowKey).pieces += qty;
+        } else {
+          byRowKey.set(rowKey, { name, pieces: qty, cost, srp, productId: it.productId || '' });
+        }
+      }
+      const rows = [...byRowKey.values()];
+      const totalPieces = rows.reduce((s, r) => s + r.pieces, 0);
+      const totalCostValue = rows.reduce((s, r) => s + r.pieces * r.cost, 0);
+      const totalSrpValue = rows.reduce((s, r) => s + r.pieces * r.srp, 0);
+      if (rows.length) {
+        sheets.push({
+          branchId: targetId,
+          branchLabel: labels[targetId] || targetId.toUpperCase(),
+          headerTitle: `FOR SYSTEM INPUT: ${labels[targetId] || targetId.toUpperCase()}`,
+          includeCost: Boolean(includeCost),
+          rows,
+          totalPieces,
+          totalCostValue,
+          totalSrpValue,
+        });
+      }
+      return sheets;
+    }
+
+    for (const bid of normBranchIds) {
+      const byRowKey = new Map();
+      for (const it of cleanItems) {
+        let bQty = 0;
+        if (it?.branchQtys && typeof it.branchQtys === 'object' && Object.prototype.hasOwnProperty.call(it.branchQtys, bid)) {
+          bQty = Math.max(0, Math.round(Number(it.branchQtys[bid]) || 0));
+        } else if (String(it?.branchId || '') === bid) {
+          bQty = Math.max(0, Math.round(Number(it?.qty) || 0));
+        } else if (!it?.branchQtys && !it?.branchId && bid === targetBranchId) {
+          bQty = Math.max(0, Math.round(Number(it?.qty) || 0));
+        }
+        if (bQty <= 0) continue;
+        const name = String(it.displayName || it.displayModel || it.model || it.name || 'Item').trim();
+        const cost = Math.max(0, Number(it.cost ?? it.unitCost) || 0);
+        const srp = Math.max(0, Number(it.srp ?? it.base_price) || 0);
+        const rowKey = `${name.toLowerCase()}::${cost.toFixed(2)}::${srp.toFixed(2)}`;
+        if (byRowKey.has(rowKey)) {
+          byRowKey.get(rowKey).pieces += bQty;
+        } else {
+          byRowKey.set(rowKey, { name, pieces: bQty, cost, srp, productId: it.productId || '' });
+        }
+      }
+      const rows = [...byRowKey.values()];
+      if (!rows.length) continue;
+      const totalPieces = rows.reduce((s, r) => s + r.pieces, 0);
+      const totalCostValue = rows.reduce((s, r) => s + r.pieces * r.cost, 0);
+      const totalSrpValue = rows.reduce((s, r) => s + r.pieces * r.srp, 0);
+      const bLabel = labels[bid] || bid.toUpperCase();
+      sheets.push({
+        branchId: bid,
+        branchLabel: bLabel,
+        headerTitle: `FOR SYSTEM INPUT: ${bLabel}`,
+        includeCost: Boolean(includeCost),
+        rows,
+        totalPieces,
+        totalCostValue,
+        totalSrpValue,
+      });
+    }
+    return sheets;
+  }
+
   return {
     roundToNearest50,
     suggestedDownPayment,
@@ -116,5 +291,8 @@
     cleanRepoDisplayModel,
     normalizeRepoCatalogGroupKey,
     fastManilaDateFromIso,
+    suggestPosSupplierPricing,
+    distributeQtyAcrossBranches,
+    buildSystemInputSheets,
   };
 });

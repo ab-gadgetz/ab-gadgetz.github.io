@@ -419,6 +419,7 @@
                 <button type="button" class="secondary po-subview-btn" data-poview="deliveries">AB WEB DELIVERIES (LIVE)</button>
               </div>
               <div class="restock-actions-row">
+                <button type="button" id="openPosOrderModalBtn" class="pos-entry-cta">🛒 POS ORDER (A&amp;K / ONLINE)</button>
                 <button type="button" id="logNewPendingOrderBtn">+ LOG PENDING ORDER</button>
                 <button type="button" id="pasteOrderBtn" class="secondary">PASTE EXCEL / TEXT</button>
                 <button type="button" id="syncAbDeliveriesBtn" class="secondary">SYNC &amp; MATCH AB WEB</button>
@@ -2638,7 +2639,10 @@
 
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
         <strong style="font-size:12px;letter-spacing:0.6px;color:#4f493a;">SELECTED PRODUCTS</strong>
-        <div style="display:flex;gap:6px;align-items:center;">
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button type="button" id="reorderSystemInputBtn" class="download-icon" title="Open System Input Sheet Preview (PNG / Messenger)" style="background:#0f766e;color:#fff;border-color:#14b8a6;">
+            <span>🖼️ PNG / SYSTEM INPUT</span>
+          </button>
           <button type="button" id="reorderCopyBtn" class="download-icon" title="Copy Reorder Request" aria-label="Copy Reorder Request" style="background:#1c212b;color:#fff;border-color:#2c3442;">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
             <span>COPY</span>
@@ -2709,6 +2713,174 @@
           <thead></thead>
           <tbody></tbody>
         </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- POS SUPPLIER ORDER ENTRY MODAL (A&K / ONLINE / AB MAIN) -->
+  <div id="posOrderModal" class="calc-modal hidden" role="dialog" aria-modal="true" aria-labelledby="posOrderModalTitle">
+    <div class="calc-modal-sheet pos-modal-sheet">
+      <div class="calc-modal-head pos-modal-head">
+        <div>
+          <h3 id="posOrderModalTitle" style="margin:0;color:var(--gold-bright);">🛒 POS Order Entry (A&amp;K / Online / AB)</h3>
+          <div class="small muted">Tap units to add with live Web AB SRP + historical A&amp;K / Online costs pre-filled.</div>
+        </div>
+        <button type="button" id="closePosOrderBtn" class="secondary" style="padding:6px 12px;">✕ Close</button>
+      </div>
+
+      <div class="pos-controls-bar">
+        <div class="pos-ctrl-group">
+          <span class="pos-ctrl-label">Supplier</span>
+          <div class="pos-pill-group" id="posSupplierTabs">
+            <button type="button" class="pos-pill active" data-supplier="A&amp;K">A&amp;K</button>
+            <button type="button" class="pos-pill" data-supplier="Online Purchase">Online Purchase</button>
+            <button type="button" class="pos-pill" data-supplier="AB Main Supplier">AB Main</button>
+          </div>
+        </div>
+
+        <div class="pos-ctrl-group">
+          <span class="pos-ctrl-label">Branch Mode</span>
+          <div class="pos-pill-group" id="posDistModeTabs">
+            <button type="button" class="pos-pill active" data-dist="single">📍 Single Branch</button>
+            <button type="button" class="pos-pill" data-dist="distributed">🏪 Distribute Branches</button>
+          </div>
+          <select id="posSingleBranchSel" aria-label="Target branch for single-branch order" style="min-height:32px;padding:4px 8px;font-size:12px;">
+            <option value="br-molave">Molave</option>
+            <option value="br-tambulig">Tambulig</option>
+            <option value="br-bonifacio">Bonifacio</option>
+          </select>
+        </div>
+
+        <div class="pos-ctrl-group pos-ctrl-title-group">
+          <input type="text" id="posOrderTitleInput" placeholder="Order label (e.g. A&K Order)" style="min-height:32px;padding:4px 9px;font-size:12px;flex:1;min-width:140px;" />
+          <label class="pos-check-label" title="Update saved A&K / Online / AB supplier costs when saving or previewing">
+            <input type="checkbox" id="posAutoSaveCostsChk" checked />
+            <span>Remember costs</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="pos-mobile-view-tabs" id="posMobilePaneTabs">
+        <button type="button" class="pos-pane-tab active" data-pane="catalog">📦 Pick Products</button>
+        <button type="button" class="pos-pane-tab" data-pane="cart">🛒 Order Cart (<span id="posMobileCartCount">0</span>)</button>
+      </div>
+
+      <div class="pos-workspace" id="posWorkspace">
+        <div class="pos-catalog-pane" id="posCatalogPane">
+          <div class="pos-search-bar">
+            <input type="search" id="posCatalogSearch" placeholder="🔍 Search model, specs, brand, or SKU (e.g. Smart 20, A200, Speaker)..." />
+            <button type="button" id="posCustomToggleBtn" class="secondary" style="white-space:nowrap;">+ Custom Item</button>
+          </div>
+
+          <div id="posCustomForm" class="pos-custom-form hidden">
+            <div style="font-size:11.5px;font-weight:700;color:var(--gold-bright);margin-bottom:6px;">+ Add Unlisted / New Item (e.g. Bluetooth Speaker- Brodu 2348)</div>
+            <div class="pos-custom-grid">
+              <input type="text" id="posCustomName" placeholder="Exact model / item name *" style="grid-column:span 2;" />
+              <input type="number" id="posCustomQty" min="1" step="1" value="1" placeholder="Pieces" />
+              <input type="number" id="posCustomCost" min="0" step="1" placeholder="Cost ₱" />
+              <input type="number" id="posCustomSrp" min="0" step="1" placeholder="SRP ₱" />
+              <button type="button" id="posAddCustomBtn" class="pos-add-custom-btn">+ Add to Cart</button>
+            </div>
+          </div>
+
+          <div class="pos-filter-strip">
+            <div class="pos-pill-group" id="posTypeFilterPills">
+              <button type="button" class="pos-pill active" data-type="ALL">All</button>
+              <button type="button" class="pos-pill" data-type="Cellphones">Cellphones</button>
+              <button type="button" class="pos-pill" data-type="Accessories">Accessories</button>
+            </div>
+            <select id="posBrandFilterSel" aria-label="Filter by brand" style="min-height:30px;padding:3px 8px;font-size:11.5px;">
+              <option value="">All Brands</option>
+            </select>
+          </div>
+
+          <div id="posCatalogGrid" class="pos-catalog-grid"></div>
+        </div>
+
+        <div class="pos-cart-pane" id="posCartPane">
+          <div class="pos-cart-summary" id="posCartSummaryBar"></div>
+
+          <div id="posDistQuickBar" class="pos-dist-quick hidden">
+            <span class="small muted" style="font-weight:700;">Quick Split All:</span>
+            <button type="button" class="secondary pos-quick-split-btn" data-mode="demand">📊 By Branch Need</button>
+            <button type="button" class="secondary pos-quick-split-btn" data-mode="ratio211">⚖️ 2 : 1 : 1</button>
+            <button type="button" class="secondary pos-quick-split-btn" data-mode="even">≈ Even</button>
+            <button type="button" class="secondary pos-quick-split-btn" data-mode="br-molave">All → Molave</button>
+          </div>
+
+          <div id="posCartList" class="pos-cart-list"></div>
+
+          <div id="posCartMsg" class="small" style="min-height:16px;padding:2px 0;"></div>
+
+          <div class="pos-cart-footer">
+            <button type="button" id="posClearCartBtn" class="secondary" style="color:#fca5a5;">🗑️ Clear</button>
+            <button type="button" id="posSavePendingBtn" class="secondary" style="background:#1c2536;color:#93c5fd;border-color:#3b82f6;">💾 Save Pending Order</button>
+            <button type="button" id="posOpenPreviewBtn" style="background:linear-gradient(135deg,#0f766e,#10b981);color:#fff;border-color:#34d399;font-weight:800;flex:1.4;">🖼️ Preview Sheet (PNG / Messenger)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- FOR SYSTEM INPUT SPREADSHEET PREVIEW, BRANCH DISTRIBUTION & PNG/MESSENGER EXPORT -->
+  <div id="systemInputPreviewModal" class="calc-modal hidden" role="dialog" aria-modal="true" aria-labelledby="sysInputModalTitle">
+    <div class="calc-modal-sheet sysinput-modal-sheet">
+      <div class="calc-modal-head sysinput-no-print">
+        <div>
+          <h3 id="sysInputModalTitle" style="margin:0;color:#1b1913;font-size:17px;">📋 FOR SYSTEM INPUT — Preview &amp; Send</h3>
+          <div id="sysInputModalSub" style="font-size:12px;color:#57534e;margin-top:2px;"></div>
+        </div>
+        <button type="button" id="closeSysInputBtn" style="padding:6px 12px;background:#fff;color:#1b1913;border:1px solid #d6d3d1;">✕ Close</button>
+      </div>
+
+      <div class="sysinput-toolbar sysinput-no-print">
+        <div class="sysinput-ctrl-block">
+          <span class="sysinput-ctrl-title">1. Sheet Columns</span>
+          <div class="sysinput-seg" id="sysInputCostTabs">
+            <button type="button" class="sysinput-seg-btn active" data-cost="1">With Cost (PIECES · COST · SRP)</button>
+            <button type="button" class="sysinput-seg-btn" data-cost="0">SRP Only (PIECES · SRP)</button>
+          </div>
+        </div>
+
+        <div class="sysinput-ctrl-block">
+          <span class="sysinput-ctrl-title">2. Branch Distribution</span>
+          <div class="sysinput-seg" id="sysInputDistTabs">
+            <button type="button" class="sysinput-seg-btn active" data-dist="single">One Branch Only</button>
+            <button type="button" class="sysinput-seg-btn" data-dist="distributed">Distribute to Branches</button>
+          </div>
+          <select id="sysInputSingleBranchSel" aria-label="Single branch selector" style="min-height:32px;padding:4px 10px;border-radius:7px;border:1px solid #a8a29e;background:#fff;color:#111;font-weight:700;font-size:12px;">
+            <option value="br-molave">MOLAVE</option>
+            <option value="br-tambulig">TAMBULIG</option>
+            <option value="br-bonifacio">BONIFACIO</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="sysInputAllocBox" class="sysinput-alloc-box sysinput-no-print hidden">
+        <div class="sysinput-alloc-head">
+          <strong>Adjust Branch Split (Pieces per Branch):</strong>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button type="button" class="sysinput-mini-btn" data-split="demand">By Branch Need</button>
+            <button type="button" class="sysinput-mini-btn" data-split="ratio211">2 : 1 : 1</button>
+            <button type="button" class="sysinput-mini-btn" data-split="even">Even</button>
+            <button type="button" class="sysinput-mini-btn" data-split="br-molave">All Molave</button>
+            <button type="button" class="sysinput-mini-btn" data-split="br-tambulig">All Tambulig</button>
+            <button type="button" class="sysinput-mini-btn" data-split="br-bonifacio">All Bonifacio</button>
+          </div>
+        </div>
+        <div id="sysInputAllocTableWrap" class="sysinput-alloc-table-wrap"></div>
+      </div>
+
+      <div id="sysInputStatusMsg" class="sysinput-status-msg sysinput-no-print"></div>
+
+      <div id="sysInputPaperStage" class="sysinput-paper-stage"></div>
+
+      <div class="sysinput-actions sysinput-no-print">
+        <button type="button" id="sysInputBackToPosBtn" class="hidden" style="background:#e7e5e4;color:#1c1917;border:1px solid #a8a29e;">← Edit in POS</button>
+        <button type="button" id="sysInputCopyTextBtn" style="background:#292524;color:#fff;border:1px solid #44403c;">📋 Copy Text</button>
+        <button type="button" id="sysInputPrintBtn" style="background:#fff;color:#1c1917;border:1px solid #a8a29e;">🖨️ Print / PDF</button>
+        <button type="button" id="sysInputDownloadPngBtn" style="background:#15803d;color:#fff;border:1px solid #166534;font-weight:800;">🖼️ Download PNG</button>
+        <button type="button" id="sysInputMessengerBtn" style="background:linear-gradient(135deg,#0084ff,#0062e0);color:#fff;border:1px solid #0284c7;font-weight:800;">💬 Send to Messenger</button>
       </div>
     </div>
   </div>
