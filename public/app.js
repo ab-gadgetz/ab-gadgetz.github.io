@@ -230,6 +230,8 @@ async function refreshActiveTab() {
     } else if (tab === 'repos') {
       mountRepoPricingPanel('tab');
       await renderRepoPricingTool();
+    } else if (tab === 'birBooks') {
+      await loadBirBooksTab();
     }
   } catch (err) {
     console.error('refreshActiveTab error:', err);
@@ -22752,15 +22754,15 @@ function applyRolePermissions() {
   }
   syncInventoryToolHeaderState();
 
-  // Restrict available tabs by role (Cashiers get Inventory + dedicated branch-scoped Repo Units tab)
+  // Restrict available tabs by role (Cashiers get Inventory, Repo Units & BIR OR/Books upload)
   const allowedTabs =
     role === 'CASHIER'
-      ? ['inventory', 'repos']
+      ? ['inventory', 'repos', 'birBooks']
       : role === 'CI'
         ? ['quotas', 'catalogs']
         : role === 'AUDITOR'
           ? ['quotas']
-          : ['inventory', 'sales', 'cashflow', 'activity', 'finance', 'receivables', 'quotas', 'catalogs', 'websiteStock', 'staffPins'];
+          : ['inventory', 'sales', 'cashflow', 'activity', 'finance', 'birBooks', 'receivables', 'quotas', 'catalogs', 'websiteStock', 'staffPins'];
 
   document.querySelectorAll('.tab[data-tab], .mnav-btn[data-tab], .cashier-switch-btn[data-tab]').forEach((btn) => {
     const t = btn.dataset.tab;
@@ -25643,6 +25645,1273 @@ document.getElementById('sysInputPrintBtn')?.addEventListener('click', () => {
   window.print();
   setTimeout(cleanup, 1500);
 });
+
+// =============================================================================
+// ONLINE BIR BOOKS, OR RECEIPT PHOTO UPLOADS & TAX ESTIMATOR
+// =============================================================================
+const BIR_BRANCH_IDS = ['br-molave', 'br-tambulig', 'br-bonifacio'];
+const BIR_BRANCH_NAMES = {
+  'br-molave': 'Molave',
+  'br-tambulig': 'Tambulig',
+  'br-bonifacio': 'Bonifacio',
+};
+const BIR_INDEX_KEY = 'bir_books_index';
+const birPhotoBlobCache = new Map();
+
+const birBooksState = {
+  initialized: false,
+  subView: 'orMatch',
+  loadedBooks: new Map(),
+  booksIndex: [],
+  lastReconcile: null,
+  lastDisbursements: [],
+  lastSyncedExpenses: [],
+  modalPhotoDeleteFlag: false,
+};
+
+function escBirHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function birBookKey(branchId, ym) {
+  return `bir_book_${branchId}_${ym}`;
+}
+
+function normalizeBirBookDoc(raw, branchId, ym) {
+  const base = raw && typeof raw === 'object' ? raw : {};
+  const bt = base.bookTotals && typeof base.bookTotals === 'object' ? base.bookTotals : {};
+  return {
+    branchId: base.branchId || branchId,
+    month: base.month || ym,
+    orRecords: Array.isArray(base.orRecords) ? base.orRecords : [],
+    disbursements: Array.isArray(base.disbursements) ? base.disbursements : [],
+    bookTotals: {
+      orFrom: String(bt.orFrom || ''),
+      orTo: String(bt.orTo || ''),
+      receiptsTotal: Number(bt.receiptsTotal) || 0,
+      purchasesTotal: Number(bt.purchasesTotal) || 0,
+      opexTotal: Number(bt.opexTotal) || 0,
+      disbTotal: Number(bt.disbTotal) || 0,
+      notes: String(bt.notes || ''),
+      receiptsPhotoRef: String(bt.receiptsPhotoRef || ''),
+      receiptsPhotoImgId: String(bt.receiptsPhotoImgId || ''),
+      disbPhotoRef: String(bt.disbPhotoRef || ''),
+      disbPhotoImgId: String(bt.disbPhotoImgId || ''),
+    },
+    status: String(base.status || 'DRAFT'),
+    submittedAt: base.submittedAt || null,
+    submittedByRole: base.submittedByRole || '',
+    reviewedAt: base.reviewedAt || null,
+    updatedAt: base.updatedAt || null,
+  };
+}
+
+function getBirPeriodRange() {
+  const isAdmin = state.userRole === 'ADMIN';
+  const modeEl = document.getElementById('birPeriodMode');
+  const monthEl = document.getElementById('birMonthInput');
+  const yearEl = document.getElementById('birYearSelect');
+  const branchEl = document.getElementById('birBranchFilter');
+
+  const curYm = todayStr.slice(0, 7);
+  if (monthEl && !monthEl.value) monthEl.value = curYm;
+  const periodMode = isAdmin ? (modeEl?.value || 'month') : 'month';
+  const selectedMonth = monthEl?.value || curYm;
+  const selectedYear = yearEl?.value || selectedMonth.slice(0, 4) || todayStr.slice(0, 4);
+  const branchId = isAdmin ? (branchEl?.value || '') : (state.userBranchId || 'br-molave');
+
+  let months = [];
+  let label = selectedMonth;
+  if (periodMode === 'month') {
+    months = [selectedMonth];
+    label = selectedMonth;
+  } else {
+    const qMap = {
+      Q1: ['01', '02', '03'],
+      Q2: ['04', '05', '06'],
+      Q3: ['07', '08', '09'],
+      Q4: ['10', '11', '12'],
+    };
+    const mNums = periodMode === 'year'
+      ? ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12']
+      : (qMap[periodMode] || ['01', '02', '03']);
+    months = mNums.map((m) => `${selectedYear}-${m}`);
+    label = periodMode === 'year' ? `Full Year ${selectedYear}` : `${periodMode} ${selectedYear}`;
+  }
+
+  const firstYm = months[0];
+  const lastYm = months[months.length - 1];
+  const [ly, lm] = lastYm.split('-').map((x) => parseInt(x, 10));
+  const lastDay = new Date(Date.UTC(ly, lm, 0)).getUTCDate();
+  const start = `${firstYm}-01`;
+  const end = `${lastYm}-${String(lastDay).padStart(2, '0')}`;
+  const annualScale = periodMode === 'month' ? 12 : (periodMode === 'year' ? 1 : 4);
+  const targetBranches = branchId ? [branchId] : [...BIR_BRANCH_IDS];
+
+  return {
+    isAdmin,
+    branchId,
+    targetBranches,
+    periodMode,
+    selectedMonth,
+    selectedYear,
+    months,
+    start,
+    end,
+    label,
+    annualScale,
+  };
+}
+
+function syncBirControlsVisibility() {
+  const isAdmin = state.userRole === 'ADMIN';
+  const mode = isAdmin ? (document.getElementById('birPeriodMode')?.value || 'month') : 'month';
+  document.getElementById('birMonthPickerWrap')?.classList.toggle('hidden', mode !== 'month');
+  document.getElementById('birYearPickerWrap')?.classList.toggle('hidden', mode === 'month');
+  if (!isAdmin && state.userBranchId) {
+    const bf = document.getElementById('birBranchFilter');
+    if (bf) bf.value = state.userBranchId;
+    const pm = document.getElementById('birPeriodMode');
+    if (pm) pm.value = 'month';
+  }
+}
+
+async function uploadBirReceiptPhoto(file, meta = {}) {
+  const b64 = await compressImageFileToBase64(file, 1000, 0.72);
+  if (!b64) throw new Error('Could not read compressed image.');
+  const payload = {
+    b64,
+    contentType: 'image/jpeg',
+    branchId: meta.branchId || state.userBranchId || 'all',
+    month: meta.month || todayStr.slice(0, 7),
+    refNo: String(meta.refNo || '').slice(0, 60),
+    category: String(meta.category || 'or').slice(0, 30),
+  };
+  try {
+    const res = await fetchWorkerJson('/api/bir/receipt-photo', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }, 18000);
+    if (res?.imgId) {
+      birPhotoBlobCache.set(res.imgId, `data:image/jpeg;base64,${b64}`);
+      return { imgId: res.imgId, photoRef: `worker:${res.imgId}` };
+    }
+  } catch (err) {
+    const msg = String(err?.message || '');
+    if (!msg.includes('404')) throw err;
+  }
+  const safeBr = String(payload.branchId || 'all').replace(/[^a-z0-9_-]/gi, '').slice(0, 20) || 'all';
+  const imgId = `bir_img_${safeBr}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  await putWorkerState(imgId, { ...payload, uploadedAt: new Date().toISOString() });
+  birPhotoBlobCache.set(imgId, `data:image/jpeg;base64,${b64}`);
+  return { imgId, photoRef: `kv:${imgId}` };
+}
+
+async function deleteBirReceiptPhoto(imgId) {
+  if (!imgId || !String(imgId).startsWith('bir_img_')) return;
+  birPhotoBlobCache.delete(imgId);
+  try {
+    await fetchWorkerJson(`/api/bir/receipt-photo/${encodeURIComponent(imgId)}`, { method: 'DELETE' }, 8000);
+  } catch {
+    await putWorkerState(imgId, { deleted: true, b64: '' }).catch(() => {});
+  }
+}
+
+async function openBirPhotoViewer(photoRef, imgId, title) {
+  const modal = document.getElementById('birPhotoModal');
+  const imgEl = document.getElementById('birPhotoModalImg');
+  const dlEl = document.getElementById('birPhotoDownloadLink');
+  const titleEl = document.getElementById('birPhotoModalTitle');
+  if (!modal || !imgEl) return;
+
+  if (titleEl) titleEl.textContent = `🖼️ ${title || 'BIR Receipt'}`;
+  imgEl.src = '';
+  imgEl.alt = 'Loading receipt photo...';
+  modal.classList.remove('hidden');
+
+  const safeId = imgId || String(photoRef || '').replace(/^(worker:|kv:)/, '');
+  const setSrc = (src) => {
+    imgEl.src = src;
+    imgEl.alt = title || 'Uploaded BIR Receipt';
+    if (dlEl) {
+      dlEl.href = src;
+      dlEl.download = `${String(safeId || 'bir-receipt').replace(/[^a-z0-9_-]/gi, '_')}.jpg`;
+    }
+  };
+
+  if (safeId && birPhotoBlobCache.has(safeId)) {
+    setSrc(birPhotoBlobCache.get(safeId));
+    return;
+  }
+  if (String(photoRef || '').startsWith('data:') || String(photoRef || '').startsWith('http')) {
+    setSrc(photoRef);
+    return;
+  }
+
+  if (safeId) {
+    if (String(photoRef || '').startsWith('worker:')) {
+      try {
+        const directUrl = `${AB_WORKER_URL}/api/bir/receipt-photo/${encodeURIComponent(safeId)}`;
+        const r = await fetch(directUrl);
+        if (r.ok) {
+          const blob = await r.blob();
+          const objUrl = URL.createObjectURL(blob);
+          birPhotoBlobCache.set(safeId, objUrl);
+          setSrc(objUrl);
+          return;
+        }
+      } catch {}
+    }
+    try {
+      const kv = await fetchWorkerState(safeId, false);
+      if (kv?.b64) {
+        const dUrl = `data:${kv.contentType || 'image/jpeg'};base64,${kv.b64}`;
+        birPhotoBlobCache.set(safeId, dUrl);
+        setSrc(dUrl);
+        return;
+      }
+    } catch {}
+  }
+  imgEl.alt = 'Receipt photo not found on server.';
+}
+
+async function fetchBirBookDoc(branchId, ym, force = false) {
+  const k = birBookKey(branchId, ym);
+  if (!force && birBooksState.loadedBooks.has(k)) return birBooksState.loadedBooks.get(k);
+  const raw = await fetchWorkerState(k, force).catch(() => null);
+  const doc = normalizeBirBookDoc(raw, branchId, ym);
+  birBooksState.loadedBooks.set(k, doc);
+  return doc;
+}
+
+async function saveBirBookDoc(doc) {
+  const norm = normalizeBirBookDoc(doc, doc.branchId, doc.month);
+  norm.updatedAt = new Date().toISOString();
+  const k = birBookKey(norm.branchId, norm.month);
+  const res = await putWorkerState(k, norm);
+  if (res?.updatedAt) norm.updatedAt = res.updatedAt;
+  birBooksState.loadedBooks.set(k, norm);
+
+  try {
+    const idxDoc = await fetchWorkerState(BIR_INDEX_KEY, true).catch(() => ({ items: [] }));
+    const list = Array.isArray(idxDoc?.items) ? [...idxDoc.items] : [];
+    const summary = {
+      key: k,
+      branchId: norm.branchId,
+      month: norm.month,
+      status: norm.status,
+      orFrom: norm.bookTotals.orFrom,
+      orTo: norm.bookTotals.orTo,
+      receiptsTotal: norm.bookTotals.receiptsTotal,
+      disbTotal: norm.bookTotals.disbTotal,
+      orCount: norm.orRecords.length,
+      disbCount: norm.disbursements.length,
+      hasReceiptsPhoto: Boolean(norm.bookTotals.receiptsPhotoImgId || norm.bookTotals.receiptsPhotoRef),
+      hasDisbPhoto: Boolean(norm.bookTotals.disbPhotoImgId || norm.bookTotals.disbPhotoRef),
+      receiptsPhotoRef: norm.bookTotals.receiptsPhotoRef,
+      receiptsPhotoImgId: norm.bookTotals.receiptsPhotoImgId,
+      disbPhotoRef: norm.bookTotals.disbPhotoRef,
+      disbPhotoImgId: norm.bookTotals.disbPhotoImgId,
+      submittedAt: norm.submittedAt,
+      reviewedAt: norm.reviewedAt,
+      updatedAt: norm.updatedAt,
+    };
+    const nextList = [summary, ...list.filter((x) => x.key !== k)].sort((a, b) =>
+      String(b.month).localeCompare(String(a.month)) || String(a.branchId).localeCompare(String(b.branchId))
+    );
+    await putWorkerState(BIR_INDEX_KEY, { items: nextList.slice(0, 180) });
+    birBooksState.booksIndex = nextList.slice(0, 180);
+  } catch {}
+  return norm;
+}
+
+function collectBirSystemSales(bundle, branchSet, start, end) {
+  const rows = [];
+  const txList = bundle?.portal_transactions || [];
+  for (let i = 0; i < txList.length; i++) {
+    const t = txList[i];
+    if (!branchSet.has(t.branch_id)) continue;
+    const d = String(t.tx_date || '').slice(0, 10);
+    if (!d || d < start || d > end) continue;
+    const amt = Number(t.amount) || 0;
+    if (amt <= 0) continue;
+    const refNo = String(t.order_no || `TX-${i + 1}`);
+    rows.push({
+      saleKey: `cash::${t.branch_id}::${refNo}`,
+      sourceType: 'cash',
+      branchId: t.branch_id,
+      date: d,
+      refNo,
+      label: `Cash Sale #${refNo}${Number(t.discount) > 0 ? ` (Disc ${fmtCurrency(t.discount)})` : ''}`,
+      amount: amt,
+    });
+  }
+
+  const instList = bundle?.allInstallments || [];
+  for (const inst of instList) {
+    if (!branchSet.has(inst.branch_id)) continue;
+    if (typeof isInstCanceled === 'function' && isInstCanceled(inst.status)) continue;
+    const d = String(inst.sale_date || '').slice(0, 10);
+    if (!d || d < start || d > end) continue;
+    const dp = Number(inst.deposit) || 0;
+    if (dp <= 0) continue;
+    const refNo = String(inst.account_no || `${d}`);
+    rows.push({
+      saleKey: `dp::${inst.branch_id}::${refNo}`,
+      sourceType: 'dp',
+      branchId: inst.branch_id,
+      date: d,
+      refNo,
+      label: `${inst.customer_name || 'Customer'} • Downpayment (${inst.unit || 'Installment'})`,
+      amount: dp,
+    });
+  }
+
+  const payList = bundle?.allPayments || [];
+  for (let i = 0; i < payList.length; i++) {
+    const p = payList[i];
+    if (!branchSet.has(p.branch_id)) continue;
+    const d = String(p.payment_date || '').slice(0, 10);
+    if (!d || d < start || d > end) continue;
+    const amt = Number(p.amount) || 0;
+    if (amt <= 0) continue;
+    const refNo = String(p.pay_id || p.account_no || `PAY-${i + 1}`);
+    rows.push({
+      saleKey: `pay::${p.branch_id}::${refNo}`,
+      sourceType: 'coll',
+      branchId: p.branch_id,
+      date: d,
+      refNo: String(p.account_no || refNo),
+      label: `${p.customer_name || 'Customer'} • Installment Amort`,
+      amount: amt,
+    });
+  }
+
+  rows.sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(a.refNo).localeCompare(String(b.refNo)));
+  return rows;
+}
+
+function setBirSubView(viewName) {
+  const isAdmin = state.userRole === 'ADMIN';
+  const next = !isAdmin && viewName === 'taxEstimator' ? 'orMatch' : (viewName || 'orMatch');
+  birBooksState.subView = next;
+  document.querySelectorAll('#birSubNav .bir-sub-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.birview === next);
+  });
+  document.getElementById('birPaneOrMatch')?.classList.toggle('hidden', next !== 'orMatch');
+  document.getElementById('birPaneDisbursements')?.classList.toggle('hidden', next !== 'disbursements');
+  document.getElementById('birPaneBooksTotals')?.classList.toggle('hidden', next !== 'booksTotals');
+  document.getElementById('birPaneTaxEstimator')?.classList.toggle('hidden', next !== 'taxEstimator' || !isAdmin);
+}
+
+async function loadBirBooksTab(force = false) {
+  syncBirControlsVisibility();
+  const range = getBirPeriodRange();
+  const statusEl = document.getElementById('birStatusBanner');
+  if (statusEl) statusEl.textContent = `Loading Web AB sales & BIR books for ${range.label}...`;
+
+  const b = await getGhBundle(force);
+  const needsHistInst = range.isAdmin && (!range.start || !b.instCutoff || range.start < b.instCutoff);
+  const [, , , live] = await Promise.all([
+    ensureGhChunk(b, 'transactions'),
+    ensureGhChunk(b, 'expenses'),
+    needsHistInst ? ensureGhChunk(b, 'history-installments') : Promise.resolve(),
+    fetchWorkerLiveCashflow(force).catch(() => null),
+  ]);
+  if (live && typeof applyWorkerLiveToBundle === 'function') {
+    applyWorkerLiveToBundle(b, live);
+  }
+
+  const bookPairs = [];
+  for (const bid of range.targetBranches) {
+    for (const ym of range.months) bookPairs.push([bid, ym]);
+  }
+  const [booksLoaded, prefixRes, idxRes] = await Promise.all([
+    Promise.all(bookPairs.map(([bid, ym]) => fetchBirBookDoc(bid, ym, force))),
+    fetchWorkerJson('/api/state-prefix/bir_book_', {}, 9000).catch(() => null),
+    fetchWorkerState(BIR_INDEX_KEY, force).catch(() => null),
+  ]);
+
+  const archiveMap = new Map();
+  for (const doc of booksLoaded) {
+    if (doc.updatedAt || doc.orRecords.length || doc.disbursements.length || doc.bookTotals.receiptsTotal > 0 || doc.bookTotals.disbTotal > 0) {
+      archiveMap.set(birBookKey(doc.branchId, doc.month), {
+        key: birBookKey(doc.branchId, doc.month),
+        branchId: doc.branchId,
+        month: doc.month,
+        status: doc.status,
+        orFrom: doc.bookTotals.orFrom,
+        orTo: doc.bookTotals.orTo,
+        receiptsTotal: doc.bookTotals.receiptsTotal,
+        disbTotal: doc.bookTotals.disbTotal,
+        orCount: doc.orRecords.length,
+        disbCount: doc.disbursements.length,
+        hasReceiptsPhoto: Boolean(doc.bookTotals.receiptsPhotoImgId || doc.bookTotals.receiptsPhotoRef),
+        hasDisbPhoto: Boolean(doc.bookTotals.disbPhotoImgId || doc.bookTotals.disbPhotoRef),
+        receiptsPhotoRef: doc.bookTotals.receiptsPhotoRef,
+        receiptsPhotoImgId: doc.bookTotals.receiptsPhotoImgId,
+        disbPhotoRef: doc.bookTotals.disbPhotoRef,
+        disbPhotoImgId: doc.bookTotals.disbPhotoImgId,
+        submittedAt: doc.submittedAt,
+        reviewedAt: doc.reviewedAt,
+        updatedAt: doc.updatedAt,
+      });
+    }
+  }
+  if (Array.isArray(idxRes?.items)) {
+    for (const row of idxRes.items) {
+      if (row?.key && !archiveMap.has(row.key)) archiveMap.set(row.key, row);
+    }
+  }
+  if (Array.isArray(prefixRes?.items)) {
+    for (const row of prefixRes.items) {
+      if (!row?.key || !row?.data) continue;
+      const d = normalizeBirBookDoc(row.data, row.data.branchId || '', row.data.month || '');
+      if (d.branchId && d.month) {
+        birBooksState.loadedBooks.set(row.key, d);
+        archiveMap.set(row.key, {
+          key: row.key,
+          branchId: d.branchId,
+          month: d.month,
+          status: d.status,
+          orFrom: d.bookTotals.orFrom,
+          orTo: d.bookTotals.orTo,
+          receiptsTotal: d.bookTotals.receiptsTotal,
+          disbTotal: d.bookTotals.disbTotal,
+          orCount: d.orRecords.length,
+          disbCount: d.disbursements.length,
+          hasReceiptsPhoto: Boolean(d.bookTotals.receiptsPhotoImgId || d.bookTotals.receiptsPhotoRef),
+          hasDisbPhoto: Boolean(d.bookTotals.disbPhotoImgId || d.bookTotals.disbPhotoRef),
+          receiptsPhotoRef: d.bookTotals.receiptsPhotoRef,
+          receiptsPhotoImgId: d.bookTotals.receiptsPhotoImgId,
+          disbPhotoRef: d.bookTotals.disbPhotoRef,
+          disbPhotoImgId: d.bookTotals.disbPhotoImgId,
+          submittedAt: d.submittedAt,
+          reviewedAt: d.reviewedAt,
+          updatedAt: d.updatedAt,
+        });
+      }
+    }
+  }
+  birBooksState.booksIndex = [...archiveMap.values()].sort((a, b2) =>
+    String(b2.month).localeCompare(String(a.month)) || String(a.branchId).localeCompare(String(b2.branchId))
+  );
+
+  const allOrRecords = booksLoaded.flatMap((doc) =>
+    doc.orRecords.map((o) => ({ ...o, branchId: o.branchId || doc.branchId, month: o.month || doc.month }))
+  );
+  const allDisbRecords = booksLoaded.flatMap((doc) =>
+    doc.disbursements.map((disb) => ({ ...disb, branchId: disb.branchId || doc.branchId, month: disb.month || doc.month }))
+  );
+  birBooksState.lastDisbursements = allDisbRecords;
+
+  const branchSet = new Set(range.targetBranches);
+  const systemSales = collectBirSystemSales(b, branchSet, range.start, range.end);
+  const rec = window.ABMathCore?.reconcileSalesWithOrRecords
+    ? window.ABMathCore.reconcileSalesWithOrRecords(systemSales, allOrRecords)
+    : {
+        totalSystemSales: systemSales.reduce((s, x) => s + x.amount, 0),
+        totalSystemCount: systemSales.length,
+        matchedOrCount: 0,
+        matchedSystemAmount: 0,
+        matchedOrAmount: 0,
+        pendingOrCount: systemSales.length,
+        pendingOrTotal: systemSales.reduce((s, x) => s + x.amount, 0),
+        standaloneOrCount: allOrRecords.length,
+        standaloneOrTotal: allOrRecords.reduce((s, x) => s + (Number(x.amount) || 0), 0),
+        totalOrIssuedAmount: allOrRecords.reduce((s, x) => s + (Number(x.amount) || 0), 0),
+        recordedPct: 0,
+        matchedRows: [],
+        pendingOrRows: systemSales,
+        standaloneOrRows: allOrRecords,
+      };
+  birBooksState.lastReconcile = rec;
+
+  birBooksState.lastSyncedExpenses = (b?.allExpenses || []).filter(
+    (e) => branchSet.has(e.branch_id) && String(e.expense_date || '').slice(0, 10) >= range.start && String(e.expense_date || '').slice(0, 10) <= range.end
+  );
+
+  renderBirSummaryKpis(range, rec, allDisbRecords, booksLoaded);
+  renderBirOrQueueTable();
+  renderBirDisbTable(range);
+  renderBirBooksFormAndArchive(range);
+  if (range.isAdmin) await renderBirTaxEstimator(range, force);
+  if (statusEl) statusEl.textContent = `Synced ${systemSales.length} Web AB sales rows & ${allOrRecords.length} logged ORs for ${range.label}.`;
+}
+
+function renderBirSummaryKpis(range, rec, disbList, booksLoaded) {
+  const el = document.getElementById('birSummaryKpis');
+  if (!el) return;
+  const orPhotosCount = [...(rec.matchedRows || []).map((x) => x.orEntry), ...(rec.standaloneOrRows || [])].filter((o) => o.photoImgId || o.photoRef).length;
+  const disbPhotosCount = disbList.filter((d) => d.photoImgId || d.photoRef).length;
+  const disbTotal = disbList.reduce((s, d) => s + (Number(d.amount) || 0), 0);
+  const submittedCount = booksLoaded.filter((d) => d.status === 'SUBMITTED' || d.status === 'REVIEWED').length;
+
+  el.innerHTML = `
+    <div class="summary-box">
+      100% ACTUAL SYSTEM SALES (${escBirHtml(range.label)})
+      <strong>${fmtCurrency(rec.totalSystemSales)}</strong>
+      <span class="summary-note">${rec.totalSystemCount} Cash Sales + DP + Collections synced from Web AB</span>
+    </div>
+    <div class="summary-box" style="border-color:rgba(34,197,94,0.45);">
+      OR RECORDED (MATCHED + STANDALONE)
+      <strong style="color:var(--green);">${fmtCurrency(rec.totalOrIssuedAmount)}</strong>
+      <span class="summary-note">${rec.matchedOrCount} matched (${rec.recordedPct}%) • ${rec.standaloneOrCount} walk-in • ${orPhotosCount} OR photo(s)</span>
+    </div>
+    <div class="summary-box" style="border-color:rgba(245,158,11,0.5);">
+      PENDING OR (FOR FUTURE REVIEW / ISSUE)
+      <strong style="color:#fbbf24;">${fmtCurrency(rec.pendingOrTotal)}</strong>
+      <span class="summary-note">${rec.pendingOrCount} Web AB sale(s) not yet matched with an OR #</span>
+    </div>
+    <div class="summary-box">
+      DISBURSEMENTS &amp; BOOKS SUBMISSION
+      <strong>${fmtCurrency(disbTotal)}</strong>
+      <span class="summary-note">${disbList.length} logged vouchers (${disbPhotosCount} w/ photo) • ${submittedCount}/${booksLoaded.length} books submitted</span>
+    </div>
+  `;
+}
+
+function renderBirOrQueueTable() {
+  const rec = birBooksState.lastReconcile;
+  const tbody = document.querySelector('#birOrReconcileTable tbody');
+  const stBody = document.querySelector('#birStandaloneOrTable tbody');
+  const stWrap = document.getElementById('birStandaloneWrap');
+  if (!rec || !tbody) return;
+
+  const qFilter = document.getElementById('birOrQueueFilter')?.value || 'all';
+  const sFilter = document.getElementById('birOrSourceFilter')?.value || 'all';
+  const badgeType = { cash: 'CASH', dp: 'INST DP', coll: 'AMORT COLL' };
+
+  const combined = [
+    ...(rec.pendingOrRows || []).map((sale) => ({ isRecorded: false, sale, orEntry: null })),
+    ...(rec.matchedRows || []).map((m) => ({ isRecorded: true, sale: m.sale, orEntry: m.orEntry })),
+  ].filter((row) => {
+    if (qFilter === 'pending' && row.isRecorded) return false;
+    if (qFilter === 'recorded' && !row.isRecorded) return false;
+    if (sFilter !== 'all' && row.sale.sourceType !== sFilter) return false;
+    return true;
+  }).sort((a, b) => String(b.sale.date).localeCompare(String(a.sale.date)) || Number(b.sale.amount) - Number(a.sale.amount));
+
+  const visible = combined.slice(0, 300);
+  if (!visible.length) {
+    tbody.innerHTML = '<tr><td colspan="8" class="muted" style="text-align:center;padding:18px;">No matching Web AB sales rows in this filter/period.</td></tr>';
+  } else {
+    tbody.innerHTML = visible.map((row) => {
+      const s = row.sale;
+      const o = row.orEntry;
+      const brName = BIR_BRANCH_NAMES[s.branchId] || s.branchId;
+      const hasPhoto = Boolean(o?.photoImgId || o?.photoRef);
+      const statusCell = row.isRecorded
+        ? `<span class="bir-badge-ok">✓ OR #${escBirHtml(o.orNo)}</span><div class="muted small">${escBirHtml(o.date || '')}${Math.abs((Number(o.amount) || 0) - s.amount) > 0.01 ? ` • OR ₱${Number(o.amount).toLocaleString()}` : ''}</div>`
+        : '<span class="bir-badge-warn">⚠ Pending OR</span>';
+      const photoCell = hasPhoto
+        ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(o.photoRef)}" data-img-id="${escBirHtml(o.photoImgId)}" data-title="OR #${escBirHtml(o.orNo)} (${escBirHtml(brName)})">🖼️ View OR</button>`
+        : '<span class="muted small">—</span>';
+      const actionCell = row.isRecorded
+        ? `<div style="display:flex;gap:5px;">
+             <button type="button" class="secondary" style="padding:3px 7px;min-height:0;font-size:11px;" data-bir-edit-or="${escBirHtml(o.id)}" data-branch="${escBirHtml(o.branchId)}" data-month="${escBirHtml(o.month)}">✏️</button>
+             <button type="button" class="secondary" style="padding:3px 7px;min-height:0;font-size:11px;color:#fca5a5;" data-bir-del-or="${escBirHtml(o.id)}" data-branch="${escBirHtml(o.branchId)}" data-month="${escBirHtml(o.month)}">🗑</button>
+           </div>`
+        : `<button type="button" class="gold-btn" style="padding:4px 9px;min-height:0;font-size:11.5px;white-space:nowrap;"
+             data-bir-attach-sale="1"
+             data-sale-key="${escBirHtml(s.saleKey)}"
+             data-ref-no="${escBirHtml(s.refNo)}"
+             data-source-type="${escBirHtml(s.sourceType)}"
+             data-date="${escBirHtml(s.date)}"
+             data-branch="${escBirHtml(s.branchId)}"
+             data-amount="${escBirHtml(s.amount)}"
+             data-label="${escBirHtml(s.label)}">📸 Attach OR</button>`;
+
+      return `
+        <tr>
+          <td>${escBirHtml(s.date)}</td>
+          <td>${escBirHtml(brName)}</td>
+          <td><span class="bir-badge-info">${badgeType[s.sourceType] || 'SALE'}</span> <span class="small">${escBirHtml(s.refNo)}</span></td>
+          <td class="small">${escBirHtml(s.label)}</td>
+          <td class="num"><strong>${fmtCurrency(s.amount)}</strong></td>
+          <td>${statusCell}</td>
+          <td>${photoCell}</td>
+          <td>${actionCell}</td>
+        </tr>`;
+    }).join('') + (combined.length > 300 ? `<tr><td colspan="8" class="muted small" style="text-align:center;">Showing newest 300 of ${combined.length} rows — use filters above to narrow.</td></tr>` : '');
+  }
+
+  const standalone = rec.standaloneOrRows || [];
+  if (stWrap && stBody) {
+    stWrap.classList.toggle('hidden', standalone.length === 0);
+    stBody.innerHTML = standalone.map((o) => {
+      const brName = BIR_BRANCH_NAMES[o.branchId] || o.branchId;
+      const hasPhoto = Boolean(o.photoImgId || o.photoRef);
+      return `
+        <tr>
+          <td>${escBirHtml(o.date)}</td>
+          <td>${escBirHtml(brName)}</td>
+          <td><strong>OR #${escBirHtml(o.orNo)}</strong></td>
+          <td class="small">${escBirHtml(o.customerName || o.itemsDesc || 'Walk-in / Standalone OR')}</td>
+          <td class="num"><strong>${fmtCurrency(o.amount)}</strong></td>
+          <td>${hasPhoto ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(o.photoRef)}" data-img-id="${escBirHtml(o.photoImgId)}" data-title="Standalone OR #${escBirHtml(o.orNo)}">🖼️ View OR</button>` : '<span class="muted small">—</span>'}</td>
+          <td>
+            <div style="display:flex;gap:5px;">
+              <button type="button" class="secondary" style="padding:3px 7px;min-height:0;font-size:11px;" data-bir-edit-or="${escBirHtml(o.id)}" data-branch="${escBirHtml(o.branchId)}" data-month="${escBirHtml(o.month)}">✏️</button>
+              <button type="button" class="secondary" style="padding:3px 7px;min-height:0;font-size:11px;color:#fca5a5;" data-bir-del-or="${escBirHtml(o.id)}" data-branch="${escBirHtml(o.branchId)}" data-month="${escBirHtml(o.month)}">🗑</button>
+            </div>
+          </td>
+        </tr>`;
+    }).join('');
+  }
+}
+
+function renderBirDisbTable(range) {
+  const tbody = document.querySelector('#birDisbTable tbody');
+  const sumEl = document.getElementById('birDisbSummaryLine');
+  if (!tbody) return;
+  const logged = [...(birBooksState.lastDisbursements || [])];
+  const syncedExps = birBooksState.lastSyncedExpenses || [];
+
+  const linkedExpKeys = new Set(logged.map((d) => d.expKey).filter(Boolean));
+  const pendingSyncRows = syncedExps.filter((e) => {
+    const ek = `exp::${e.branch_id}::${e.expense_date}::${e.expense_type}::${e.amount}`;
+    return !linkedExpKeys.has(ek);
+  });
+
+  const tinPhotoTotal = logged.filter((d) => String(d.supplierTin || '').trim() && (d.photoImgId || d.photoRef)).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+  const loggedTotal = logged.reduce((s, d) => s + (Number(d.amount) || 0), 0);
+  if (sumEl) {
+    sumEl.innerHTML = `Logged Disbursements: <strong>${fmtCurrency(loggedTotal)}</strong> (${logged.length} entries) • Itemized-Ready w/ Supplier TIN &amp; Receipt Photo: <strong style="color:var(--green);">${fmtCurrency(tinPhotoTotal)}</strong> • Unreceipted Web AB Expenses needing photo/TIN: <strong>${pendingSyncRows.length}</strong>`;
+  }
+
+  const rowsHtml = [
+    ...logged.map((d) => {
+      const brName = BIR_BRANCH_NAMES[d.branchId] || d.branchId;
+      const hasTin = Boolean(String(d.supplierTin || '').trim());
+      const hasPhoto = Boolean(d.photoImgId || d.photoRef);
+      const badge = hasTin && hasPhoto
+        ? '<span class="bir-badge-ok">✓ TIN + Photo Ready</span>'
+        : `<span class="bir-badge-warn">⚠ ${!hasTin ? 'Missing TIN' : 'Missing Photo'}</span>`;
+      return `
+        <tr>
+          <td>${escBirHtml(d.date)}</td>
+          <td>${escBirHtml(brName)}</td>
+          <td>${escBirHtml(d.category)}</td>
+          <td><strong>${escBirHtml(d.docNo || '—')}</strong></td>
+          <td class="small"><div>${escBirHtml(d.supplierName || '—')}</div><div class="muted">${hasTin ? `TIN: ${escBirHtml(d.supplierTin)}` : 'No Supplier TIN'}</div></td>
+          <td class="num"><strong>${fmtCurrency(d.amount)}</strong></td>
+          <td>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              ${badge}
+              ${hasPhoto ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(d.photoRef)}" data-img-id="${escBirHtml(d.photoImgId)}" data-title="${escBirHtml(d.category)} (${escBirHtml(d.docNo)})">🖼️ Receipt</button>` : ''}
+            </div>
+          </td>
+          <td>
+            <div style="display:flex;gap:5px;">
+              <button type="button" class="secondary" style="padding:3px 7px;min-height:0;font-size:11px;" data-bir-edit-disb="${escBirHtml(d.id)}" data-branch="${escBirHtml(d.branchId)}" data-month="${escBirHtml(d.month)}">✏️</button>
+              <button type="button" class="secondary" style="padding:3px 7px;min-height:0;font-size:11px;color:#fca5a5;" data-bir-del-disb="${escBirHtml(d.id)}" data-branch="${escBirHtml(d.branchId)}" data-month="${escBirHtml(d.month)}">🗑</button>
+            </div>
+          </td>
+        </tr>`;
+    }),
+    ...pendingSyncRows.slice(0, 120).map((e) => {
+      const ek = `exp::${e.branch_id}::${e.expense_date}::${e.expense_type}::${e.amount}`;
+      const brName = BIR_BRANCH_NAMES[e.branch_id] || e.branch_id;
+      return `
+        <tr style="opacity:0.86;">
+          <td>${escBirHtml(e.expense_date)}</td>
+          <td>${escBirHtml(brName)}</td>
+          <td><span class="bir-badge-info">WEB AB EXP</span> ${escBirHtml(e.expense_type)}</td>
+          <td class="muted small">No SI/OR #</td>
+          <td class="small">${escBirHtml(e.particular || e.expense_type)}</td>
+          <td class="num">${fmtCurrency(e.amount)}</td>
+          <td><span class="bir-badge-warn">⚠ Needs Receipt &amp; TIN</span></td>
+          <td>
+            <button type="button" class="gold-btn" style="padding:4px 9px;min-height:0;font-size:11px;white-space:nowrap;"
+              data-bir-attach-exp="1"
+              data-exp-key="${escBirHtml(ek)}"
+              data-date="${escBirHtml(e.expense_date)}"
+              data-branch="${escBirHtml(e.branch_id)}"
+              data-category="${escBirHtml(e.expense_type)}"
+              data-party="${escBirHtml(e.particular || e.expense_type)}"
+              data-amount="${escBirHtml(e.amount)}">📸 Attach Receipt</button>
+          </td>
+        </tr>`;
+    }),
+  ];
+
+  tbody.innerHTML = rowsHtml.length
+    ? rowsHtml.join('')
+    : `<tr><td colspan="8" class="muted" style="text-align:center;padding:18px;">No disbursements or synced Web AB expenses found for ${escBirHtml(range.label)}.</td></tr>`;
+}
+
+function getActiveSingleBookTarget(range) {
+  const bid = range.branchId || (state.userRole === 'CASHIER' ? state.userBranchId : 'br-molave') || 'br-molave';
+  const ym = range.months[range.months.length - 1] || todayStr.slice(0, 7);
+  return { branchId: bid, month: ym };
+}
+
+function renderBirBooksFormAndArchive(range) {
+  const target = getActiveSingleBookTarget(range);
+  const doc = birBooksState.loadedBooks.get(birBookKey(target.branchId, target.month)) || normalizeBirBookDoc(null, target.branchId, target.month);
+  const brName = BIR_BRANCH_NAMES[target.branchId] || target.branchId;
+
+  const lbl = document.getElementById('birBooksTargetLabel');
+  if (lbl) lbl.textContent = `${brName} • ${target.month} (${doc.status})`;
+
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  setVal('birBookOrFrom', doc.bookTotals.orFrom || '');
+  setVal('birBookOrTo', doc.bookTotals.orTo || '');
+  setVal('birBookReceiptsTotal', doc.bookTotals.receiptsTotal ? String(doc.bookTotals.receiptsTotal) : '');
+  const matchedOrSum = (doc.orRecords || []).reduce((s, o) => s + (Number(o.amount) || 0), 0);
+  setVal('birBookMatchedRef', fmtCurrency(matchedOrSum));
+  setVal('birBookPurchasesTotal', doc.bookTotals.purchasesTotal ? String(doc.bookTotals.purchasesTotal) : '');
+  setVal('birBookOpexTotal', doc.bookTotals.opexTotal ? String(doc.bookTotals.opexTotal) : '');
+  setVal('birBookDisbTotal', doc.bookTotals.disbTotal ? String(doc.bookTotals.disbTotal) : '');
+  setVal('birBookNotes', doc.bookTotals.notes || '');
+
+  const recBadge = document.getElementById('birBookReceiptsPhotoBadge');
+  if (recBadge) {
+    recBadge.innerHTML = (doc.bookTotals.receiptsPhotoImgId || doc.bookTotals.receiptsPhotoRef)
+      ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(doc.bookTotals.receiptsPhotoRef)}" data-img-id="${escBirHtml(doc.bookTotals.receiptsPhotoImgId)}" data-title="${escBirHtml(brName)} ${escBirHtml(target.month)} Cash Receipts Book">🖼️ View Uploaded Page</button>`
+      : 'No photo attached';
+  }
+  const disbBadge = document.getElementById('birBookDisbPhotoBadge');
+  if (disbBadge) {
+    disbBadge.innerHTML = (doc.bookTotals.disbPhotoImgId || doc.bookTotals.disbPhotoRef)
+      ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(doc.bookTotals.disbPhotoRef)}" data-img-id="${escBirHtml(doc.bookTotals.disbPhotoImgId)}" data-title="${escBirHtml(brName)} ${escBirHtml(target.month)} Cash Disbursements Book">🖼️ View Uploaded Page</button>`
+      : 'No photo attached';
+  }
+
+  const archBody = document.querySelector('#birBooksArchiveTable tbody');
+  if (archBody) {
+    const isAdmin = state.userRole === 'ADMIN';
+    const items = (birBooksState.booksIndex || []).filter((x) => isAdmin || x.branchId === target.branchId);
+    if (!items.length) {
+      archBody.innerHTML = '<tr><td colspan="9" class="muted" style="text-align:center;padding:16px;">No monthly BIR book submissions saved yet.</td></tr>';
+    } else {
+      archBody.innerHTML = items.map((x) => {
+        const bNm = BIR_BRANCH_NAMES[x.branchId] || x.branchId;
+        const stBadge = x.status === 'REVIEWED'
+          ? '<span class="bir-badge-ok">✓ Owner Reviewed</span>'
+          : x.status === 'SUBMITTED'
+            ? '<span class="bir-badge-info">📤 Submitted</span>'
+            : '<span class="bir-badge-warn">Draft</span>';
+        const pageBtns = [
+          x.hasReceiptsPhoto ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(x.receiptsPhotoRef)}" data-img-id="${escBirHtml(x.receiptsPhotoImgId)}" data-title="${escBirHtml(bNm)} ${escBirHtml(x.month)} Receipts Book">📖 Rec.</button>` : '',
+          x.hasDisbPhoto ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(x.disbPhotoRef)}" data-img-id="${escBirHtml(x.disbPhotoImgId)}" data-title="${escBirHtml(bNm)} ${escBirHtml(x.month)} Disbursements Book">📘 Disb.</button>` : '',
+        ].filter(Boolean).join(' ') || '<span class="muted small">—</span>';
+
+        return `
+          <tr>
+            <td><strong>${escBirHtml(x.month)}</strong></td>
+            <td>${escBirHtml(bNm)}</td>
+            <td class="small">${x.orFrom || x.orTo ? `${escBirHtml(x.orFrom || '?')} – ${escBirHtml(x.orTo || '?')}` : '—'}</td>
+            <td class="num">${fmtCurrency(x.receiptsTotal || 0)}</td>
+            <td class="num">${fmtCurrency(x.disbTotal || 0)}</td>
+            <td class="num">${Number(x.orCount) || 0} OR / ${Number(x.disbCount) || 0} Exp</td>
+            <td>${pageBtns}</td>
+            <td>${stBadge}</td>
+            <td class="admin-only-el">
+              ${isAdmin && x.status !== 'REVIEWED'
+                ? `<button type="button" class="secondary" style="padding:3px 8px;min-height:0;font-size:11px;" data-bir-mark-reviewed="1" data-branch="${escBirHtml(x.branchId)}" data-month="${escBirHtml(x.month)}">✓ Mark Reviewed</button>`
+                : (isAdmin ? '<span class="muted small">Verified</span>' : '')}
+            </td>
+          </tr>`;
+      }).join('');
+    }
+  }
+}
+
+async function renderBirTaxEstimator(range, forceRefresh = false) {
+  if (state.userRole !== 'ADMIN' || !window.ABMathCore?.computePhpNonVatTaxComparison) return;
+  const cardsEl = document.getElementById('birTaxCardsGrid');
+  const tbody = document.querySelector('#birTaxCompareTable tbody');
+  const advEl = document.getElementById('birTaxAdvisoryBox');
+  if (!cardsEl || !tbody) return;
+
+  await loadSalesSummary(forceRefresh).catch(() => {});
+  const cache = state.salesFullCache;
+  if (!cache) return;
+  const sd = {
+    start: range.start,
+    end: range.end,
+    transactions: cache.transactions || [],
+    allMovements: cache.allMovements || [],
+    finance: buildScopedFinanceFromCache(cache.histFinance, range.start, range.end),
+    histFinance: cache.histFinance,
+    receivables: cache.receivables,
+  };
+  const pnl = computeConsolidatedPnlMetrics(sd, range.start, range.end);
+  const col = (range.branchId && pnl?.byBranch?.[range.branchId]) ? pnl.byBranch[range.branchId] : pnl.total;
+  const basis = document.getElementById('birTaxBasisSelect')?.value || 'cashInflow';
+
+  let grossSales100Pct = 0;
+  let cogsTotal = 0;
+  if (basis === 'accrualNoInt') {
+    grossSales100Pct = Math.max(0, (col.cashNet || 0) + (col.instRev || 0));
+    cogsTotal = Math.max(0, (col.cashCogs || 0) + (col.instCogs || 0));
+  } else {
+    grossSales100Pct = Math.max(0, col.abWebCashInflow || ((col.cashNet || 0) + (col.downpayments || 0) + (col.collections || 0)));
+    const collCostRatio = col.instRev > 0 ? Math.min(1, (col.instCogs || 0) / col.instRev) : 0.80;
+    const estCollectedCogs = ((col.downpayments || 0) + (col.collections || 0)) * collCostRatio;
+    cogsTotal = Math.max(0, (col.cashCogs || 0) + estCollectedCogs);
+  }
+  const opexTotal = Math.max(0, col.expenses || 0);
+
+  const loggedDisb = birBooksState.lastDisbursements || [];
+  const docTinPurchase = loggedDisb.filter((d) => String(d.category || '').toLowerCase().includes('purchase') && String(d.supplierTin || '').trim() && (d.photoImgId || d.photoRef)).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+  const docTinOpex = loggedDisb.filter((d) => !String(d.category || '').toLowerCase().includes('purchase') && String(d.supplierTin || '').trim() && (d.photoImgId || d.photoRef)).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+
+  const cmp = window.ABMathCore.computePhpNonVatTaxComparison({
+    grossSales100Pct,
+    cogsTotal,
+    opexTotal,
+    annualScale: range.annualScale,
+    documentedCogs: docTinPurchase > 0 ? Math.max(docTinPurchase, cogsTotal * 0) : undefined,
+    documentedOpex: loggedDisb.length ? docTinOpex : undefined,
+  });
+
+  const recOpt = cmp.recommendedOption;
+  cardsEl.innerHTML = `
+    <div class="bir-tax-card ${recOpt === 'OSD' ? 'recommended' : ''}">
+      <div class="small muted">OPTION 1 • 40% OSD + 3% % TAX ${recOpt === 'OSD' ? '<span class="bir-badge-ok">LOWEST</span>' : ''}</div>
+      <strong style="font-size:20px;display:block;margin:6px 0;">${fmtCurrency(cmp.osd.totalTaxProjected)}</strong>
+      <div class="small">Income Tax: ${fmtCurrency(cmp.osd.incomeTaxProjected)} (${escBirHtml(cmp.osd.bracketLabel)})</div>
+      <div class="small">3% PT (2551Q): ${fmtCurrency(cmp.osd.pctTax)}</div>
+    </div>
+    <div class="bir-tax-card ${recOpt === 'ITEMIZED' ? 'recommended' : ''}">
+      <div class="small muted">OPTION 2 • ITEMIZED (Q1 2027) + 3% PT ${recOpt === 'ITEMIZED' ? '<span class="bir-badge-ok">RECOMMENDED</span>' : ''}</div>
+      <strong style="font-size:20px;display:block;margin:6px 0;color:var(--green);">${fmtCurrency(cmp.itemized.totalTaxProjected)}</strong>
+      <div class="small">Savings vs OSD: <strong>${fmtCurrency(cmp.itemizedSavingsVsOsdProjected)}</strong>/period</div>
+      <div class="small">Deductions (COGS + OpEx + 3% PT): ${fmtCurrency(cmp.itemized.deductions)}</div>
+    </div>
+    <div class="bir-tax-card ${cmp.is8PctEligible ? (recOpt === 'FLAT_8' ? 'recommended' : '') : 'ineligible'}">
+      <div class="small muted">OPTION 3 • 8% FLAT TAX REF ${cmp.is8PctEligible ? '<span class="bir-badge-ok">ELIGIBLE</span>' : '<span class="bir-badge-warn">&gt; ₱3M/YR INELIGIBLE</span>'}</div>
+      <strong style="font-size:20px;display:block;margin:6px 0;">${fmtCurrency(cmp.flat8.totalTaxProjected)}</strong>
+      <div class="small">Annualized Gross: ${fmtCurrency(cmp.annualizedGross)}</div>
+      <div class="small">${cmp.is8PctEligible ? 'Replaces Graduated + 3% PT' : 'Consolidated annual run-rate exceeds ₱3,000,000 Non-VAT 8% cap'}</div>
+    </div>
+  `;
+
+  tbody.innerHTML = `
+    <tr>
+      <td><strong>Graduated + 40% OSD + 3% PT</strong></td>
+      <td class="num">${fmtCurrency(cmp.grossSales100Pct)}</td>
+      <td class="num">${fmtCurrency(cmp.osd.deductions)}</td>
+      <td class="num">${fmtCurrency(cmp.osd.taxablePeriod)}</td>
+      <td class="num">${fmtCurrency(cmp.osd.incomeTaxProjected)}</td>
+      <td class="num">${fmtCurrency(cmp.osd.pctTax)}</td>
+      <td class="num"><strong>${fmtCurrency(cmp.osd.totalTaxProjected)}</strong></td>
+    </tr>
+    <tr>
+      <td><strong>Graduated + Itemized + 3% PT</strong></td>
+      <td class="num">${fmtCurrency(cmp.grossSales100Pct)}</td>
+      <td class="num">${fmtCurrency(cmp.itemized.deductions)}</td>
+      <td class="num">${fmtCurrency(cmp.itemized.taxablePeriod)}</td>
+      <td class="num">${fmtCurrency(cmp.itemized.incomeTaxProjected)}</td>
+      <td class="num">${fmtCurrency(cmp.itemized.pctTax)}</td>
+      <td class="num"><strong style="color:var(--green);">${fmtCurrency(cmp.itemized.totalTaxProjected)}</strong></td>
+    </tr>
+    <tr style="${cmp.is8PctEligible ? '' : 'opacity:0.6;'}">
+      <td><strong>8% Flat Rate (Reference Only)</strong></td>
+      <td class="num">${fmtCurrency(cmp.grossSales100Pct)}</td>
+      <td class="num">${fmtCurrency(Math.min(cmp.grossSales100Pct, 250000 / Math.max(1, cmp.annualScale)))} (₱250k/yr)</td>
+      <td class="num">${fmtCurrency(cmp.flat8.taxablePeriod)}</td>
+      <td class="num">${fmtCurrency(cmp.flat8.incomeTaxProjected)}</td>
+      <td class="num">₱0.00</td>
+      <td class="num"><strong>${fmtCurrency(cmp.flat8.totalTaxProjected)}</strong> ${cmp.is8PctEligible ? '' : '(Ineligible >₱3M)'}</td>
+    </tr>
+  `;
+
+  if (advEl) {
+    const recGap = birBooksState.lastReconcile?.pendingOrTotal || 0;
+    const itemSave = cmp.itemizedSavingsVsOsdProjected;
+    advEl.innerHTML = `
+      <strong>Q1 2027 Preparation Summary (${escBirHtml(range.label)}):</strong>
+      Switching from 40% OSD to <strong>Itemized Deductions</strong> saves an estimated <strong>${fmtCurrency(itemSave)}</strong> this period (${fmtCurrency(itemSave * range.annualScale)}/yr annualized) because retail gadget COGS + store expenses exceed 40% of sales.
+      ${cmp.exceedsVatThreshold ? '<br>⚠️ <strong>VAT Threshold Note:</strong> Consolidated annualized gross sales exceed ₱3,000,000 — ensure your CPA reviews separate DTI/entity vs. consolidated VAT threshold registration requirements.' : ''}
+      ${recGap > 0 ? `<br>🧾 <strong>OR Queue Note:</strong> ${fmtCurrency(recGap)} of system sales in this period are currently marked <em>Pending OR</em> for future review/issuance (100% included in tax calculations above).` : ''}
+    `;
+  }
+}
+
+function openBirEntryModal(opts = {}) {
+  const modal = document.getElementById('birEntryModal');
+  if (!modal) return;
+  const isDisb = opts.kind === 'disb';
+  const isAdmin = state.userRole === 'ADMIN';
+  const defaultBranch = opts.branchId || (isAdmin ? (document.getElementById('birBranchFilter')?.value || 'br-molave') : (state.userBranchId || 'br-molave'));
+
+  document.getElementById('birEntryKind').value = isDisb ? 'disb' : 'or';
+  document.getElementById('birEntryId').value = opts.id || '';
+  document.getElementById('birEntrySaleKey').value = opts.saleKey || '';
+  document.getElementById('birEntryRefNo').value = opts.refNo || '';
+  document.getElementById('birEntrySourceType').value = opts.sourceType || (isDisb ? 'disb' : 'standalone');
+  document.getElementById('birEntryExistingPhotoUrl').value = opts.photoImgId || opts.photoRef || '';
+  birBooksState.modalPhotoDeleteFlag = false;
+
+  document.getElementById('birEntryModalTitle').textContent = isDisb
+    ? (opts.id ? '✏️ Edit Disbursement & Receipt' : '💸 Add Disbursement + Receipt Photo')
+    : (opts.saleKey ? '📸 Attach OR # & Photo to Sale' : (opts.id ? '✏️ Edit OR Record' : '🧾 Upload Standalone OR Photo'));
+
+  const banner = document.getElementById('birEntryLinkedBanner');
+  if (banner) {
+    if (opts.linkedLabel) {
+      banner.classList.remove('hidden');
+      banner.innerHTML = `<strong>Linked Web AB Row:</strong> ${escBirHtml(opts.linkedLabel)}`;
+    } else {
+      banner.classList.add('hidden');
+      banner.textContent = '';
+    }
+  }
+
+  document.getElementById('birEntryDisbFields')?.classList.toggle('hidden', !isDisb);
+  document.getElementById('birEntryDocNoLabel').childNodes[0].textContent = isDisb ? 'Supplier SI / OR Number * ' : 'OR / SI Number * ';
+  document.getElementById('birEntryPartyLabel').childNodes[0].textContent = isDisb ? 'Supplier / Payee Name * ' : 'Customer / Item Description ';
+
+  document.getElementById('birEntryDate').value = opts.date || todayStr;
+  const brSel = document.getElementById('birEntryBranch');
+  if (brSel) {
+    brSel.value = defaultBranch;
+    brSel.disabled = !isAdmin && Boolean(state.userBranchId);
+  }
+  document.getElementById('birEntryDocNo').value = opts.orNo || opts.docNo || '';
+  document.getElementById('birEntryAmount').value = opts.amount != null ? String(opts.amount) : '';
+  document.getElementById('birEntryParty').value = opts.party || '';
+  if (isDisb) {
+    const catSel = document.getElementById('birEntryCategory');
+    const rawCat = String(opts.category || '').toLowerCase();
+    let mappedCat = 'Repairs & Misc';
+    if (catSel && [...catSel.options].some((o) => o.value === opts.category)) mappedCat = opts.category;
+    else if (rawCat.includes('purchase') || rawCat.includes('cogs') || rawCat.includes('inv')) mappedCat = 'Purchases/COGS';
+    else if (rawCat.includes('rent')) mappedCat = 'Rent';
+    else if (rawCat.includes('elect') || rawCat.includes('water') || rawCat.includes('internet') || rawCat.includes('util')) mappedCat = 'Utilities';
+    else if (rawCat.includes('suppl')) mappedCat = 'Supplies';
+    else if (rawCat.includes('pay') || rawCat.includes('sal') || rawCat.includes('wage')) mappedCat = 'Payroll';
+    else if (rawCat.includes('sss') || rawCat.includes('phil') || rawCat.includes('pag') || rawCat.includes('gov')) mappedCat = 'Govt Benefits';
+    else if (rawCat.includes('tax') || rawCat.includes('permit') || rawCat.includes('bir')) mappedCat = 'Taxes & Permits';
+    if (catSel) catSel.value = mappedCat;
+    document.getElementById('birEntryTin').value = opts.supplierTin || '';
+  }
+
+  const fileInp = document.getElementById('birEntryPhotoFile');
+  if (fileInp) fileInp.value = '';
+  const prevWrap = document.getElementById('birEntryPhotoPreviewWrap');
+  const prevImg = document.getElementById('birEntryPhotoPreviewImg');
+  const prevSt = document.getElementById('birEntryPhotoStatus');
+  if (opts.photoImgId || opts.photoRef) {
+    prevWrap?.classList.remove('hidden');
+    if (prevSt) prevSt.textContent = 'Existing photo uploaded (choose new file to replace)';
+    if (prevImg) prevImg.src = birPhotoBlobCache.get(opts.photoImgId) || '';
+  } else {
+    prevWrap?.classList.add('hidden');
+    if (prevImg) prevImg.src = '';
+    if (prevSt) prevSt.textContent = '';
+  }
+  modal.classList.remove('hidden');
+}
+
+function initBirBooksBindings() {
+  if (birBooksState.initialized) return;
+  birBooksState.initialized = true;
+
+  const monthEl = document.getElementById('birMonthInput');
+  if (monthEl && !monthEl.value) monthEl.value = todayStr.slice(0, 7);
+
+  document.querySelectorAll('#birSubNav .bir-sub-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setBirSubView(btn.dataset.birview));
+  });
+
+  ['birBranchFilter', 'birPeriodMode', 'birMonthInput', 'birYearSelect'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('change', () => loadBirBooksTab(false));
+  });
+  document.getElementById('birTaxBasisSelect')?.addEventListener('change', () => renderBirTaxEstimator(getBirPeriodRange(), false));
+  document.getElementById('birRefreshBtn')?.addEventListener('click', () => loadBirBooksTab(true));
+  document.getElementById('birOrQueueFilter')?.addEventListener('change', renderBirOrQueueTable);
+  document.getElementById('birOrSourceFilter')?.addEventListener('change', renderBirOrQueueTable);
+
+  document.getElementById('birAddStandaloneOrBtn')?.addEventListener('click', () => {
+    openBirEntryModal({ kind: 'or', date: todayStr });
+  });
+  document.getElementById('birAddDisbBtn')?.addEventListener('click', () => {
+    openBirEntryModal({ kind: 'disb', date: todayStr, category: 'Purchases/COGS' });
+  });
+
+  document.getElementById('birEntryCloseBtn')?.addEventListener('click', () => document.getElementById('birEntryModal')?.classList.add('hidden'));
+  document.getElementById('birEntryCancelBtn')?.addEventListener('click', () => document.getElementById('birEntryModal')?.classList.add('hidden'));
+  document.getElementById('birPhotoCloseBtn')?.addEventListener('click', () => document.getElementById('birPhotoModal')?.classList.add('hidden'));
+  document.getElementById('birPhotoModal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'birPhotoModal') e.currentTarget.classList.add('hidden');
+  });
+
+  document.getElementById('birEntryPhotoFile')?.addEventListener('change', (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    birBooksState.modalPhotoDeleteFlag = false;
+    const reader = new FileReader();
+    reader.onload = () => {
+      document.getElementById('birEntryPhotoPreviewImg').src = String(reader.result || '');
+      document.getElementById('birEntryPhotoStatus').textContent = `${f.name} (${Math.round(f.size / 1024)} KB — auto-compressed on upload)`;
+      document.getElementById('birEntryPhotoPreviewWrap')?.classList.remove('hidden');
+    };
+    reader.readAsDataURL(f);
+  });
+
+  document.getElementById('birEntryRemovePhotoBtn')?.addEventListener('click', () => {
+    birBooksState.modalPhotoDeleteFlag = true;
+    const fileInp = document.getElementById('birEntryPhotoFile');
+    if (fileInp) fileInp.value = '';
+    document.getElementById('birEntryPhotoPreviewWrap')?.classList.add('hidden');
+    document.getElementById('birEntryPhotoPreviewImg').src = '';
+  });
+
+  document.getElementById('birEntryForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const saveBtn = document.getElementById('birEntrySaveBtn');
+    const kind = document.getElementById('birEntryKind').value;
+    const entryId = document.getElementById('birEntryId').value;
+    const date = document.getElementById('birEntryDate').value || todayStr;
+    const ym = date.slice(0, 7);
+    const branchId = document.getElementById('birEntryBranch').value || 'br-molave';
+    const docNo = document.getElementById('birEntryDocNo').value.trim();
+    const amount = Number(document.getElementById('birEntryAmount').value) || 0;
+    const party = document.getElementById('birEntryParty').value.trim();
+    const file = document.getElementById('birEntryPhotoFile').files?.[0] || null;
+    if (!docNo) return;
+
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '⏳ Uploading...'; }
+    try {
+      const book = await fetchBirBookDoc(branchId, ym, true);
+      const list = kind === 'disb' ? book.disbursements : book.orRecords;
+      const idx = entryId ? list.findIndex((x) => x.id === entryId) : -1;
+      const existing = idx >= 0 ? list[idx] : {};
+
+      let photoRef = existing.photoRef || '';
+      let photoImgId = existing.photoImgId || '';
+      if (birBooksState.modalPhotoDeleteFlag) {
+        if (photoImgId) await deleteBirReceiptPhoto(photoImgId);
+        photoRef = '';
+        photoImgId = '';
+      }
+      if (file) {
+        if (photoImgId) await deleteBirReceiptPhoto(photoImgId);
+        const up = await uploadBirReceiptPhoto(file, { branchId, month: ym, refNo: docNo, category: kind });
+        photoRef = up.photoRef;
+        photoImgId = up.imgId;
+      }
+
+      const id = entryId || `${kind}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const record = kind === 'disb'
+        ? {
+            id,
+            branchId,
+            month: ym,
+            date,
+            docNo,
+            category: document.getElementById('birEntryCategory').value || 'Repairs & Misc',
+            supplierName: party,
+            supplierTin: document.getElementById('birEntryTin').value.trim(),
+            amount,
+            expKey: document.getElementById('birEntrySaleKey').value || existing.expKey || '',
+            photoRef,
+            photoImgId,
+            uploadedAt: existing.uploadedAt || new Date().toISOString(),
+            uploadedByRole: state.userRole || 'CASHIER',
+          }
+        : {
+            id,
+            branchId,
+            month: ym,
+            date,
+            orNo: docNo,
+            saleKey: document.getElementById('birEntrySaleKey').value || existing.saleKey || '',
+            refNo: document.getElementById('birEntryRefNo').value || existing.refNo || '',
+            sourceType: document.getElementById('birEntrySourceType').value || existing.sourceType || 'standalone',
+            customerName: party,
+            amount,
+            photoRef,
+            photoImgId,
+            uploadedAt: existing.uploadedAt || new Date().toISOString(),
+            uploadedByRole: state.userRole || 'CASHIER',
+          };
+
+      if (idx >= 0) list[idx] = record;
+      else list.unshift(record);
+
+      await saveBirBookDoc(book);
+      document.getElementById('birEntryModal')?.classList.add('hidden');
+      await loadBirBooksTab(false);
+    } catch (err) {
+      alert(`Could not save BIR record: ${err.message}`);
+    } finally {
+      if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = '💾 Save & Upload to Cloud'; }
+    }
+  });
+
+  document.getElementById('birAutoFillBookBtn')?.addEventListener('click', () => {
+    const range = getBirPeriodRange();
+    const target = getActiveSingleBookTarget(range);
+    const doc = birBooksState.loadedBooks.get(birBookKey(target.branchId, target.month));
+    if (!doc) return;
+    const orList = doc.orRecords || [];
+    const orSum = orList.reduce((s, o) => s + (Number(o.amount) || 0), 0);
+    const disbList = doc.disbursements || [];
+    const purchSum = disbList.filter((d) => String(d.category || '').toLowerCase().includes('purchase')).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+    const opexSum = disbList.filter((d) => !String(d.category || '').toLowerCase().includes('purchase')).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+    const orNums = orList.map((o) => String(o.orNo || '').trim()).filter(Boolean).sort();
+
+    if (orNums.length) {
+      document.getElementById('birBookOrFrom').value = orNums[0];
+      document.getElementById('birBookOrTo').value = orNums[orNums.length - 1];
+    }
+    document.getElementById('birBookReceiptsTotal').value = orSum.toFixed(2);
+    document.getElementById('birBookPurchasesTotal').value = purchSum.toFixed(2);
+    document.getElementById('birBookOpexTotal').value = opexSum.toFixed(2);
+    document.getElementById('birBookDisbTotal').value = (purchSum + opexSum).toFixed(2);
+  });
+
+  document.getElementById('birBooksTotalsForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('birSubmitBookBtn');
+    const st = document.getElementById('birBookSubmitStatus');
+    const range = getBirPeriodRange();
+    const target = getActiveSingleBookTarget(range);
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Uploading & Submitting...'; }
+    if (st) st.textContent = '';
+
+    try {
+      const book = await fetchBirBookDoc(target.branchId, target.month, true);
+      const recFile = document.getElementById('birBookReceiptsPhotoInput')?.files?.[0] || null;
+      const disbFile = document.getElementById('birBookDisbPhotoInput')?.files?.[0] || null;
+
+      if (recFile) {
+        if (book.bookTotals.receiptsPhotoImgId) await deleteBirReceiptPhoto(book.bookTotals.receiptsPhotoImgId);
+        const up = await uploadBirReceiptPhoto(recFile, { branchId: target.branchId, month: target.month, refNo: 'CASH_REC_BOOK', category: 'book_rec' });
+        book.bookTotals.receiptsPhotoRef = up.photoRef;
+        book.bookTotals.receiptsPhotoImgId = up.imgId;
+      }
+      if (disbFile) {
+        if (book.bookTotals.disbPhotoImgId) await deleteBirReceiptPhoto(book.bookTotals.disbPhotoImgId);
+        const up = await uploadBirReceiptPhoto(disbFile, { branchId: target.branchId, month: target.month, refNo: 'CASH_DISB_BOOK', category: 'book_disb' });
+        book.bookTotals.disbPhotoRef = up.photoRef;
+        book.bookTotals.disbPhotoImgId = up.imgId;
+      }
+
+      book.bookTotals.orFrom = document.getElementById('birBookOrFrom').value.trim();
+      book.bookTotals.orTo = document.getElementById('birBookOrTo').value.trim();
+      book.bookTotals.receiptsTotal = Number(document.getElementById('birBookReceiptsTotal').value) || 0;
+      book.bookTotals.purchasesTotal = Number(document.getElementById('birBookPurchasesTotal').value) || 0;
+      book.bookTotals.opexTotal = Number(document.getElementById('birBookOpexTotal').value) || 0;
+      book.bookTotals.disbTotal = Number(document.getElementById('birBookDisbTotal').value) || 0;
+      book.bookTotals.notes = document.getElementById('birBookNotes').value.trim();
+      book.status = state.userRole === 'ADMIN' ? 'REVIEWED' : 'SUBMITTED';
+      book.submittedAt = new Date().toISOString();
+      book.submittedByRole = state.userRole || 'CASHIER';
+
+      await saveBirBookDoc(book);
+      document.getElementById('birBookReceiptsPhotoInput').value = '';
+      document.getElementById('birBookDisbPhotoInput').value = '';
+      if (st) st.innerHTML = '<span style="color:var(--green);">✓ Monthly BIR Books saved &amp; submitted to Owner!</span>';
+      await loadBirBooksTab(false);
+    } catch (err) {
+      if (st) st.innerHTML = `<span style="color:var(--danger);">Error: ${escBirHtml(err.message)}</span>`;
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '📤 Save & Submit Monthly Books to Owner'; }
+    }
+  });
+
+  document.getElementById('tab-birBooks')?.addEventListener('click', async (e) => {
+    const viewBtn = e.target.closest('[data-bir-view-photo]');
+    if (viewBtn) {
+      await openBirPhotoViewer(viewBtn.dataset.photoRef, viewBtn.dataset.imgId, viewBtn.dataset.title);
+      return;
+    }
+
+    const attachSaleBtn = e.target.closest('[data-bir-attach-sale]');
+    if (attachSaleBtn) {
+      openBirEntryModal({
+        kind: 'or',
+        saleKey: attachSaleBtn.dataset.saleKey,
+        refNo: attachSaleBtn.dataset.refNo,
+        sourceType: attachSaleBtn.dataset.sourceType,
+        date: attachSaleBtn.dataset.date,
+        branchId: attachSaleBtn.dataset.branch,
+        amount: Number(attachSaleBtn.dataset.amount) || 0,
+        party: attachSaleBtn.dataset.label,
+        linkedLabel: `${attachSaleBtn.dataset.date} • ${attachSaleBtn.dataset.label} (${fmtCurrency(Number(attachSaleBtn.dataset.amount) || 0)})`,
+      });
+      return;
+    }
+
+    const attachExpBtn = e.target.closest('[data-bir-attach-exp]');
+    if (attachExpBtn) {
+      openBirEntryModal({
+        kind: 'disb',
+        saleKey: attachExpBtn.dataset.expKey,
+        date: attachExpBtn.dataset.date,
+        branchId: attachExpBtn.dataset.branch,
+        category: attachExpBtn.dataset.category,
+        party: attachExpBtn.dataset.party,
+        amount: Number(attachExpBtn.dataset.amount) || 0,
+        linkedLabel: `Web AB Expense • ${attachExpBtn.dataset.category} (${fmtCurrency(Number(attachExpBtn.dataset.amount) || 0)})`,
+      });
+      return;
+    }
+
+    const editOrBtn = e.target.closest('[data-bir-edit-or]');
+    if (editOrBtn) {
+      const book = birBooksState.loadedBooks.get(birBookKey(editOrBtn.dataset.branch, editOrBtn.dataset.month));
+      const rec = book?.orRecords?.find((x) => x.id === editOrBtn.dataset.birEditOr);
+      if (rec) openBirEntryModal({ ...rec, kind: 'or', party: rec.customerName || rec.itemsDesc || '' });
+      return;
+    }
+
+    const delOrBtn = e.target.closest('[data-bir-del-or]');
+    if (delOrBtn) {
+      if (!window.confirm('Delete this OR record and its photo?')) return;
+      const book = await fetchBirBookDoc(delOrBtn.dataset.branch, delOrBtn.dataset.month, true);
+      const targetOr = book.orRecords.find((x) => x.id === delOrBtn.dataset.birDelOr);
+      if (targetOr?.photoImgId) await deleteBirReceiptPhoto(targetOr.photoImgId);
+      book.orRecords = book.orRecords.filter((x) => x.id !== delOrBtn.dataset.birDelOr);
+      await saveBirBookDoc(book);
+      await loadBirBooksTab(false);
+      return;
+    }
+
+    const editDisbBtn = e.target.closest('[data-bir-edit-disb]');
+    if (editDisbBtn) {
+      const book = birBooksState.loadedBooks.get(birBookKey(editDisbBtn.dataset.branch, editDisbBtn.dataset.month));
+      const d = book?.disbursements?.find((x) => x.id === editDisbBtn.dataset.birEditDisb);
+      if (d) openBirEntryModal({ ...d, kind: 'disb', party: d.supplierName || '', saleKey: d.expKey || '' });
+      return;
+    }
+
+    const delDisbBtn = e.target.closest('[data-bir-del-disb]');
+    if (delDisbBtn) {
+      if (!window.confirm('Delete this disbursement record and receipt photo?')) return;
+      const book = await fetchBirBookDoc(delDisbBtn.dataset.branch, delDisbBtn.dataset.month, true);
+      const targetD = book.disbursements.find((x) => x.id === delDisbBtn.dataset.birDelDisb);
+      if (targetD?.photoImgId) await deleteBirReceiptPhoto(targetD.photoImgId);
+      book.disbursements = book.disbursements.filter((x) => x.id !== delDisbBtn.dataset.birDelDisb);
+      await saveBirBookDoc(book);
+      await loadBirBooksTab(false);
+      return;
+    }
+
+    const revBtn = e.target.closest('[data-bir-mark-reviewed]');
+    if (revBtn && state.userRole === 'ADMIN') {
+      const book = await fetchBirBookDoc(revBtn.dataset.branch, revBtn.dataset.month, true);
+      book.status = 'REVIEWED';
+      book.reviewedAt = new Date().toISOString();
+      await saveBirBookDoc(book);
+      await loadBirBooksTab(false);
+    }
+  });
+}
+
+initBirBooksBindings();
 
 // --- #4: Register Offline-First Service Worker (0ms impact on first paint) ---
 if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && window.location.protocol === 'https:') {

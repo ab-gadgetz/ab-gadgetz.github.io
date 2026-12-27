@@ -453,5 +453,80 @@ assert(
   'POS supports editable supplier costs, mixed A&K/Online costing, 2-branch targeting, and Saved POS Order reloading'
 );
 
+// BIR OR Reconciliation, Monthly Books & PHP Non-VAT Tax Estimator tests
+const sampleSysSales = [
+  { saleKey: 'cash::br-molave::CS-101', sourceType: 'cash', branchId: 'br-molave', date: '2026-12-20', refNo: 'CS-101', amount: 15000 },
+  { saleKey: 'dp::br-molave::MO-202', sourceType: 'dp', branchId: 'br-molave', date: '2026-12-21', refNo: 'MO-202', amount: 4500 },
+  { saleKey: 'pay::br-tambulig::PAY-9', sourceType: 'coll', branchId: 'br-tambulig', date: '2026-12-22', refNo: 'TM-11', amount: 2200 },
+];
+const sampleOrs = [
+  { id: 'or1', branchId: 'br-molave', date: '2026-12-20', orNo: '000501', saleKey: 'cash::br-molave::CS-101', amount: 15000 },
+  { id: 'or2', branchId: 'br-molave', date: '2026-12-24', orNo: '000502', amount: 950, customerName: 'Walk-in Accessory' },
+];
+const birRec = mathCore.reconcileSalesWithOrRecords(sampleSysSales, sampleOrs);
+assert.equal(birRec.totalSystemSales, 21700, 'BIR reconcile sums 100% of Web AB sales');
+assert.equal(birRec.matchedOrCount, 1);
+assert.equal(birRec.matchedSystemAmount, 15000);
+assert.equal(birRec.pendingOrCount, 2);
+assert.equal(birRec.pendingOrTotal, 6700, 'Pending OR equals unmatched DP + Collection');
+assert.equal(birRec.standaloneOrCount, 1);
+assert.equal(birRec.totalOrIssuedAmount, 15950);
+
+assert.equal(mathCore.calcTrainGraduatedTax(250000).tax, 0);
+assert.equal(mathCore.calcTrainGraduatedTax(400000).tax, 22500);
+assert.equal(mathCore.calcTrainGraduatedTax(800000).tax, 102500);
+assert.equal(mathCore.calcTrainGraduatedTax(1200000).tax, 202500);
+
+// Retail gadget case: P500k monthly (P6M annualized > P3M cap), 80% COGS + OpEx -> Itemized beats 40% OSD
+const retailTax = mathCore.computePhpNonVatTaxComparison({
+  grossSales100Pct: 500000,
+  orRecordedSales: 200000, // Must NOT shrink tax base below 100% actual system sales
+  cogsTotal: 400000,
+  opexTotal: 50000,
+  documentedOpex: 10000,
+  annualScale: 12,
+});
+assert.equal(retailTax.grossSales100Pct, 500000, 'Tax estimator always taxes 100% system gross sales');
+assert.equal(retailTax.pctTax, 15000, '3% Percentage Tax (2551Q) on 100% gross');
+assert.equal(retailTax.exceedsVatThreshold, true, 'P6M annualized exceeds P3M threshold');
+assert.equal(retailTax.is8PctEligible, false);
+assert.equal(retailTax.recommendedOption, 'ITEMIZED', 'Low-margin gadget retail saves under Itemized Deductions');
+assert(retailTax.itemizedSavingsVsOsdProjected > 30000, 'Itemized yields large tax savings over 40% OSD');
+assert(retailTax.itemized.missingReceiptTaxGap > 0, 'Missing TIN/receipt OpEx flags measurable tax gap');
+
+const smallBizTax = mathCore.computePhpNonVatTaxComparison({
+  grossSales100Pct: 200000,
+  cogsTotal: 60000,
+  opexTotal: 15000,
+  annualScale: 12,
+});
+assert.equal(smallBizTax.is8PctEligible, true, 'P2.4M annualized is eligible for 8% Flat reference');
+assert.equal(smallBizTax.flat8.pctTax, 0);
+
+for (const id of [
+  'tab-birBooks', 'birOrReconcileTable', 'birDisbTable',
+  'birBooksTotalsForm', 'birTaxCompareTable', 'birEntryModal', 'birPhotoModal',
+]) {
+  assert(indexHtml.includes(`id="${id}"`), `index.html missing #${id}`);
+}
+assert(
+  indexHtml.includes('data-tab="birBooks"') &&
+  appJs.includes('loadBirBooksTab') &&
+  appJs.includes('uploadBirReceiptPhoto') &&
+  appJs.includes("['inventory', 'repos', 'birBooks']"),
+  'Staff & Admin BIR Books UI and Worker receipt handlers are wired'
+);
+
+const workerJsPath = path.resolve(rootDir, '..', 'ab-gadgetz-worker', 'src', 'index.js');
+if (fs.existsSync(workerJsPath)) {
+  const workerJs = fs.readFileSync(workerJsPath, 'utf8');
+  assert(
+    workerJs.includes('/api/bir/receipt-photo') &&
+    workerJs.includes('state-prefix') &&
+    workerJs.includes("prefix.startsWith('bir_book_')"),
+    'Worker defines BIR receipt photo upload/streaming routes and guarded book prefix listing'
+  );
+}
+
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');

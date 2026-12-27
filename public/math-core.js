@@ -319,6 +319,260 @@
     });
   }
 
+  function normBirRefKey(val) {
+    return String(val || '')
+      .trim()
+      .toUpperCase()
+      .replace(/^#+/, '')
+      .replace(/\s+/g, '');
+  }
+
+  function reconcileSalesWithOrRecords(systemSales, orEntries) {
+    const sales = Array.isArray(systemSales) ? systemSales : [];
+    const ors = Array.isArray(orEntries) ? orEntries : [];
+    const usedOrIndices = new Set();
+
+    const findMatchingOr = (sale) => {
+      const sKey = String(sale?.saleKey || '').trim();
+      const sRef = normBirRefKey(sale?.refNo);
+      const sBranch = String(sale?.branchId || '').trim();
+      const sDate = String(sale?.date || '').slice(0, 10);
+      const sAmt = Math.round((Number(sale?.amount) || 0) * 100) / 100;
+
+      if (sKey) {
+        for (let idx = 0; idx < ors.length; idx++) {
+          if (usedOrIndices.has(idx)) continue;
+          const o = ors[idx];
+          if (String(o?.saleKey || '').trim() === sKey) {
+            return { idx, method: 'linked' };
+          }
+        }
+      }
+      if (sRef) {
+        for (let idx = 0; idx < ors.length; idx++) {
+          if (usedOrIndices.has(idx)) continue;
+          const o = ors[idx];
+          if (sBranch && o?.branchId && String(o.branchId).trim() !== sBranch) continue;
+          if (normBirRefKey(o?.refNo) === sRef) {
+            return { idx, method: 'ref' };
+          }
+        }
+      }
+      if (sBranch && sDate && sAmt > 0) {
+        for (let idx = 0; idx < ors.length; idx++) {
+          if (usedOrIndices.has(idx)) continue;
+          const o = ors[idx];
+          if (o?.saleKey || normBirRefKey(o?.refNo)) continue;
+          if (String(o?.branchId || '').trim() !== sBranch) continue;
+          if (String(o?.date || '').slice(0, 10) !== sDate) continue;
+          const oAmt = Math.round((Number(o?.amount) || 0) * 100) / 100;
+          if (Math.abs(oAmt - sAmt) <= 0.01) {
+            return { idx, method: 'date_amount' };
+          }
+        }
+      }
+      return null;
+    };
+
+    let totalSystemSales = 0;
+    let matchedSystemAmount = 0;
+    let matchedOrAmount = 0;
+    let pendingOrTotal = 0;
+    const matchedRows = [];
+    const pendingOrRows = [];
+
+    for (const sale of sales) {
+      const amt = Number(sale?.amount) || 0;
+      totalSystemSales += amt;
+      const m = findMatchingOr(sale);
+      if (m) {
+        usedOrIndices.add(m.idx);
+        const orEntry = ors[m.idx];
+        matchedSystemAmount += amt;
+        matchedOrAmount += Number(orEntry?.amount) || amt;
+        matchedRows.push({ sale, orEntry, matchMethod: m.method });
+      } else {
+        pendingOrTotal += amt;
+        pendingOrRows.push(sale);
+      }
+    }
+
+    const standaloneOrRows = [];
+    let standaloneOrTotal = 0;
+    for (let idx = 0; idx < ors.length; idx++) {
+      if (usedOrIndices.has(idx)) continue;
+      const o = ors[idx];
+      standaloneOrRows.push(o);
+      standaloneOrTotal += Number(o?.amount) || 0;
+    }
+
+    const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const totalOrIssuedAmount = matchedOrAmount + standaloneOrTotal;
+    const recordedPct = totalSystemSales > 0 ? Math.min(100, Math.round((matchedSystemAmount / totalSystemSales) * 1000) / 10) : 0;
+
+    return {
+      totalSystemSales: r2(totalSystemSales),
+      totalSystemCount: sales.length,
+      matchedOrCount: matchedRows.length,
+      matchedSystemAmount: r2(matchedSystemAmount),
+      matchedOrAmount: r2(matchedOrAmount),
+      pendingOrCount: pendingOrRows.length,
+      pendingOrTotal: r2(pendingOrTotal),
+      standaloneOrCount: standaloneOrRows.length,
+      standaloneOrTotal: r2(standaloneOrTotal),
+      totalOrIssuedAmount: r2(totalOrIssuedAmount),
+      recordedPct,
+      matchedRows,
+      pendingOrRows,
+      standaloneOrRows,
+    };
+  }
+
+  function calcTrainGraduatedTax(annualTaxableIncome) {
+    const inc = Math.max(0, Number(annualTaxableIncome) || 0);
+    let tax = 0;
+    let bracketLabel = '0% (Exempt <= P250k)';
+    if (inc <= 250000) {
+      tax = 0;
+    } else if (inc <= 400000) {
+      tax = (inc - 250000) * 0.15;
+      bracketLabel = '15% over P250k';
+    } else if (inc <= 800000) {
+      tax = 22500 + (inc - 400000) * 0.20;
+      bracketLabel = 'P22.5k + 20% over P400k';
+    } else if (inc <= 2000000) {
+      tax = 102500 + (inc - 800000) * 0.25;
+      bracketLabel = 'P102.5k + 25% over P800k';
+    } else if (inc <= 8000000) {
+      tax = 402500 + (inc - 2000000) * 0.30;
+      bracketLabel = 'P402.5k + 30% over P2M';
+    } else {
+      tax = 2202500 + (inc - 8000000) * 0.35;
+      bracketLabel = 'P2.2025M + 35% over P8M';
+    }
+    return {
+      tax: Math.round(tax * 100) / 100,
+      bracketLabel,
+    };
+  }
+
+  function computePhpNonVatTaxComparison(inputs = {}) {
+    const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    // Compliance invariant: always compute BIR taxes on 100% of actual system gross sales.
+    const grossSales100Pct = Math.max(0, Number(inputs.grossSales100Pct) || 0);
+    const cogsTotal = Math.max(0, Number(inputs.cogsTotal) || 0);
+    const opexTotal = Math.max(0, Number(inputs.opexTotal) || 0);
+    const annualScale = Math.max(1, Number(inputs.annualScale) || 1);
+    const deductPtInItemized = inputs.deductPtInItemized !== false;
+    const isMixedEarner = Boolean(inputs.isMixedEarner);
+
+    const pctTaxRate = 0.03;
+    const pctTax = r2(grossSales100Pct * pctTaxRate);
+    const annualizedGross = r2(grossSales100Pct * annualScale);
+    const exceedsVatThreshold = annualizedGross > 3000000;
+    const is8PctEligible = !exceedsVatThreshold;
+
+    // Option 1: Graduated Income Tax + 40% OSD + 3% Percentage Tax
+    const osdDeduction = r2(grossSales100Pct * 0.40);
+    const taxableOsdPeriod = r2(Math.max(0, grossSales100Pct - osdDeduction));
+    const osdPeriodCalc = calcTrainGraduatedTax(taxableOsdPeriod);
+    const osdAnnualCalc = calcTrainGraduatedTax(taxableOsdPeriod * annualScale);
+    const incomeTaxOsdProjected = r2(osdAnnualCalc.tax / annualScale);
+    const totalTaxOsdPeriod = r2(pctTax + osdPeriodCalc.tax);
+    const totalTaxOsdProjected = r2(pctTax + incomeTaxOsdProjected);
+
+    // Option 2: Graduated Income Tax + Itemized Deductions (COGS + OpEx + 3% PT) + 3% PT
+    const ptDeductible = deductPtInItemized ? pctTax : 0;
+    const itemizedDeductionTotal = r2(cogsTotal + opexTotal + ptDeductible);
+    const taxableItemizedPeriod = r2(Math.max(0, grossSales100Pct - itemizedDeductionTotal));
+    const itemizedPeriodCalc = calcTrainGraduatedTax(taxableItemizedPeriod);
+    const itemizedAnnualCalc = calcTrainGraduatedTax(taxableItemizedPeriod * annualScale);
+    const incomeTaxItemizedProjected = r2(itemizedAnnualCalc.tax / annualScale);
+    const totalTaxItemizedPeriod = r2(pctTax + itemizedPeriodCalc.tax);
+    const totalTaxItemizedProjected = r2(pctTax + incomeTaxItemizedProjected);
+
+    // Itemized check using only receipt+TIN-backed disbursements when provided
+    const hasDocSplit = inputs.documentedOpex != null || inputs.documentedCogs != null;
+    const docCogs = inputs.documentedCogs != null ? Math.max(0, Number(inputs.documentedCogs) || 0) : cogsTotal;
+    const docOpex = inputs.documentedOpex != null ? Math.max(0, Number(inputs.documentedOpex) || 0) : opexTotal;
+    const docItemizedTotal = r2(docCogs + docOpex + ptDeductible);
+    const taxableDocItemized = r2(Math.max(0, grossSales100Pct - docItemizedTotal));
+    const docAnnualCalc = calcTrainGraduatedTax(taxableDocItemized * annualScale);
+    const docProjectedIncomeTax = r2(docAnnualCalc.tax / annualScale);
+    const totalTaxDocItemizedProjected = r2(pctTax + docProjectedIncomeTax);
+
+    // Option 3: 8% Flat Income Tax Reference (valid only if annualized gross <= P3,000,000)
+    const exemption8PctAnnual = isMixedEarner ? 0 : 250000;
+    const taxable8PctPeriod = r2(Math.max(0, grossSales100Pct - exemption8PctAnnual));
+    const incomeTax8PctPeriod = r2(taxable8PctPeriod * 0.08);
+    const incomeTax8PctProjected = r2((Math.max(0, annualizedGross - exemption8PctAnnual) * 0.08) / annualScale);
+    const totalTax8PctPeriod = incomeTax8PctPeriod;
+    const totalTax8PctProjected = incomeTax8PctProjected;
+
+    // Choose lowest valid legal tax option (projected annual rate gives apples-to-apples comparison across monthly/quarterly)
+    const validCandidates = [
+      { key: 'OSD', total: totalTaxOsdProjected, label: 'Graduated + 40% OSD' },
+      { key: 'ITEMIZED', total: totalTaxItemizedProjected, label: 'Graduated + Itemized Deductions' },
+    ];
+    if (is8PctEligible) {
+      validCandidates.push({ key: 'FLAT_8', total: totalTax8PctProjected, label: '8% Flat Rate' });
+    }
+    validCandidates.sort((a, b) => a.total - b.total);
+    const recommended = validCandidates[0];
+    const itemizedSavingsVsOsdPeriod = r2(totalTaxOsdPeriod - totalTaxItemizedPeriod);
+    const itemizedSavingsVsOsdProjected = r2(totalTaxOsdProjected - totalTaxItemizedProjected);
+
+    return {
+      grossSales100Pct: r2(grossSales100Pct),
+      annualScale,
+      annualizedGross,
+      exceedsVatThreshold,
+      is8PctEligible,
+      pctTax,
+      osd: {
+        deductions: osdDeduction,
+        taxablePeriod: taxableOsdPeriod,
+        incomeTaxPeriod: osdPeriodCalc.tax,
+        incomeTaxProjected: incomeTaxOsdProjected,
+        bracketLabel: osdAnnualCalc.bracketLabel,
+        pctTax,
+        totalTaxPeriod: totalTaxOsdPeriod,
+        totalTaxProjected: totalTaxOsdProjected,
+      },
+      itemized: {
+        cogsTotal: r2(cogsTotal),
+        opexTotal: r2(opexTotal),
+        ptDeductible: r2(ptDeductible),
+        deductions: itemizedDeductionTotal,
+        taxablePeriod: taxableItemizedPeriod,
+        incomeTaxPeriod: itemizedPeriodCalc.tax,
+        incomeTaxProjected: incomeTaxItemizedProjected,
+        bracketLabel: itemizedAnnualCalc.bracketLabel,
+        pctTax,
+        totalTaxPeriod: totalTaxItemizedPeriod,
+        totalTaxProjected: totalTaxItemizedProjected,
+        hasDocSplit,
+        documentedDeductions: docItemizedTotal,
+        documentedProjectedIncomeTax: docProjectedIncomeTax,
+        documentedTotalTaxProjected: totalTaxDocItemizedProjected,
+        missingReceiptTaxGap: r2(Math.max(0, totalTaxDocItemizedProjected - totalTaxItemizedProjected)),
+      },
+      flat8: {
+        eligible: is8PctEligible,
+        taxablePeriod: taxable8PctPeriod,
+        incomeTaxPeriod: incomeTax8PctPeriod,
+        incomeTaxProjected: incomeTax8PctProjected,
+        pctTax: 0,
+        totalTaxPeriod: totalTax8PctPeriod,
+        totalTaxProjected: totalTax8PctProjected,
+      },
+      recommendedOption: recommended.key,
+      recommendedLabel: recommended.label,
+      itemizedSavingsVsOsdPeriod,
+      itemizedSavingsVsOsdProjected,
+    };
+  }
+
   return {
     roundToNearest50,
     suggestedDownPayment,
@@ -332,5 +586,8 @@
     distributeQtyAcrossBranches,
     buildSystemInputSheets,
     matchesPosSearchQuery,
+    reconcileSalesWithOrRecords,
+    calcTrainGraduatedTax,
+    computePhpNonVatTaxComparison,
   };
 });

@@ -98,6 +98,7 @@
           <div id="cashierTabSwitch" class="cashier-tab-switch cashier-only-el hidden" role="tablist" aria-label="Cashier sections">
             <button type="button" class="cashier-switch-btn active" data-tab="inventory">📱 Inventory</button>
             <button type="button" class="cashier-switch-btn" data-tab="repos">🏷️ Repo Units</button>
+            <button type="button" class="cashier-switch-btn" data-tab="birBooks">🧾 BIR &amp; ORs</button>
             <button type="button" id="cashierClosingCardBtn" class="secondary" style="padding:5px 9px;font-size:11.5px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;" title="End-of-Day Closing Card (Screenshot Ready)">🌙 Closing</button>
           </div>
           <div id="cashFlowHeaderActions" class="cf-top-actions">
@@ -215,6 +216,7 @@
         <button type="button" class="tab" data-tab="receivables">RECEIVABLES</button>
         <button type="button" class="tab" data-tab="quotas">TARGET &amp; QUOTA</button>
         <button type="button" class="tab" data-tab="finance">FINANCE &amp; P&amp;L</button>
+        <button type="button" class="tab" data-tab="birBooks">🧾 BIR BOOKS &amp; TAX</button>
         <button type="button" class="tab" data-tab="websiteStock">WEBSITE STOCK</button>
         <button type="button" class="tab" data-tab="catalogs">CUSTOMER CATALOGS</button>
         <button type="button" class="tab" data-tab="activity">ACTIVITY LOG</button>
@@ -2053,6 +2055,285 @@
     <section id="tab-repos" class="tab-panel card">
       <div class="sub-panel" id="repoTabMount"></div>
     </section>
+
+    <!-- TAB 10: ONLINE BIR BOOKS, OR PHOTO UPLOADS & SALES RECONCILIATION -->
+    <section id="tab-birBooks" class="tab-panel card">
+      <div class="bir-header-row">
+        <div>
+          <h2 style="margin:0;">🧾 BIR Books, OR Photos &amp; Sales Reconciliation</h2>
+          <p class="muted small" style="margin:4px 0 0;">Upload OR / Invoice pictures, log monthly Cash Receipts &amp; Disbursements Book totals, and reconcile which Web AB sales already have an OR vs. Pending OR for future issuance.</p>
+        </div>
+        <div class="bir-controls-bar">
+          <div class="field-group admin-only-el">
+            <label for="birBranchFilter">Branch</label>
+            <select id="birBranchFilter">
+              <option value="">All Branches (Consolidated)</option>
+              <option value="br-molave">Molave</option>
+              <option value="br-tambulig">Tambulig</option>
+              <option value="br-bonifacio">Bonifacio</option>
+            </select>
+          </div>
+          <div class="field-group admin-only-el">
+            <label for="birPeriodMode">Period</label>
+            <select id="birPeriodMode">
+              <option value="month" selected>Monthly</option>
+              <option value="Q1">Q1 (Jan–Mar)</option>
+              <option value="Q2">Q2 (Apr–Jun)</option>
+              <option value="Q3">Q3 (Jul–Sep)</option>
+              <option value="Q4">Q4 (Oct–Dec)</option>
+              <option value="year">Full Year (Jan–Dec)</option>
+            </select>
+          </div>
+          <div class="field-group" id="birMonthPickerWrap">
+            <label for="birMonthInput">Month</label>
+            <input type="month" id="birMonthInput" />
+          </div>
+          <div class="field-group hidden" id="birYearPickerWrap">
+            <label for="birYearSelect">Year</label>
+            <select id="birYearSelect">
+              <option value="2025">2025</option>
+              <option value="2026" selected>2026</option>
+              <option value="2027">2027</option>
+            </select>
+          </div>
+          <button type="button" id="birRefreshBtn" class="secondary">🔄 Sync Books &amp; Sales</button>
+        </div>
+      </div>
+
+      <div id="birSummaryKpis" class="summary-grid" style="margin-top:12px;"></div>
+
+      <div id="birSubNav" class="bir-subnav" role="tablist">
+        <button type="button" class="bir-sub-btn active" data-birview="orMatch">1. 🧾 Sales vs. OR Reconciliation</button>
+        <button type="button" class="bir-sub-btn" data-birview="disbursements">2. 💸 Disbursements &amp; Receipts</button>
+        <button type="button" class="bir-sub-btn" data-birview="booksTotals">3. 📒 Monthly Books Totals</button>
+        <button type="button" class="bir-sub-btn admin-only-el" data-birview="taxEstimator">4. 📊 Tax Estimator (2551Q / 1701Q)</button>
+      </div>
+
+      <div id="birPaneOrMatch" class="bir-pane">
+        <div class="sub-panel">
+          <div class="bir-pane-head">
+            <div>
+              <h3 style="margin:0;">Web AB Sales vs. Issued OR / Sales Invoice Queue</h3>
+              <p class="muted small" style="margin:3px 0 0;">Attach uploaded OR # &amp; photo to matched Cash Sales or Installment DP/Collections so you can clearly track <strong>OR Recorded</strong> vs. <strong>Pending OR (Review / Issue Future OR)</strong>.</p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <select id="birOrQueueFilter" style="min-height:34px;">
+                <option value="all">All Sales (Pending + Recorded)</option>
+                <option value="pending">⚠ Pending OR Only (Needs Review)</option>
+                <option value="recorded">✓ OR Recorded Only</option>
+              </select>
+              <select id="birOrSourceFilter" style="min-height:34px;">
+                <option value="all">All Sale Types</option>
+                <option value="cash">Cash Sales Only</option>
+                <option value="dp">Installment Downpayments</option>
+                <option value="coll">Installment Collections</option>
+              </select>
+              <button type="button" id="birAddStandaloneOrBtn" class="gold-btn" style="min-height:34px;padding:6px 12px;">+ Upload Standalone OR</button>
+            </div>
+          </div>
+          <div id="birStatusBanner" class="status-msg" style="margin-top:8px;"></div>
+          <div class="table-wrap" style="margin-top:10px;max-height:480px;overflow:auto;">
+            <table id="birOrReconcileTable">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Branch</th>
+                  <th>Type &amp; Ref #</th>
+                  <th>Details / Customer</th>
+                  <th class="num">System Amount</th>
+                  <th>BIR OR Status &amp; #</th>
+                  <th>OR Photo</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+
+          <div id="birStandaloneWrap" class="hidden" style="margin-top:14px;">
+            <h4 style="margin:0 0 6px;color:var(--gold-bright);">Standalone / Walk-In OR Entries (Not Linked to a Web AB Order #)</h4>
+            <div class="table-wrap">
+              <table id="birStandaloneOrTable">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Branch</th>
+                    <th>OR / SI #</th>
+                    <th>Customer / Description</th>
+                    <th class="num">Amount</th>
+                    <th>OR Photo</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="birPaneDisbursements" class="bir-pane hidden">
+        <div class="sub-panel">
+          <div class="bir-pane-head">
+            <div>
+              <h3 style="margin:0;">Cash Disbursements Book &amp; Expense Receipt Photos</h3>
+              <p class="muted small" style="margin:3px 0 0;">Record supplier purchases &amp; store expenses with <strong>Supplier Name, TIN &amp; Receipt Picture</strong> (essential to qualify for Q1 2027 Itemized Deductions).</p>
+            </div>
+            <button type="button" id="birAddDisbBtn" class="gold-btn" style="min-height:34px;padding:6px 12px;">+ Add Disbursement &amp; Receipt Photo</button>
+          </div>
+          <div id="birDisbSummaryLine" class="muted small" style="margin:8px 0;"></div>
+          <div class="table-wrap" style="margin-top:8px;max-height:460px;overflow:auto;">
+            <table id="birDisbTable">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Branch</th>
+                  <th>Category</th>
+                  <th>SI / OR #</th>
+                  <th>Supplier Name &amp; TIN</th>
+                  <th class="num">Amount</th>
+                  <th>Receipt Photo &amp; TIN Check</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="birPaneBooksTotals" class="bir-pane hidden">
+        <div class="sub-panel">
+          <h3 style="margin:0 0 4px;">📒 Monthly BIR Books of Accounts Totals Submission</h3>
+          <p class="muted small" style="margin:0 0 12px;">Enter the physical columnar Cash Receipts &amp; Cash Disbursements Book totals for <strong id="birBooksTargetLabel">Branch • Month</strong>, attach photos of your written book/register summary pages, and submit to the Owner for archive &amp; future review.</p>
+
+          <form id="birBooksTotalsForm" class="bir-books-form">
+            <div class="bir-books-grid">
+              <div class="bir-book-card">
+                <h4>1. Cash Receipts Book (Sales / ORs)</h4>
+                <div class="bir-field-grid">
+                  <label>OR / SI Series From
+                    <input type="text" id="birBookOrFrom" placeholder="e.g. 000101" />
+                  </label>
+                  <label>OR / SI Series To
+                    <input type="text" id="birBookOrTo" placeholder="e.g. 000168" />
+                  </label>
+                  <label>Cash Receipts Book Total (₱)
+                    <input type="number" step="0.01" id="birBookReceiptsTotal" placeholder="0.00" />
+                  </label>
+                  <label>OR Recorded Match (System Ref ₱)
+                    <input type="text" id="birBookMatchedRef" readonly style="opacity:0.75;" />
+                  </label>
+                </div>
+                <div style="margin-top:10px;">
+                  <label class="small" style="display:block;font-weight:700;margin-bottom:4px;">📸 Cash Receipts Book Page / Summary Photo</label>
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <input type="file" id="birBookReceiptsPhotoInput" accept="image/*" style="max-width:250px;" />
+                    <span id="birBookReceiptsPhotoBadge" class="muted small">No photo attached</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="bir-book-card">
+                <h4>2. Cash Disbursements Book (Purchases &amp; OpEx)</h4>
+                <div class="bir-field-grid">
+                  <label>Purchases / COGS Total (₱)
+                    <input type="number" step="0.01" id="birBookPurchasesTotal" placeholder="0.00" />
+                  </label>
+                  <label>Operating Expenses Total (₱)
+                    <input type="number" step="0.01" id="birBookOpexTotal" placeholder="0.00" />
+                  </label>
+                  <label>Total Cash Disbursements Book (₱)
+                    <input type="number" step="0.01" id="birBookDisbTotal" placeholder="0.00" />
+                  </label>
+                  <label>General Ledger / Journal Notes
+                    <input type="text" id="birBookNotes" placeholder="Optional remarks / pending OR notes" />
+                  </label>
+                </div>
+                <div style="margin-top:10px;">
+                  <label class="small" style="display:block;font-weight:700;margin-bottom:4px;">📸 Cash Disbursements Book Page Photo</label>
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <input type="file" id="birBookDisbPhotoInput" accept="image/*" style="max-width:250px;" />
+                    <span id="birBookDisbPhotoBadge" class="muted small">No photo attached</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px;">
+              <button type="button" id="birAutoFillBookBtn" class="secondary">✨ Auto-Fill From Logged ORs &amp; Disbursements</button>
+              <button type="submit" id="birSubmitBookBtn" class="gold-btn">📤 Save &amp; Submit Monthly Books to Owner</button>
+              <span id="birBookSubmitStatus" class="muted small"></span>
+            </div>
+          </form>
+
+          <div style="margin-top:18px;">
+            <h4 style="margin:0 0 8px;">Branch Monthly Submissions Archive (Molave · Tambulig · Bonifacio)</h4>
+            <div class="table-wrap">
+              <table id="birBooksArchiveTable">
+                <thead>
+                  <tr>
+                    <th>Month</th>
+                    <th>Branch</th>
+                    <th>OR Series Used</th>
+                    <th class="num">Receipts Book</th>
+                    <th class="num">Disbursements Book</th>
+                    <th class="num">ORs / Disb Photos</th>
+                    <th>Book Pages</th>
+                    <th>Status</th>
+                    <th class="admin-only-el">Owner Action</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="birPaneTaxEstimator" class="bir-pane hidden admin-only-el">
+        <div class="sub-panel">
+          <div class="bir-pane-head">
+            <div>
+              <h3 style="margin:0;">📊 Non-VAT Consolidated Tax Estimator (2551Q + 1701Q / 1701)</h3>
+              <p class="muted small" style="margin:3px 0 0;">Prepares Molave + Tambulig + Bonifacio for switching to <strong>Itemized Deductions in Q1 2027</strong> under TRAIN Graduated Tax + 3% Percentage Tax.</p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <label class="small" style="display:inline-flex;align-items:center;gap:6px;">Sales Basis:
+                <select id="birTaxBasisSelect" style="min-height:34px;">
+                  <option value="cashInflow">Cash Receipts &amp; Collections (100% System Inflow)</option>
+                  <option value="accrualNoInt">Total Cash + Installment SRP Sales (Excl. Future Int)</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div class="bir-compliance-note">
+            <strong>BIR Tax Integrity Notice:</strong> Tax estimates below are ALWAYS computed on <strong>100% of actual consolidated system gross sales</strong> (never excluding Pending-OR sales). Use the OR Matching queue separately to track issued vs. unissued ORs for review &amp; catch-up issuance.
+          </div>
+
+          <div id="birTaxCardsGrid" class="bir-tax-cards" style="margin-top:12px;"></div>
+
+          <div class="table-wrap" style="margin-top:14px;">
+            <table id="birTaxCompareTable">
+              <thead>
+                <tr>
+                  <th>BIR Tax Regime Option</th>
+                  <th class="num">100% Gross Base</th>
+                  <th class="num">Deductions Allowed</th>
+                  <th class="num">Taxable Net Income</th>
+                  <th class="num">Income Tax (Est.)</th>
+                  <th class="num">3% % Tax (2551Q)</th>
+                  <th class="num">Total Tax Burden</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div id="birTaxAdvisoryBox" class="bir-advisory-box" style="margin-top:12px;"></div>
+        </div>
+      </div>
+    </section>
     </div>
   </div>
 
@@ -2925,6 +3206,99 @@
         <button type="button" id="sysInputPrintBtn" style="background:#fff;color:#1c1917;border:1px solid #a8a29e;">🖨️ Print / PDF</button>
         <button type="button" id="sysInputDownloadPngBtn" style="background:#15803d;color:#fff;border:1px solid #166534;font-weight:800;">🖼️ Download PNG</button>
         <button type="button" id="sysInputMessengerBtn" style="background:linear-gradient(135deg,#0084ff,#0062e0);color:#fff;border:1px solid #0284c7;font-weight:800;">💬 Send to Messenger</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BIR OR / RECEIPT ENTRY & PHOTO UPLOAD MODAL -->
+  <div id="birEntryModal" class="pos-modal hidden" role="dialog" aria-modal="true" aria-labelledby="birEntryModalTitle">
+    <div class="pos-modal-sheet" style="max-width:520px;">
+      <div class="pos-modal-head">
+        <h3 id="birEntryModalTitle" style="margin:0;">🧾 Upload OR / Receipt Photo</h3>
+        <button type="button" id="birEntryCloseBtn" class="secondary">✕ Close</button>
+      </div>
+      <form id="birEntryForm" style="display:flex;flex-direction:column;gap:10px;margin-top:8px;">
+        <input type="hidden" id="birEntryKind" value="or" />
+        <input type="hidden" id="birEntryId" value="" />
+        <input type="hidden" id="birEntrySaleKey" value="" />
+        <input type="hidden" id="birEntryRefNo" value="" />
+        <input type="hidden" id="birEntrySourceType" value="cash" />
+        <input type="hidden" id="birEntryExistingPhotoUrl" value="" />
+        <div id="birEntryLinkedBanner" class="bir-linked-banner hidden"></div>
+
+        <div class="bir-field-grid">
+          <label>Date
+            <input type="date" id="birEntryDate" required />
+          </label>
+          <label>Branch
+            <select id="birEntryBranch">
+              <option value="br-molave">Molave</option>
+              <option value="br-tambulig">Tambulig</option>
+              <option value="br-bonifacio">Bonifacio</option>
+            </select>
+          </label>
+          <label id="birEntryDocNoLabel">OR / SI Number *
+            <input type="text" id="birEntryDocNo" placeholder="e.g. OR-000142" required />
+          </label>
+          <label>Amount (₱) *
+            <input type="number" step="0.01" min="0" id="birEntryAmount" required />
+          </label>
+        </div>
+
+        <div id="birEntryDisbFields" class="bir-field-grid hidden">
+          <label>Disbursement Category
+            <select id="birEntryCategory">
+              <option value="Purchases/COGS">Purchases / Inventory COGS</option>
+              <option value="Rent">Store Rent</option>
+              <option value="Utilities">Electricity / Internet / Water</option>
+              <option value="Supplies">Office &amp; Store Supplies</option>
+              <option value="Payroll">Salaries &amp; Wages</option>
+              <option value="Govt Benefits">SSS / PhilHealth / Pag-IBIG</option>
+              <option value="Taxes & Permits">Taxes, Mayor's / BIR Permits</option>
+              <option value="Repairs & Misc">Repairs / Freight / Misc</option>
+            </select>
+          </label>
+          <label>Supplier TIN (for Itemized)
+            <input type="text" id="birEntryTin" placeholder="e.g. 123-456-789-000" />
+          </label>
+        </div>
+
+        <label id="birEntryPartyLabel">Customer / Unit Description
+          <input type="text" id="birEntryParty" placeholder="Customer name or cellphone/accessory sold" />
+        </label>
+
+        <div class="sub-panel" style="padding:10px;">
+          <label class="small" style="display:block;font-weight:700;margin-bottom:6px;">📸 Receipt / OR Picture (Camera or Photo Library)</label>
+          <input type="file" id="birEntryPhotoFile" accept="image/*" />
+          <div id="birEntryPhotoPreviewWrap" class="hidden" style="margin-top:8px;display:flex;gap:10px;align-items:center;">
+            <img id="birEntryPhotoPreviewImg" src="" alt="Receipt Preview" style="max-height:110px;max-width:140px;border-radius:8px;border:1px solid var(--border-soft);object-fit:cover;" />
+            <div style="display:flex;flex-direction:column;gap:4px;">
+              <span id="birEntryPhotoStatus" class="muted small"></span>
+              <button type="button" id="birEntryRemovePhotoBtn" class="secondary" style="padding:4px 8px;min-height:0;font-size:11px;">🗑 Remove Photo</button>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+          <button type="button" id="birEntryCancelBtn" class="secondary">Cancel</button>
+          <button type="submit" id="birEntrySaveBtn" class="gold-btn">💾 Save &amp; Upload to Cloud</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- BIR RECEIPT IMAGE LIGHTBOX MODAL -->
+  <div id="birPhotoModal" class="pos-modal hidden" role="dialog" aria-modal="true" aria-label="BIR Receipt Viewer">
+    <div class="pos-modal-sheet" style="max-width:720px;">
+      <div class="pos-modal-head">
+        <h3 id="birPhotoModalTitle" style="margin:0;">🖼️ Receipt Image</h3>
+        <div style="display:flex;gap:8px;">
+          <a id="birPhotoDownloadLink" href="#" download="bir-receipt.jpg" class="secondary" style="text-decoration:none;padding:6px 10px;border-radius:8px;border:1px solid var(--border-soft);font-size:12px;">⬇ Save Image</a>
+          <button type="button" id="birPhotoCloseBtn" class="secondary">✕ Close</button>
+        </div>
+      </div>
+      <div style="text-align:center;margin-top:10px;max-height:76dvh;overflow:auto;">
+        <img id="birPhotoModalImg" src="" alt="Uploaded BIR Receipt" style="max-width:100%;border-radius:10px;border:1px solid var(--border-soft);" />
       </div>
     </div>
   </div>

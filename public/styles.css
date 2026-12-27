@@ -4229,3 +4229,166 @@ body.has-compare-bar {
     page-break-inside: avoid;
   }
 }
+
+/* Online BIR Books, OR Photos & Tax Estimator */
+.bir-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.bir-controls-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bir-subnav {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 14px 0 10px;
+}
+.bir-sub-btn {
+  padding: 8px 13px;
+  min-height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--border-soft);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.bir-sub-btn.active {
+  background: var(--gold-btn);
+  color: #241f12;
+  border-color: #ffe27a;
+}
+.bir-pane-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.bir-badge-ok {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(34, 197, 94, 0.45);
+  color: #86efac;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.bir-badge-warn {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  color: #fcd34d;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.bir-badge-info {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.15);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.bir-thumb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(214, 190, 122, 0.45);
+  background: rgba(214, 190, 122, 0.12);
+  color: #f3e5ab;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.bir-books-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+}
+.bir-book-card {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  padding: 12px;
+}
+.bir-book-card h4 {
+  margin: 0 0 10px;
+  color: var(--gold-bright);
+  font-size: 13.5px;
+}
+.bir-field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 9px;
+}
+.bir-field-grid label,
+#birEntryForm > label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.bir-linked-banner {
+  background: rgba(214, 190, 122, 0.12);
+  border: 1px solid rgba(214, 190, 122, 0.45);
+  color: #f7eab9;
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+.bir-compliance-note {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  color: #e0f2fe;
+  font-size: 12.5px;
+}
+.bir-tax-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+}
+.bir-tax-card {
+  border-radius: 12px;
+  padding: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-soft);
+}
+.bir-tax-card.recommended {
+  border-color: rgba(34, 197, 94, 0.65);
+  background: rgba(34, 197, 94, 0.07);
+}
+.bir-tax-card.ineligible {
+  opacity: 0.72;
+  border-style: dashed;
+}
+.bir-advisory-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(214, 190, 122, 0.35);
+  background: rgba(214, 190, 122, 0.07);
+  font-size: 12.5px;
+}
