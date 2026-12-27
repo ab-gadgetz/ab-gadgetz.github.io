@@ -1616,6 +1616,124 @@
     };
   }
 
+  function resolveZeroCostFromSavedSources(products = [], posSavedOrders = null, supplierCostsState = null, abSupplierEntries = []) {
+    const cleanArr = Array.isArray(products) ? products : [];
+    const extractSpecTag = (s) => {
+      const m = String(s || '').match(/\b(\d{1,2})\s*[/+]\s*(\d{2,4})(?:\s*gb)?\b/i);
+      return m ? `${m[1]}_${m[2]}` : '';
+    };
+    const extractNumModelTags = (s) => {
+      const raw = String(s || '').toUpperCase().replace(/\b\d{1,2}\s*[/+]\s*\d{2,4}\s*(?:GB)?\b/g, ' ');
+      return [...new Set((raw.match(/\b[A-Z]*\d+[A-Z0-9]*\b/g) || []).filter((t) => t !== '5G' && t !== '4G'))];
+    };
+    const normModelStr = (s) =>
+      String(s || '')
+        .toLowerCase()
+        .replace(/\(repo\)|\(repaired.*?\)|\(ldu\)/gi, ' ')
+        .replace(/\bspeaker\b|\bbluetooth\b|\bbts\b|\bbrodu\b|\bbrudo\b/gi, ' ')
+        .replace(/\b(\d+)\s*[/+]\s*(\d+)\s*(?:gb)?\b/gi, ' $1_$2 ')
+        .replace(/\b(\d+)\s*gb\b/gi, '$1')
+        .replace(/[^a-z0-9_]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const normSku = (s) => String(s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+
+    const workerCostsMap = supplierCostsState?.costs && typeof supplierCostsState.costs === 'object'
+      ? supplierCostsState.costs
+      : (supplierCostsState && typeof supplierCostsState === 'object' ? supplierCostsState : {});
+
+    const posItems = [];
+    const orders = Array.isArray(posSavedOrders?.orders) ? posSavedOrders.orders : (Array.isArray(posSavedOrders) ? posSavedOrders : []);
+    for (const o of orders) {
+      for (const it of Array.isArray(o?.items) ? o.items : []) {
+        const c = Number(it?.unitCost) || 0;
+        if (c <= 0) continue;
+        const sup = String(it?.supplier || '').trim();
+        const mText = `${it?.brand || ''} ${it?.model || it?.displayModel || ''}`.trim();
+        posItems.push({
+          productId: String(it?.productId || '').trim(),
+          skuNorm: normSku(it?.sku),
+          modelRaw: mText,
+          spec: extractSpecTag(mText),
+          numTags: extractNumModelTags(mText),
+          words: normModelStr(mText).split(' ').filter((w) => w && !/^\d+_\d+$/.test(w)),
+          cost: c,
+          costAb: Number(it?.costAb) || (/AB\s*MAIN/i.test(sup) ? c : 0),
+          costAk: Number(it?.costAk) || (/A\s*&\s*K/i.test(sup) ? c : 0),
+          costOnline: Number(it?.costOnline) || (/ONLINE/i.test(sup) ? c : 0),
+        });
+      }
+    }
+
+    const abByProdId = new Map();
+    for (const r of Array.isArray(abSupplierEntries) ? abSupplierEntries : []) {
+      const pid = String(r?.matchedProductId || r?.matched_product_id || '').trim();
+      const dp = Number(r?.dpCost ?? r?.dp_cost) || 0;
+      if (pid && dp > 0 && !abByProdId.has(pid)) abByProdId.set(pid, dp);
+    }
+
+    let updatedCount = 0;
+    for (const p of cleanArr) {
+      if (!p) continue;
+      if (/\bREPO\b|\bREPO-\d+/i.test(`${p.sku || ''} ${p.name || ''} ${p.model || ''}`)) continue;
+
+      // 1. Direct Worker supplier_costs override map
+      const wc = workerCostsMap?.[p.id];
+      if (wc && typeof wc === 'object') {
+        if (Number(wc.cost_ab) > 0 && !(Number(p.cost_ab) > 0)) p.cost_ab = Number(wc.cost_ab);
+        if (Number(wc.cost_ak) > 0 && !(Number(p.cost_ak) > 0)) p.cost_ak = Number(wc.cost_ak);
+        if (Number(wc.cost_online) > 0 && !(Number(p.cost_online) > 0)) p.cost_online = Number(wc.cost_online);
+      }
+      if (abByProdId.has(p.id) && !(Number(p.cost_ab) > 0)) {
+        p.cost_ab = abByProdId.get(p.id);
+      }
+
+      if ((Number(p.cost_price) || 0) > 0) continue;
+
+      let chosen = 0;
+      const pidCost = Number(wc?.cost_ab) || Number(wc?.cost_ak) || Number(wc?.cost_online) || Number(p.cost_ab) || Number(p.cost_ak) || Number(p.cost_online) || 0;
+      if (pidCost > 0) {
+        chosen = pidCost;
+      } else if (posItems.length > 0) {
+        const pSkuSet = new Set(
+          [p.sku, ...String(p.website_codes || '').split(',')]
+            .map(normSku)
+            .filter((k) => k && k !== 'CUSTOM')
+        );
+        const pName = `${p.brand || ''} ${p.model || p.name || ''}`.trim();
+        const pSpec = extractSpecTag(pName) || extractSpecTag(p.name);
+        const pWords = new Set(normModelStr(pName).split(' ').filter((w) => w && !/^\d+_\d+$/.test(w)));
+        const pNumTags = extractNumModelTags(pName);
+
+        let hit = posItems.find((pi) => pi.productId && pi.productId === p.id);
+        if (!hit && pSkuSet.size > 0) hit = posItems.find((pi) => pi.skuNorm && pSkuSet.has(pi.skuNorm));
+        if (!hit) {
+          hit = posItems.find((pi) => {
+            if (pSpec && pi.spec && pSpec !== pi.spec) return false;
+            if ((pSpec && !pi.spec) || (!pSpec && pi.spec)) {
+              // Require same spec when either item specifies RAM/ROM
+              return false;
+            }
+            if (pNumTags.length && pi.numTags.length && !pNumTags.every((t) => pi.numTags.includes(t))) return false;
+            return pi.words.length > 0 && pi.words.every((w) => pWords.has(w));
+          });
+        }
+        if (hit) {
+          chosen = hit.cost;
+          if (hit.costAb > 0 && !(Number(p.cost_ab) > 0)) p.cost_ab = hit.costAb;
+          if (hit.costAk > 0 && !(Number(p.cost_ak) > 0)) p.cost_ak = hit.costAk;
+          if (hit.costOnline > 0 && !(Number(p.cost_online) > 0)) p.cost_online = hit.costOnline;
+        }
+      }
+
+      if (chosen > 0) {
+        p.cost_price = Number(chosen.toFixed(2));
+        updatedCount++;
+      }
+    }
+    return updatedCount;
+  }
+
   return {
     roundToNearest50,
     suggestedDownPayment,
@@ -1646,5 +1764,6 @@
     buildWebStockSwapsFromMovements,
     reconcileStockSwapsWithWebAb,
     applyLiveInventorySnapshot,
+    resolveZeroCostFromSavedSources,
   };
 });

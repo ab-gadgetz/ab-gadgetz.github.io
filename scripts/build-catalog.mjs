@@ -1266,10 +1266,10 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
     }
   } catch {}
 
-  // Enrich liveInstallments (last ~25 months) with account_no, customer_name, balance, status, and contact_no from /panel/installments
+  // Enrich liveInstallments (last ~36 months) with account_no, customer_name, balance, status, and contact_no from /panel/installments
   // Also recover any open active accounts present in /panel/installments that /panel/franchise/installments skipped (e.g. TM-09-486-26).
   try {
-    const cutoff14 = new Date(now.getTime() - 760 * 86400000).toISOString().slice(0, 10);
+    const cutoff14 = new Date(now.getTime() - 1095 * 86400000).toISOString().slice(0, 10);
     const brByUpper = new Map(BRANCHES.map((b) => [b.name.toUpperCase(), b.id]));
     const brNameById = new Map(BRANCHES.map((b) => [b.id, b.name]));
     const matchedIdx = new Set();
@@ -1280,9 +1280,14 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
       instPool.get(k).push(idx);
     });
     const unmatchedInstRows = [];
-    for (let page = 1; page <= 250; page++) {
-      const r = await fetch(`${PORTAL_BASE}/panel/installments?page=${page}`, { headers: { Cookie: cookieHeader(jar) } });
-      if (!r.ok) break;
+    for (let page = 1; page <= 280; page++) {
+      let r = null;
+      try {
+        r = await fetchWithRetry(`${PORTAL_BASE}/panel/installments?page=${page}`, { headers: { Cookie: cookieHeader(jar) } });
+      } catch {
+        continue;
+      }
+      if (!r || !r.ok) continue;
       const html = await r.text();
       let rows = 0;
       let oldRowsOnPage = 0;
@@ -1294,9 +1299,9 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
         if (saleDate < cutoff14) { oldRowsOnPage++; continue; }
         const branchId = brByUpper.get(String(tds[6] || '').trim().toUpperCase());
         if (!branchId) continue;
-        const acctMatch = String(tds[1] || '').match(/Account\s*#:\s*(.+)$/i);
+        const acctMatch = String(tds[1] || '').match(/(?:Account|Acct)\s*#?\s*:\s*(.+)$/i);
         const acctNo = (acctMatch?.[1] || '').replace(/\s+/g, ' ').trim();
-        const unitClean = String(tds[1] || '').replace(/\s*Account\s*#:[\s\S]*$/i, '').trim();
+        const unitClean = String(tds[1] || '').replace(/\s*(?:Account|Acct)\s*#?\s*:[\s\S]*$/i, '').trim();
         const custName = String(tds[2] || '').trim();
         const mon = parseNum(tds[3]);
         const bal = parseNum(tds[5]);
@@ -1329,7 +1334,7 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
     const enrichedCustUnitKeys = new Set(
       liveInstallments
         .filter((x) => x.customer_name)
-        .map((x) => `${x.branch_id}::${String(x.customer_name).trim().toUpperCase()}::${String(x.unit || '').trim().toUpperCase()}`)
+        .map((x) => `${x.branch_id}::${String(x.customer_name).trim().toUpperCase()}::${String(x.unit || '').trim().toUpperCase()}::${String(x.sale_date || '').slice(0, 10)}::${Math.round(Number(x.monthly) || 0)}`)
     );
     for (const row of unmatchedInstRows) {
       const sdMs = Date.parse(`${row.saleDate}T00:00:00Z`) || 0;
@@ -1351,7 +1356,7 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
       }
       const isOpenRow = row.bal > 0 && !/^(paid|fully paid|closed|canceled|cancelled|void|repo)$/i.test(row.st);
       const acctKey = row.acctNo ? `${row.branchId}::${row.acctNo.toUpperCase()}` : '';
-      const cuKey = row.custName ? `${row.branchId}::${row.custName.toUpperCase()}::${row.unitClean.toUpperCase()}` : '';
+      const cuKey = row.custName ? `${row.branchId}::${row.custName.toUpperCase()}::${row.unitClean.toUpperCase()}::${row.saleDate}::${Math.round(row.mon)}` : '';
       const isDuplicateWithoutAcct = !acctKey && cuKey && enrichedCustUnitKeys.has(cuKey);
       if (isOpenRow && (!acctKey || !enrichedAcctKeys.has(acctKey)) && !isDuplicateWithoutAcct) {
         const estTerm = row.mon > 0 && row.bal / row.mon > 6.5 ? 12 : 6;
@@ -2002,10 +2007,21 @@ async function main() {
   const filePhotoOverrides = fs.existsSync(photoOverridesPath)
     ? (JSON.parse(fs.readFileSync(photoOverridesPath, 'utf8'))?.photos || {})
     : {};
-  const [workerPhotosRes, workerLifecycleRes] = await Promise.all([
+  const [workerPhotosRes, workerLifecycleRes, workerPosOrdersRes, workerSupplierCostsRes] = await Promise.all([
     fetchWorkerStateBuild('product_photos'),
     fetchWorkerStateBuild('repo_lifecycle'),
+    fetchWorkerStateBuild('pos_saved_orders'),
+    fetchWorkerStateBuild('supplier_costs'),
   ]);
+  if (typeof mathCore.resolveZeroCostFromSavedSources === 'function') {
+    const recoveredCostsCount = mathCore.resolveZeroCostFromSavedSources(
+      products,
+      workerPosOrdersRes,
+      workerSupplierCostsRes,
+      seedSnapshot.ab_supplier_catalog || []
+    );
+    if (recoveredCostsCount > 0) console.log(`Filled ${recoveredCostsCount} zero-cost SKU(s) from saved POS/Supplier costs.`);
+  }
   const photoOverrides = { ...filePhotoOverrides, ...(workerPhotosRes?.photos || {}) };
   const repoLifecycleEntries = workerLifecycleRes?.entries && typeof workerLifecycleRes.entries === 'object' ? workerLifecycleRes.entries : {};
   const todayBuildIso = manilaDateDaysAgo(0);

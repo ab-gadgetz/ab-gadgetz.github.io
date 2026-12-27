@@ -308,10 +308,10 @@ assert.equal(groupedCards[0].damagedCnt, 1);
 assert.equal(groupedCards[0].possibleIncomeCash, 10700, 'Damaged unit excluded from Possible Income if Sold');
 
 assert(
-  buildMjs.includes('760 * 86400000') &&
+  (buildMjs.includes('1095 * 86400000') || buildMjs.includes('760 * 86400000')) &&
   appJs.includes("balance: li.balance ?? (Number(li.amount) || 0), status: li.status || 'active'") &&
   appJs.includes('const exactHit = _estCostIndex.find((p) => p.k1 === target || p.k2 === target)'),
-  'Receivables enrichment covers 760 days, same-day Worker contracts include fallback balance, and cost lookup prefers exact matches'
+  'Receivables enrichment covers >=760 days (now 1095 days), same-day Worker contracts include fallback balance, and cost lookup prefers exact matches'
 );
 
 assert(
@@ -603,7 +603,7 @@ assert(
   buildMjs.includes('unmatchedInstRows') &&
   buildMjs.includes('isDuplicateWithoutAcct') &&
   buildMjs.includes('oldRowsOnPage === rows') &&
-  buildMjs.includes('/Account\\s*#:\\s*(.+)$/i'),
+  buildMjs.includes('(?:Account|Acct)\\s*#?\\s*:\\s*(.+)$/i'),
   'build-catalog.mjs preserves spaced account numbers and recovers unmatched open accounts from /panel/installments'
 );
 
@@ -613,8 +613,9 @@ if (fs.existsSync(workerJsPath)) {
   assert(
     workerJs.includes('/api/bir/receipt-photo') &&
     workerJs.includes('state-prefix') &&
-    workerJs.includes("prefix.startsWith('bir_book_')"),
-    'Worker defines BIR receipt photo upload/streaming routes and guarded book prefix listing'
+    workerJs.includes("prefix.startsWith('bir_book_')") &&
+    workerJs.includes('/api/live/inventory'),
+    'Worker defines BIR receipt photo upload/streaming routes, guarded book prefix listing, and real-time inventory sync'
   );
 }
 
@@ -1320,6 +1321,39 @@ assert(
   appJs.includes('applyWorkerInventoryToBundle') &&
   appJs.includes('applyLiveInventorySnapshot'),
   'app.js integrates live Worker inventory polling & delivery reconciliation'
+);
+
+const zProds = [
+  { id: 'portal-INFINIX-039', sku: 'INFINIX- 039', brand: 'Infinix', model: 'INFINIX HOT 70 PRO 5G (6/128)', name: 'INFINIX HOT 70 PRO 5G (6/128)', cost_price: 0 },
+  { id: 'portal-INFINIX-040', sku: 'INFINIX - 040', brand: 'Infinix', model: 'INFINIX HOT 70 PRO 5G (6/256)', name: 'INFINIX HOT 70 PRO 5G (6/256)', cost_price: 0 },
+  { id: 'portal-BTS-041', sku: 'BTS-041', brand: 'BLUETOOTH', model: 'BTS 2802 SPEAKER', name: 'BTS 2802 SPEAKER', cost_price: 0 },
+  { id: 'prd-existing', sku: 'ITEL-072', brand: 'Itel', model: 'A100Cs 3/128gb', name: 'Itel A100Cs 3/128gb', cost_price: 5059 },
+];
+const zFilled = mathCore.resolveZeroCostFromSavedSources(
+  zProds,
+  {
+    orders: [{
+      items: [
+        { productId: 'custom::infinix-hot-70-pro-5g-6-128gb', sku: 'CUSTOM', model: 'Infinix Hot 70 Pro 5g 6/128gb', supplier: 'A&K', unitCost: 14700 },
+        { productId: 'custom::infinix-hot-70-pro-5g-8-256gb', sku: 'CUSTOM', model: 'Infinix Hot 70 Pro 5g 8/256gb', supplier: 'A&K', unitCost: 16600 },
+        { productId: 'custom::bluetooth-speaker-brodu-2802', sku: 'CUSTOM', model: 'Bluetooth Speaker-Brodu 2802', supplier: 'A&K', unitCost: 3900 },
+        { productId: 'prd-existing', sku: 'ITEL-072', model: 'A100Cs 3/128gb', supplier: 'A&K', unitCost: 9999 },
+      ],
+    }],
+  },
+  null,
+  []
+);
+assert.equal(zFilled, 2);
+assert.equal(zProds[0].cost_price, 14700, 'Matches custom POS 6/128 unit onto portal-INFINIX-039');
+assert.equal(zProds[0].cost_ak, 14700);
+assert.equal(zProds[1].cost_price, 0, 'Does not false-match 8/256 POS cost onto 6/256 SKU');
+assert.equal(zProds[2].cost_price, 3900, 'Matches Brodu 2802 POS speaker onto BTS-041');
+assert.equal(zProds[3].cost_price, 5059, 'Never overwrites existing non-zero Web AB cost_price');
+assert(
+  buildMjs.includes('resolveZeroCostFromSavedSources') &&
+  buildMjs.includes("fetchWithRetry(`${PORTAL_BASE}/panel/installments?page=${page}`"),
+  'build-catalog.mjs wires zero-cost POS recovery & resilient installments pagination'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

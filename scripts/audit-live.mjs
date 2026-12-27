@@ -95,7 +95,10 @@ async function main() {
 
   console.log('\n=== 4. RECEIVABLES AUDIT VS WEB AB ACCOUNTS ===');
   const pds = (wRec.pastDues?.length ? wRec.pastDues : core.allPastDues) || [];
-  const webSummaries = wRec.branchWebSummaries || core.branchWebSummaries || {};
+  const coreSummaries = core.branchWebSummaries || {};
+  const webSummaries = wRec.branchWebSummaries || coreSummaries || {};
+  const ghCoreTs = String(core.syncedAt || '');
+  const wRecTs = String(wRec.syncedAt || '');
   for (const bid of BRANCHES) {
     const openInst = (core.allInstallments || []).filter(
       (i) => i.branch_id === bid && Number(i.balance) > 0 && !/^(paid|fully paid|closed|canceled|cancelled|void|repo)$/i.test(i.status || '')
@@ -106,11 +109,24 @@ async function main() {
       .filter((d) => d.branch_id === bid && !openKeys.has(String(d.account_no || '').trim().toUpperCase()))
       .reduce((s, d) => s + Number(d.balance || 0), 0);
     const portalPortfolio = openBal + extraPdBal;
+    const snapCurBal = Number(coreSummaries[bid]?.currentBalance) || 0;
     const webCurBal = Number(webSummaries[bid]?.currentBalance) || 0;
+    const ghPayMax = (core.allPayments || [])
+      .filter((p) => p.branch_id === bid)
+      .reduce((s, p) => s + (Number(p.principal) || 0), 0);
+    const wPaySum = (wCash.payments || [])
+      .filter((p) => p.branch_id === bid && String(p.payment_date || '').startsWith(ym))
+      .reduce((s, p) => s + (Number(p.principal) || 0), 0);
+    const ghPayMonth = (core.allPayments || [])
+      .filter((p) => p.branch_id === bid && String(p.payment_date || '').startsWith(ym))
+      .reduce((s, p) => s + (Number(p.principal) || 0), 0);
+    const postPrincipalDelta = ghCoreTs && wRecTs && wRecTs > ghCoreTs ? Number((wPaySum - ghPayMonth).toFixed(2)) : 0;
     console.log(bid, {
       webAbBalance: webCurBal,
       portalPortfolio,
-      diff: portalPortfolio - webCurBal,
+      diff: Number((portalPortfolio - webCurBal).toFixed(2)),
+      snapshotDiff: snapCurBal > 0 ? Number((portalPortfolio - snapCurBal).toFixed(2)) : null,
+      postSnapshotPrincipalCollected: postPrincipalDelta,
       openInstCount: openInst.length,
     });
   }
