@@ -1,5 +1,5 @@
 {
- "updatedAt": "2026-12-27T02:32:54.441Z",
+ "updatedAt": "2026-12-27T02:33:17.354Z",
  "orders": [
   {
    "id": "PO-PH-20261227-01",
@@ -36,7 +36,9 @@
      "receivedDate": "",
      "abDeliveryNo": "",
      "abReportedQty": null,
-     "isExtraItem": false
+     "isExtraItem": false,
+     "previewUseAbMain": false,
+     "previewSrp": null
     },
     {
      "key": "prd-2::br-molave::ak",
@@ -64,7 +66,9 @@
      "receivedDate": "",
      "abDeliveryNo": "",
      "abReportedQty": null,
-     "isExtraItem": false
+     "isExtraItem": false,
+     "previewUseAbMain": false,
+     "previewSrp": null
     },
     {
      "key": "prd-itel-071::br-molave::ak",
@@ -92,7 +96,9 @@
      "receivedDate": "",
      "abDeliveryNo": "",
      "abReportedQty": null,
-     "isExtraItem": false
+     "isExtraItem": false,
+     "previewUseAbMain": false,
+     "previewSrp": null
     },
     {
      "key": "prd-redmi-056::br-molave::ak",
@@ -120,7 +126,9 @@
      "receivedDate": "",
      "abDeliveryNo": "",
      "abReportedQty": null,
-     "isExtraItem": false
+     "isExtraItem": false,
+     "previewUseAbMain": false,
+     "previewSrp": null
     },
     {
      "key": "prd-3::br-molave::ak",
@@ -148,7 +156,9 @@
      "receivedDate": "",
      "abDeliveryNo": "",
      "abReportedQty": null,
-     "isExtraItem": false
+     "isExtraItem": false,
+     "previewUseAbMain": false,
+     "previewSrp": null
     },
     {
      "key": "prd-infinix-note-60-pro-8-256::br-molave::ak",
@@ -176,7 +186,9 @@
      "receivedDate": "",
      "abDeliveryNo": "",
      "abReportedQty": null,
-     "isExtraItem": false
+     "isExtraItem": false,
+     "previewUseAbMain": false,
+     "previewSrp": null
     },
     {
      "key": "prd-infinix-097::br-molave::ak",
@@ -204,7 +216,9 @@
      "receivedDate": "",
      "abDeliveryNo": "",
      "abReportedQty": null,
-     "isExtraItem": false
+     "isExtraItem": false,
+     "previewUseAbMain": false,
+     "previewSrp": null
     },
     {
      "key": "prd-xpad-030::br-molave::ak",
@@ -232,7 +246,9 @@
      "receivedDate": "",
      "abDeliveryNo": "",
      "abReportedQty": null,
-     "isExtraItem": false
+     "isExtraItem": false,
+     "previewUseAbMain": false,
+     "previewSrp": null
     },
     {
      "key": "custom::infinix-hot-70-pro-5g-6-128gb::br-molave::ak",
@@ -260,7 +276,9 @@
      "receivedDate": "",
      "abDeliveryNo": "",
      "abReportedQty": null,
-     "isExtraItem": false
+     "isExtraItem": false,
+     "previewUseAbMain": false,
+     "previewSrp": null
     },
     {
      "key": "custom::infinix-hot-70-pro-5g-8-256gb::br-molave::ak",
@@ -288,7 +306,9 @@
      "receivedDate": "",
      "abDeliveryNo": "",
      "abReportedQty": null,
-     "isExtraItem": false
+     "isExtraItem": false,
+     "previewUseAbMain": false,
+     "previewSrp": null
     },
     {
      "key": "prd-3::br-molave::online",
@@ -316,7 +336,9 @@
      "receivedDate": "",
      "abDeliveryNo": "",
      "abReportedQty": null,
-     "isExtraItem": false
+     "isExtraItem": false,
+     "previewUseAbMain": false,
+     "previewSrp": null
     },
     {
      "key": "prd-vivo-029::br-molave::online",
@@ -344,7 +366,9 @@
      "receivedDate": "",
      "abDeliveryNo": "",
      "abReportedQty": null,
-     "isExtraItem": false
+     "isExtraItem": false,
+     "previewUseAbMain": false,
+     "previewSrp": null
     },
     {
      "key": "prd-15::br-molave::online",
@@ -372,7 +396,9 @@
      "receivedDate": "",
      "abDeliveryNo": "",
      "abReportedQty": null,
-     "isExtraItem": false
+     "isExtraItem": false,
+     "previewUseAbMain": false,
+     "previewSrp": null
     },
     {
      "key": "prd-8::br-molave::online",
@@ -400,7 +426,9 @@
      "receivedDate": "",
      "abDeliveryNo": "",
      "abReportedQty": null,
-     "isExtraItem": false
+     "isExtraItem": false,
+     "previewUseAbMain": false,
+     "previewSrp": null
     }
    ],
    "requestedUnits": 36,
@@ -413,7 +441,22 @@
    "qtyVariance": -36,
    "costVariance": -332051.5,
    "createdAt": "2026-12-27T02:01:45.036Z",
-   "updatedAt": "2026-12-27T02:01:45.036Z"
+   "updatedAt": "2026-12-27T02:33:15.851Z",
+   "previewFormat": {
+    "v": 1,
+    "includeCost": true,
+    "splitBySupplier": false,
+    "distMode": "single",
+    "singleBranchId": "br-molave",
+    "selectedDistBranches": [
+     "br-molave",
+     "br-tambulig",
+     "br-bonifacio"
+    ],
+    "showAbPicker": true,
+    "itemOverrides": {},
+    "savedAt": "2026-12-27T02:33:15.851Z"
+   }
   }
  ]
 }
