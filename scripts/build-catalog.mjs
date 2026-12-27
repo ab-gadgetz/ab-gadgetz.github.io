@@ -930,6 +930,7 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
     }
   } catch {}
 
+  const liveWebStockSwaps = [];
   let masterCatalogRows = [];
   // Optional: if branch cashier credentials are provided, fetch exact Online Payments
   // (including online downpayments) from /panel/reports/sales and override partial totals.
@@ -941,6 +942,133 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
     } else if (fs.existsSync(localCashierPath)) {
       cashierCreds = JSON.parse(fs.readFileSync(localCashierPath, 'utf8'));
     }
+    const swapBrByName = {
+      MOLAVE: 'br-molave',
+      TAMBULIG: 'br-tambulig',
+      BONIFACIO: 'br-bonifacio',
+      DUMINGAG: 'br-dumingag',
+    };
+    const swapNameById = {
+      'br-molave': 'Molave',
+      'br-tambulig': 'Tambulig',
+      'br-bonifacio': 'Bonifacio',
+      'br-dumingag': 'Dumingag',
+    };
+    const parseStockSwapDetailItems = (dHtml) => {
+      const items = [];
+      for (const tr of dHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+        const tds = extractCells(tr[1]);
+        if (tds.length < 2) continue;
+        const headJoin = tds.join(' ').toUpperCase();
+        if (/^(DATE|CODE|ITEM|MODEL|PRODUCT)\b/.test(headJoin) || headJoin.includes('DESTINATION BRANCH') || headJoin.includes('SOURCE BRANCH')) continue;
+        if (tds.length >= 3 && /^[A-Z0-9-]{3,16}$/i.test(tds[0])) {
+          const code = tds[0].trim().toUpperCase();
+          const productName = tds[1].trim();
+          const qty = Math.max(1, parseInt(String(tds[2] || '1').replace(/[^0-9-]/g, ''), 10) || 1);
+          if (productName) items.push({ code, productName, productId: '', qty });
+        } else {
+          const productName = tds[0].trim();
+          const qty = Math.max(1, parseInt(String(tds[1] || '1').replace(/[^0-9-]/g, ''), 10) || 1);
+          if (productName && !/^TOTAL$/i.test(productName)) items.push({ code: '', productName, productId: '', qty });
+        }
+      }
+      return items;
+    };
+    const fetchWebStockSwapsForBranch = async (cookieJar, viewerBranchId) => {
+      const out = [];
+      const tryPaths = ['/panel/cashier/stockswap', '/public_html/panel/cashier/stockswap'];
+      let swHtml = '';
+      for (const pth of tryPaths) {
+        try {
+          const r = await fetchWithRetry(`${PORTAL_BASE}${pth}`, { headers: { Cookie: cookieHeader(cookieJar) } });
+          if (r.ok) {
+            const txt = await r.text();
+            if (!txt.includes('Sign In to AB GADGETZ') && /Transfers|Incomings|Stockswaps/i.test(txt)) {
+              swHtml = txt;
+              break;
+            }
+          }
+        } catch {}
+      }
+      if (!swHtml) return out;
+      const viewerName = swapNameById[viewerBranchId] || viewerBranchId;
+      for (const tblMatch of swHtml.matchAll(/<table[^>]*>([\s\S]*?)<\/table>/gi)) {
+        const tblHtml = tblMatch[1];
+        const thText = [...tblHtml.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/gi)]
+          .map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase())
+          .join(' | ');
+        const isTransferTbl = thText.includes('SW #') || thText.includes('DESTINATION');
+        const isIncomingTbl = !isTransferTbl && thText.includes('SOURCE');
+        if (!isTransferTbl && !isIncomingTbl) continue;
+
+        for (const tr of tblHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+          const tds = extractCells(tr[1]);
+          if (tds.length < 3 || !/^\d{4}-\d{2}-\d{2}$/.test(tds[0])) continue;
+          const date = tds[0].slice(0, 10);
+          const urlMatch = tr[1].match(/(?:href|data-url|data-href)=["']([^"']*stockswap[^"']+)["']/i)
+            || tr[1].match(/['"](\/panel\/[^'"]*stockswap\/[^'"]+)['"]/i);
+          const detailUrl = urlMatch ? urlMatch[1] : '';
+          const portalRowId = (detailUrl.match(/(\d+)(?:\/)?$/) || [])[1] || '';
+
+          if (isTransferTbl) {
+            const swNo = String(tds[1] || '').trim().toUpperCase();
+            const destRaw = String(tds[2] || '').trim().toUpperCase();
+            const status = String(tds[3] || '').trim().toUpperCase() || 'PENDING';
+            const toBranchId = swapBrByName[destRaw] || `br-${destRaw.toLowerCase()}`;
+            out.push({
+              id: swNo ? `TR-${swNo}` : `TR-${viewerBranchId}-${date}-${portalRowId || out.length}`,
+              kind: 'transfer',
+              date,
+              swNo,
+              fromBranchId: viewerBranchId,
+              fromBranch: viewerName,
+              toBranchId,
+              toBranch: swapNameById[toBranchId] || destRaw,
+              status,
+              viewerBranchId,
+              detailUrl,
+              items: [],
+            });
+          } else {
+            const srcRaw = String(tds[1] || '').trim().toUpperCase();
+            const status = String(tds[2] || '').trim().toUpperCase() || 'PENDING';
+            const fromBranchId = swapBrByName[srcRaw] || `br-${srcRaw.toLowerCase()}`;
+            out.push({
+              id: `IN-${viewerBranchId}-${fromBranchId}-${date}-${portalRowId || out.length}`,
+              kind: 'incoming',
+              date,
+              swNo: '',
+              fromBranchId,
+              fromBranch: swapNameById[fromBranchId] || srcRaw,
+              toBranchId: viewerBranchId,
+              toBranch: viewerName,
+              status,
+              viewerBranchId,
+              detailUrl,
+              items: [],
+            });
+          }
+        }
+      }
+      // Best-effort detail fetch for latest 16 rows with direct view links
+      const withUrl = out.filter((x) => x.detailUrl && !/^#|^javascript:/i.test(x.detailUrl)).slice(0, 16);
+      for (let i = 0; i < withUrl.length; i += 4) {
+        await Promise.all(
+          withUrl.slice(i, i + 4).map(async (row) => {
+            try {
+              const targetUrl = row.detailUrl.startsWith('http') ? row.detailUrl : `${PORTAL_BASE}${row.detailUrl.startsWith('/') ? '' : '/'}${row.detailUrl}`;
+              const dr = await fetchWithRetry(targetUrl, { headers: { Cookie: cookieHeader(cookieJar) } });
+              if (!dr.ok) return;
+              const dHtml = await dr.text();
+              if (/Sign In to AB GADGETZ/i.test(dHtml)) return;
+              const parsed = parseStockSwapDetailItems(dHtml);
+              if (parsed.length) row.items = parsed;
+            } catch {}
+          })
+        );
+      }
+      return out;
+    };
     const parseCashierMasterRows = (html) => {
       const rows = [];
       for (const tr of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
@@ -1004,6 +1132,8 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
           if (masterCatalogRows.length === 0) {
             masterCatalogRows = await fetchMasterCatalogFromJar(cJar).catch(() => []);
           }
+          const branchSwaps = await fetchWebStockSwapsForBranch(cJar, branchId).catch(() => []);
+          if (branchSwaps.length > 0) liveWebStockSwaps.push(...branchSwaps);
           const sRes = await fetchWithRetry(`${PORTAL_BASE}/panel/reports/sales`, { headers: { Cookie: cookieHeader(cJar) } });
           if (!sRes.ok) continue;
           const sHtml = await sRes.text();
@@ -1310,7 +1440,7 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
     }
   } catch {}
 
-  return { inventoryByBranch: result, stockCardsByBranch, succeededCodesByBranch, liveInstallments, livePayments, liveOnlinePayments, liveExpenses, livePastDues, liveDeliveries, liveTransactions, liveBranchWebSummaries, liveRepos, liveDeposits, depositBranchesOk: [...depositBranchesOk], liveAbWebMonthlySummary, masterCatalogRows };
+  return { inventoryByBranch: result, stockCardsByBranch, succeededCodesByBranch, liveInstallments, livePayments, liveOnlinePayments, liveExpenses, livePastDues, liveDeliveries, liveTransactions, liveBranchWebSummaries, liveRepos, liveDeposits, depositBranchesOk: [...depositBranchesOk], liveAbWebMonthlySummary, masterCatalogRows, liveWebStockSwaps };
 }
 
 const PHONE_CATEGORIES = new Set(['CELLPHONES', 'REPO', 'KEYPAD CELLPHONES']);
@@ -1393,6 +1523,7 @@ async function main() {
   let prevBranchWebSummaries = {};
   let allRepos = [];
   let allDeposits = [];
+  let allWebStockSwaps = [];
   // Load previously deployed live state from GitHub Pages so downtime or partial scrapes never wipe live history
   try {
     const prevRes = await fetch(`https://ab-gadgetz.github.io/data/admin-bundle.json?cb=${Date.now()}`);
@@ -1425,6 +1556,9 @@ async function main() {
       }
       if (Array.isArray(prevBundle?.allDeliveries) && prevBundle.allDeliveries.length > 0) {
         allDeliveries = prevBundle.allDeliveries;
+      }
+      if (Array.isArray(prevBundle?.webStockSwaps) && prevBundle.webStockSwaps.length > 0) {
+        allWebStockSwaps = prevBundle.webStockSwaps;
       }
       if (Array.isArray(prevBundle?.portal_transactions) && prevBundle.portal_transactions.length > 0) {
         const txM = new Map(allTransactions.map((t) => [`${t.branch_id}::${t.order_no}`, t]));
@@ -1536,7 +1670,23 @@ async function main() {
         depositBranchesOk: fetchedDepositBranchesOk,
         liveAbWebMonthlySummary: fetchedAbWebMonthlySummary,
         masterCatalogRows: fetchedMasterCatalogRows,
+        liveWebStockSwaps: fetchedWebStockSwaps,
       } = await loginAndFetchPortal(user, pass, prevAbSummary);
+      if (Array.isArray(fetchedWebStockSwaps) && fetchedWebStockSwaps.length > 0) {
+        const swMap = new Map(allWebStockSwaps.map((w) => [w.id, w]));
+        for (const w of fetchedWebStockSwaps) {
+          const mappedItems = (w.items || []).map((it) => ({
+            ...it,
+            productId:
+              it.productId ||
+              codeToProduct.get(String(it.code || '').replace(/\s+/g, '').toUpperCase())?.id ||
+              codeToProduct.get(String(it.code || '').trim().toUpperCase())?.id ||
+              '',
+          }));
+          swMap.set(w.id, { ...w, items: mappedItems });
+        }
+        allWebStockSwaps = [...swMap.values()].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 300);
+      }
       if (fetchedAbWebMonthlySummary && Object.keys(fetchedAbWebMonthlySummary).length > 0) {
         abWebMonthlySummary = fetchedAbWebMonthlySummary;
       }
@@ -1743,6 +1893,7 @@ async function main() {
             product_type: prod.product_type || 'Cellphones',
             base_price: branchPrice.get(`${branchId}::${prod.id}`) ?? prod.base_price,
             delta_qty: ce.deltaQty,
+            ref_no: String(ce.ref || '').trim(),
             movement_type: mType,
             recorded_at: `${ce.dateStr}T12:00:00.000Z`,
           });
@@ -2238,6 +2389,32 @@ async function main() {
     allDeliveries,
     allRepos,
     allDeposits,
+    webStockSwaps: (() => {
+      // Cross-enrich Web AB stockswap items from Stock Card TRANSFER/ref_no movements when item list wasn't in table HTML
+      const trMoves = (allMovements || []).filter((m) => {
+        const mt = String(m.movement_type || '').toUpperCase();
+        const rf = String(m.ref_no || '').trim();
+        return mt.includes('TRANSFER') || mt.includes('SWAP') || /^[A-Z]{2,5}-(?:MO|TM|BO)-\d{4}-\d+$/i.test(rf);
+      });
+      const byRef = new Map();
+      for (const m of trMoves) {
+        const rf = String(m.ref_no || '').trim().toUpperCase();
+        if (!rf) continue;
+        if (!byRef.has(rf)) byRef.set(rf, []);
+        byRef.get(rf).push({
+          code: m.sku || '',
+          productName: m.model || m.product_name || '',
+          productId: m.product_id || '',
+          qty: Math.abs(Number(m.delta_qty) || 1),
+        });
+      }
+      return (allWebStockSwaps || []).map((w) => {
+        if (Array.isArray(w.items) && w.items.length > 0) return w;
+        const rf = String(w.swNo || '').trim().toUpperCase();
+        if (rf && byRef.has(rf)) return { ...w, items: byRef.get(rf) };
+        return w;
+      });
+    })(),
     branchFollowups: (() => {
       const fPath = path.join(publicDir, 'branch-followups.json');
       try {
@@ -2430,6 +2607,7 @@ async function main() {
   const staffBundle = {
     inventory: { branches: adminBundle.inventory?.branches || [], items: [] },
     planning: planningSummary,
+    webStockSwaps: adminBundle.webStockSwaps || [],
     installmentRates: adminBundle.installmentRates || [],
     staffPinHashes: adminBundle.staffPinHashes || null,
     instCutoff: cutoff120d,

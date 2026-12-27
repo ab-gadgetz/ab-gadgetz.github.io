@@ -316,8 +316,8 @@
       <div id="tool-stockswap" class="sub-panel hidden">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
           <div>
-            <h3 style="margin:0;">Stock Swap Suggestions &amp; Cashier Requests</h3>
-            <p class="muted small" style="margin:3px 0 0;">Uses each branch's 30d/90d demand &amp; stock on hand—without sacrificing the transferring branch's own stock. Cashiers can suggest &amp; submit every Monday.</p>
+            <h3 style="margin:0;">Stock Swap Suggestions &amp; Web AB Match</h3>
+            <p class="muted small" style="margin:3px 0 0;">Uses each branch's 30d/90d demand &amp; stock on hand—without sacrificing the transferring branch's own stock. Reconciled with live Web AB Stockswaps.</p>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span id="adminSwapWindowNote" class="bir-badge-info">Monday Check...</span>
@@ -332,6 +332,7 @@
           </div>
         </div>
         <div id="adminSwapRequestsPanel" class="sub-panel" style="margin-bottom:10px;padding:10px;border-color:rgba(214,190,122,0.35);"></div>
+        <div id="adminWebSwapsMirrorWrap" style="margin-bottom:12px;"></div>
         <div class="grid-3" style="margin-bottom:10px;">
           <div>
             <label for="swapTypeFilter">PRODUCT TYPE</label>
@@ -2122,8 +2123,8 @@
     <section id="tab-stockswap" class="tab-panel card">
       <div class="bir-header-row">
         <div>
-          <h2 style="margin:0;">🔄 Monday Stockswap Requests</h2>
-          <p class="muted small" id="cashierSwapBranchSub" style="margin:4px 0 0;">Request safe surplus units from other branches based on 30d/90d demand &amp; stock on hand—available every Monday only.</p>
+          <h2 style="margin:0;">🔄 Branch Stockswaps</h2>
+          <p class="muted small" id="cashierSwapBranchSub" style="margin:4px 0 0;">Suggest safe stockswaps &amp; match against live Web AB Stockswaps.</p>
         </div>
         <div class="bir-controls-bar">
           <div class="field-group">
@@ -2169,7 +2170,10 @@
 
       <div id="cashierSwapRequestsCard" class="sub-panel" style="margin-top:12px;padding:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-          <h3 style="margin:0;">Submitted Branch Stockswap Tracker</h3>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3 style="margin:0;">Submitted Stockswaps &amp; Web AB Match</h3>
+            <span id="cashierWebSwapMatchSummary"></span>
+          </div>
           <div class="bir-subnav" id="cashierSwapReqSubTabs" style="margin:0;">
             <button type="button" class="bir-sub-btn active" data-csview="incoming">📥 Requested by My Branch</button>
             <button type="button" class="bir-sub-btn" data-csview="outgoing">📤 Approved to Send Out</button>
@@ -2177,6 +2181,8 @@
         </div>
         <div id="cashierSwapRequestsList"></div>
       </div>
+
+      <div id="cashierWebSwapsMirrorWrap" style="margin-top:12px;"></div>
     </section>
 
     <!-- TAB 10: ONLINE BIR BOOKS, OR PHOTO UPLOADS & SALES RECONCILIATION -->
@@ -3455,6 +3461,20 @@
       <div style="text-align:center;margin-top:10px;max-height:76dvh;overflow:auto;">
         <img id="birPhotoModalImg" src="" alt="Uploaded BIR Receipt" style="max-width:100%;border-radius:10px;border:1px solid var(--border-soft);" />
       </div>
+    </div>
+  </div>
+
+  <!-- WEB AB STOCKSWAP INSPECT MODAL -->
+  <div id="webSwapDetailModal" class="pos-modal hidden" role="dialog" aria-modal="true" aria-labelledby="webSwapModalTitle">
+    <div class="pos-modal-sheet" style="max-width:600px;">
+      <div class="pos-modal-head">
+        <div>
+          <h3 id="webSwapModalTitle" style="margin:0;color:var(--gold-bright);">🔍 Web AB Stockswap Details</h3>
+          <div id="webSwapModalSub" class="small muted"></div>
+        </div>
+        <button type="button" id="webSwapModalCloseBtn" class="secondary">✕ Close</button>
+      </div>
+      <div id="webSwapModalBody" style="margin-top:10px;max-height:72dvh;overflow:auto;"></div>
     </div>
   </div>
 

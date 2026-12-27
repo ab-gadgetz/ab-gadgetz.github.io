@@ -1064,6 +1064,148 @@
     return suggestions;
   }
 
+  function reconcileStockSwapsWithWebAb(appRequests = [], webSwaps = []) {
+    const normCode = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]+/g, '');
+    const extractSpec = (s) => {
+      const m = String(s || '').toLowerCase().match(/(\d+)\s*[/+]\s*(\d+)/);
+      return m ? `${m[1]}/${m[2]}` : '';
+    };
+    const normName = (s) =>
+      String(s || '')
+        .toLowerCase()
+        .replace(/\(repo\)|\(repaired.*?\)|\(ldu\)/gi, ' ')
+        .replace(/\b(4g|5g|gb)\b/gi, ' ')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const shiftIsoDays = (iso, delta) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ''))) return '';
+      const d = new Date(`${iso}T00:00:00Z`);
+      return new Date(d.getTime() + delta * 86400000).toISOString().slice(0, 10);
+    };
+    const itemMatchesReq = (it, req) => {
+      if (!it || !req) return false;
+      if (it.productId && req.productId && String(it.productId) === String(req.productId)) return true;
+      const cA = normCode(it.code || it.sku);
+      const cB = normCode(req.sku || req.code);
+      if (cA && cB && cA === cB) return true;
+      const nA = normName(it.productName || it.model || it.name);
+      const nB = normName(`${req.brand || ''} ${req.model || ''}`) || normName(req.model);
+      if (!nA || !nB) return false;
+      const spA = extractSpec(it.productName || it.model);
+      const spB = extractSpec(req.model);
+      if (spA && spB && spA !== spB) return false;
+      const compA = nA.replace(/\s+/g, '');
+      const compB = nB.replace(/\s+/g, '');
+      return compA === compB || (compA.length >= 6 && compB.includes(compA)) || (compB.length >= 6 && compA.includes(compB));
+    };
+
+    const reqList = Array.isArray(appRequests) ? appRequests : [];
+    const webList = Array.isArray(webSwaps) ? webSwaps : [];
+    const webMatchedIds = new Map();
+
+    const addWebMatch = (webId, reqId) => {
+      if (!webId) return;
+      if (!webMatchedIds.has(webId)) webMatchedIds.set(webId, []);
+      webMatchedIds.get(webId).push(reqId);
+    };
+
+    const isReceivedStatus = (st) => /RE(?:CEI|CIE)VED|COMPLETED/i.test(String(st || ''));
+
+    const enrichedReqs = reqList.map((req) => {
+      const reqStatus = String(req?.status || 'Pending');
+      if (reqStatus === 'Declined') {
+        return { ...req, webMatchState: 'DECLINED', matchedWebSwap: null, candidateWebSwaps: [] };
+      }
+
+      const manualSwNo = String(req?.webSwNo || '').trim().toUpperCase();
+      if (manualSwNo) {
+        const hit = webList.find((w) => String(w?.swNo || '').trim().toUpperCase() === manualSwNo) || {
+          id: `manual-${manualSwNo}`,
+          swNo: manualSwNo,
+          date: req.requestedDate || '',
+          fromBranchId: req.fromBranchId,
+          toBranchId: req.toBranchId,
+          status: reqStatus === 'Completed' ? 'RECIEVED' : 'LINKED',
+        };
+        addWebMatch(hit.id, req.id);
+        return {
+          ...req,
+          webMatchState: isReceivedStatus(hit.status) ? 'MATCHED_RECEIVED' : 'MATCHED_IN_TRANSIT',
+          matchedWebSwap: hit,
+          candidateWebSwaps: [],
+        };
+      }
+
+      const reqDate = String(req?.requestedDate || req?.weekKey || req?.requestedAt || '').slice(0, 10);
+      const minDate = shiftIsoDays(reqDate, -1);
+      const maxDate = shiftIsoDays(reqDate, 14);
+
+      const branchMatches = webList.filter((w) => {
+        if (!w) return false;
+        const wDate = String(w.date || '').slice(0, 10);
+        if (minDate && wDate && wDate < minDate) return false;
+        if (maxDate && wDate && wDate > maxDate) return false;
+        const toOk = w.toBranchId && req.toBranchId && w.toBranchId === req.toBranchId;
+        const fromOk = w.fromBranchId && req.fromBranchId && w.fromBranchId === req.fromBranchId;
+        if (w.kind === 'incoming') return toOk && (!w.fromBranchId || fromOk);
+        return fromOk && toOk;
+      });
+
+      let exactHit = branchMatches.find((w) => Array.isArray(w.items) && w.items.some((it) => itemMatchesReq(it, req)));
+      if (exactHit) {
+        addWebMatch(exactHit.id, req.id);
+        return {
+          ...req,
+          webMatchState: isReceivedStatus(exactHit.status) ? 'MATCHED_RECEIVED' : 'MATCHED_IN_TRANSIT',
+          matchedWebSwap: exactHit,
+          candidateWebSwaps: [],
+        };
+      }
+
+      const headerOnlyMatches = branchMatches.filter((w) => !Array.isArray(w.items) || w.items.length === 0);
+      if (headerOnlyMatches.length > 0) {
+        return {
+          ...req,
+          webMatchState: 'CANDIDATE_WEB_AB',
+          matchedWebSwap: headerOnlyMatches[0],
+          candidateWebSwaps: headerOnlyMatches,
+        };
+      }
+
+      return {
+        ...req,
+        webMatchState: 'NOT_IN_WEB_AB',
+        matchedWebSwap: null,
+        candidateWebSwaps: [],
+      };
+    });
+
+    const annotatedWebSwaps = webList.map((w) => ({
+      ...w,
+      matchedReqIds: webMatchedIds.get(w.id) || [],
+    }));
+
+    const matchedReceived = enrichedReqs.filter((r) => r.webMatchState === 'MATCHED_RECEIVED').length;
+    const matchedInTransit = enrichedReqs.filter((r) => r.webMatchState === 'MATCHED_IN_TRANSIT').length;
+    const candidateMatch = enrichedReqs.filter((r) => r.webMatchState === 'CANDIDATE_WEB_AB').length;
+    const notInWebAb = enrichedReqs.filter((r) => r.webMatchState === 'NOT_IN_WEB_AB').length;
+
+    return {
+      requests: enrichedReqs,
+      webSwaps: annotatedWebSwaps,
+      summary: {
+        totalRequests: enrichedReqs.length,
+        matchedReceived,
+        matchedInTransit,
+        candidateMatch,
+        notInWebAb,
+        webTransferCount: annotatedWebSwaps.filter((w) => w.kind === 'transfer').length,
+        webIncomingCount: annotatedWebSwaps.filter((w) => w.kind === 'incoming').length,
+      },
+    };
+  }
+
   return {
     roundToNearest50,
     suggestedDownPayment,
@@ -1091,5 +1233,6 @@
     aggregateSmartExpenses,
     getManilaWeekdayInfo,
     computeDemandSafeStockSwaps,
+    reconcileStockSwapsWithWebAb,
   };
 });

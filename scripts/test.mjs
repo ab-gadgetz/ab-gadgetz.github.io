@@ -1019,5 +1019,123 @@ assert(
   'Owner Repo product card keeps Possible Income row'
 );
 
+// Web AB Stockswap Reconciliation & Removal of Monday Policy Details tests
+assert(
+  !appJs.includes('so branches do not swap') &&
+  !appJs.includes('Next swap window') &&
+  !indexHtml.includes('available every Monday only') &&
+  !appJs.includes('available every Monday only'),
+  'Removes verbose Monday policy explanation text from Cashier & Admin Stockswap banners'
+);
+
+const recAppReqs = [
+  {
+    id: 'SWP-1',
+    requestedDate: '2026-12-19',
+    fromBranchId: 'br-molave',
+    fromBranch: 'Molave',
+    toBranchId: 'br-tambulig',
+    toBranch: 'Tambulig',
+    productId: 'prd-hot70',
+    sku: 'INFINIX-022',
+    brand: 'Infinix',
+    model: 'Hot 70 4/128gb',
+    qty: 1,
+    status: 'Approved',
+  },
+  {
+    id: 'SWP-2',
+    requestedDate: '2026-12-19',
+    fromBranchId: 'br-molave',
+    fromBranch: 'Molave',
+    toBranchId: 'br-tambulig',
+    toBranch: 'Tambulig',
+    productId: 'prd-smart20-464',
+    sku: 'INFINIX-099',
+    brand: 'Infinix',
+    model: 'Smart 20 4/64gb',
+    qty: 1,
+    status: 'Pending',
+  },
+  {
+    id: 'SWP-3',
+    requestedDate: '2026-12-20',
+    fromBranchId: 'br-molave',
+    fromBranch: 'Molave',
+    toBranchId: 'br-bonifacio',
+    toBranch: 'Bonifacio',
+    productId: 'prd-vivo-y05',
+    brand: 'Vivo',
+    model: 'Y05E 4/64',
+    qty: 1,
+    status: 'Approved',
+  },
+  {
+    id: 'SWP-4',
+    requestedDate: '2026-12-21',
+    fromBranchId: 'br-tambulig',
+    fromBranch: 'Tambulig',
+    toBranchId: 'br-molave',
+    toBranch: 'Molave',
+    productId: 'prd-a100c',
+    brand: 'Itel',
+    model: 'A100Cs 4/64',
+    qty: 1,
+    status: 'Approved',
+  },
+];
+const sampleWebSwaps = [
+  {
+    id: 'TR-JCS-MO-2026-0079',
+    kind: 'transfer',
+    date: '2026-12-19',
+    swNo: 'JCS-MO-2026-0079',
+    fromBranchId: 'br-molave',
+    fromBranch: 'Molave',
+    toBranchId: 'br-tambulig',
+    toBranch: 'Tambulig',
+    status: 'RECIEVED',
+    items: [{ code: 'INFINIX-022', productName: 'Infinix Hot 70 4/128', qty: 1 }],
+  },
+  {
+    id: 'TR-BAG-MO-2026-0078',
+    kind: 'transfer',
+    date: '2026-12-20',
+    swNo: 'BAG-MO-2026-0078',
+    fromBranchId: 'br-molave',
+    fromBranch: 'Molave',
+    toBranchId: 'br-bonifacio',
+    toBranch: 'Bonifacio',
+    status: 'INITIAL',
+    items: [],
+  },
+];
+const recOut = mathCore.reconcileStockSwapsWithWebAb(recAppReqs, sampleWebSwaps);
+assert.equal(recOut.requests[0].webMatchState, 'MATCHED_RECEIVED', 'SWP-1 matches JCS-MO-2026-0079 RECIEVED on Web AB');
+assert.equal(recOut.requests[0].matchedWebSwap.swNo, 'JCS-MO-2026-0079');
+assert.equal(recOut.requests[1].webMatchState, 'NOT_IN_WEB_AB', 'Smart 20 4/64 does not false-match Hot 70 4/128 transfer');
+assert.equal(recOut.requests[2].webMatchState, 'CANDIDATE_WEB_AB', 'Header-only Web AB row surfaces as candidate SW # match');
+assert.equal(recOut.requests[3].webMatchState, 'NOT_IN_WEB_AB');
+assert.equal(recOut.summary.matchedReceived, 1);
+assert.equal(recOut.summary.candidateMatch, 1);
+assert.equal(recOut.summary.notInWebAb, 2);
+
+for (const id of [
+  'adminWebSwapsMirrorWrap', 'cashierWebSwapsMirrorWrap',
+  'cashierWebSwapMatchSummary', 'webSwapDetailModal',
+]) {
+  assert(indexHtml.includes(`id="${id}"`), `index.html missing #${id}`);
+}
+assert(
+  buildMjs.includes('fetchWebStockSwapsForBranch') &&
+  buildMjs.includes('webStockSwaps') &&
+  buildMjs.includes('ref_no') &&
+  appJs.includes('reconcileStockSwapsWithWebAb') &&
+  appJs.includes('renderWebAbStockSwapMirror') &&
+  appJs.includes('linkStockSwapToWebAbSwNo') &&
+  appJs.includes('openWebSwapDetailModal'),
+  'Web AB Stockswaps scraping, mirror panels, and SW # matching are wired across build-catalog, math-core, and portals'
+);
+
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');

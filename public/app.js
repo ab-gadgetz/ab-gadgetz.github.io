@@ -4557,10 +4557,299 @@ function formatSwapBadgeHtml(reqOrPriority) {
   return `<span class="bir-badge-info">${txt}</span>`;
 }
 
+function getWebAbStockSwapsList() {
+  const raw = Array.isArray(ghBundleCache?.webStockSwaps) ? ghBundleCache.webStockSwaps : [];
+  if (raw.length > 0) return raw;
+  // Fallback from Stock Card transfer movements if snapshot has no direct list yet
+  const mvs = state.planningActivity?.allMovements || ghBundleCache?.allMovements || [];
+  const byKey = new Map();
+  for (const m of mvs) {
+    const mt = String(m?.movement_type || '').toUpperCase();
+    const rf = String(m?.ref_no || '').trim().toUpperCase();
+    if (!mt.includes('TRANSFER') && !mt.includes('SWAP') && !/^[A-Z]{2,5}-(?:MO|TM|BO)-\d{4}-\d+$/i.test(rf)) continue;
+    const dt = String(m.recorded_at || '').slice(0, 10);
+    const k = rf ? `TR-${rf}` : `TR-${m.branch_id}-${dt}`;
+    if (!byKey.has(k)) {
+      byKey.set(k, {
+        id: k,
+        kind: (Number(m.delta_qty) || 0) < 0 ? 'transfer' : 'incoming',
+        date: dt,
+        swNo: rf,
+        fromBranchId: (Number(m.delta_qty) || 0) < 0 ? m.branch_id : '',
+        fromBranch: (Number(m.delta_qty) || 0) < 0 ? (STOCKSWAP_BRANCH_NAMES[m.branch_id] || m.branch_name || '') : '',
+        toBranchId: (Number(m.delta_qty) || 0) > 0 ? m.branch_id : '',
+        toBranch: (Number(m.delta_qty) || 0) > 0 ? (STOCKSWAP_BRANCH_NAMES[m.branch_id] || m.branch_name || '') : '',
+        status: 'RECIEVED',
+        items: [],
+      });
+    }
+    byKey.get(k).items.push({
+      code: m.sku || '',
+      productName: m.model || m.product_name || '',
+      productId: m.product_id || '',
+      qty: Math.abs(Number(m.delta_qty) || 1),
+    });
+  }
+  return [...byKey.values()].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+}
+
+function getReconciledStockSwapsState() {
+  const reqs = state.stockSwapRequests || [];
+  const webSwaps = getWebAbStockSwapsList();
+  if (window.ABMathCore && typeof window.ABMathCore.reconcileStockSwapsWithWebAb === 'function') {
+    return window.ABMathCore.reconcileStockSwapsWithWebAb(reqs, webSwaps);
+  }
+  return { requests: reqs, webSwaps, summary: { totalRequests: reqs.length, matchedReceived: 0, matchedInTransit: 0, candidateMatch: 0, notInWebAb: reqs.length, webTransferCount: 0, webIncomingCount: 0 } };
+}
+
+function formatWebSwapMatchBadgeHtml(r) {
+  const st = r?.webMatchState || 'NOT_IN_WEB_AB';
+  const sw = r?.matchedWebSwap;
+  const swNo = escBirHtml(sw?.swNo || r?.webSwNo || '');
+  const webSt = escBirHtml(sw?.status || '');
+  if (st === 'DECLINED') return `<span class="muted small">—</span>`;
+  if (st === 'MATCHED_RECEIVED') {
+    return `<span class="bir-badge-ok">✓ ${swNo || 'Web AB'} · ${webSt || 'RECIEVED'}</span>`;
+  }
+  if (st === 'MATCHED_IN_TRANSIT') {
+    return `<span class="bir-badge-info">🚚 ${swNo || 'Web AB'} · ${webSt || 'PENDING'}</span>`;
+  }
+  if (st === 'CANDIDATE_WEB_AB') {
+    return `<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+      <span class="bir-badge-warn">🔍 ${swNo || 'Match'} (${webSt})</span>
+      <button type="button" class="btn-compact swap-confirm-web-btn" data-id="${r.id}" data-swno="${swNo}" style="padding:2px 6px;min-height:0;font-size:10.5px;background:#15803d;color:#fff;border-color:#22c55e;">✓ Match</button>
+    </div>`;
+  }
+  return `<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+    <span class="small muted">Pending Web AB</span>
+    <button type="button" class="secondary btn-compact swap-link-web-btn" data-id="${r.id}" style="padding:2px 6px;min-height:0;font-size:10.5px;" title="Enter official Web AB SW #">🔗 SW #</button>
+  </div>`;
+}
+
+async function linkStockSwapToWebAbSwNo(reqId, initialSwNo = '') {
+  if (!reqId) return;
+  const entered = initialSwNo || window.prompt('Enter the Web AB Stockswap SW # (e.g. JCS-MO-2026-0079):', '') || '';
+  const cleanSw = entered.trim().toUpperCase();
+  if (!cleanSw) return;
+  const rec = getReconciledStockSwapsState();
+  const matchedWeb = (rec.webSwaps || []).find((w) => String(w.swNo || '').toUpperCase() === cleanSw);
+  const webReceived = matchedWeb && /RE(?:CEI|CIE)VED|COMPLETED/i.test(String(matchedWeb.status || ''));
+  const nowIso = new Date().toISOString();
+  await updateStockSwapRequestsInCloud((cur) =>
+    cur.map((r) =>
+      r.id === reqId
+        ? {
+            ...r,
+            webSwNo: cleanSw,
+            ...(webReceived && r.status !== 'Declined' ? { status: 'Completed', completedAt: nowIso } : {}),
+            updatedAt: nowIso,
+          }
+        : r
+    )
+  );
+  if (state.activeTab === 'stockswap') renderCashierStockSwapTab();
+  else renderStockSwapTool();
+}
+
+function wireWebSwapMatchRowButtons(rootEl) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll('.swap-confirm-web-btn').forEach((btn) => {
+    btn.addEventListener('click', () => linkStockSwapToWebAbSwNo(btn.dataset.id, btn.dataset.swno));
+  });
+  rootEl.querySelectorAll('.swap-link-web-btn').forEach((btn) => {
+    btn.addEventListener('click', () => linkStockSwapToWebAbSwNo(btn.dataset.id, ''));
+  });
+}
+
+function openWebSwapDetailModal(webSwap, allRequests = []) {
+  const modal = document.getElementById('webSwapDetailModal');
+  const titleEl = document.getElementById('webSwapModalTitle');
+  const subEl = document.getElementById('webSwapModalSub');
+  const bodyEl = document.getElementById('webSwapModalBody');
+  if (!modal || !bodyEl || !webSwap) return;
+
+  const isRec = /RE(?:CEI|CIE)VED|COMPLETED/i.test(String(webSwap.status || ''));
+  if (titleEl) titleEl.textContent = webSwap.swNo ? `🔍 Stockswap ${webSwap.swNo}` : `🔍 Web AB ${webSwap.kind === 'incoming' ? 'Incoming' : 'Transfer'}`;
+  if (subEl) subEl.textContent = `${webSwap.date || ''} • ${webSwap.fromBranch || webSwap.fromBranchId || '—'} → ${webSwap.toBranch || webSwap.toBranchId || '—'} • ${webSwap.status || ''}`;
+
+  const matchedReqs = (allRequests || []).filter((r) => (webSwap.matchedReqIds || []).includes(r.id));
+  const items = Array.isArray(webSwap.items) ? webSwap.items : [];
+
+  bodyEl.innerHTML = `
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+      <span class="${isRec ? 'bir-badge-ok' : 'bir-badge-warn'}">${escBirHtml(webSwap.status || 'PENDING')}</span>
+      ${webSwap.swNo ? `<span class="bir-badge-info">SW # ${escBirHtml(webSwap.swNo)}</span>` : ''}
+      ${matchedReqs.length ? `<span class="bir-badge-ok">✓ Matched ${matchedReqs.length} Portal Request(s)</span>` : ''}
+    </div>
+    ${
+      items.length
+        ? `<div class="table-wrap" style="margin-bottom:10px;">
+            <table style="font-size:12.5px;">
+              <thead>
+                <tr><th>Code</th><th>Unit / Model</th><th class="num">Qty</th></tr>
+              </thead>
+              <tbody>
+                ${items
+                  .map(
+                    (it) => `
+                  <tr>
+                    <td>${escBirHtml(it.code || '—')}</td>
+                    <td><strong>${escBirHtml(it.productName || it.model || 'Unit')}</strong></td>
+                    <td class="num"><strong>${fmtNum(it.qty || 1)}</strong></td>
+                  </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>`
+        : `<div class="muted small" style="margin-bottom:10px;padding:8px 10px;border:1px dashed var(--border-soft);border-radius:8px;">Header synced live from Web AB (/panel/cashier/stockswap). Unit breakdown will populate automatically when Stock Cards sync or open Web AB directly to inspect lines.</div>`
+    }
+    ${
+      matchedReqs.length
+        ? `<div class="sub-panel" style="padding:10px;">
+            <strong style="color:var(--gold-bright);font-size:12px;">Matched Portal Requests:</strong>
+            ${matchedReqs
+              .map(
+                (r) => `<div class="small" style="margin-top:4px;">• <strong>${formatSwapModelName(r)}</strong> (${r.qty} pc${r.qty > 1 ? 's' : ''}) — ${r.fromBranch} → ${r.toBranch} · ${formatSwapBadgeHtml(r.status)}</div>`
+              )
+              .join('')}
+          </div>`
+        : ''
+    }
+  `;
+  modal.classList.remove('hidden');
+}
+
+function renderWebAbStockSwapMirror(containerId, { branchId = '' } = {}) {
+  const wrap = document.getElementById(containerId);
+  if (!wrap) return;
+  const rec = getReconciledStockSwapsState();
+  const webSwaps = rec.webSwaps || [];
+  const filterBr = branchId && branchId !== 'ALL' ? branchId : '';
+
+  const transfers = webSwaps.filter((w) => w.kind === 'transfer' && (!filterBr || w.fromBranchId === filterBr));
+  // Combine explicit Incoming rows + Transfer rows destined to this branch (deduped by date+from+to)
+  const incMap = new Map();
+  for (const w of webSwaps) {
+    if (w.kind === 'incoming' && (!filterBr || w.toBranchId === filterBr)) {
+      const k = `${w.date}::${w.fromBranchId}::${w.toBranchId}`;
+      incMap.set(k, w);
+    }
+  }
+  for (const w of webSwaps) {
+    if (w.kind === 'transfer' && (!filterBr || w.toBranchId === filterBr)) {
+      const k = `${w.date}::${w.fromBranchId}::${w.toBranchId}`;
+      if (!incMap.has(k)) {
+        incMap.set(k, { ...w, id: `INC-FROM-${w.id}`, kind: 'incoming' });
+      } else {
+        const cur = incMap.get(k);
+        if (!cur.swNo && w.swNo) cur.swNo = w.swNo;
+        if ((!cur.items || !cur.items.length) && w.items?.length) cur.items = w.items;
+        if (w.matchedReqIds?.length && !cur.matchedReqIds?.length) cur.matchedReqIds = w.matchedReqIds;
+      }
+    }
+  }
+  const incomings = [...incMap.values()].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+  const statusPill = (w) => {
+    const st = String(w.status || 'PENDING').toUpperCase();
+    const cls = /RE(?:CEI|CIE)VED|COMPLETED/i.test(st) ? 'bir-badge-ok' : 'bir-badge-warn';
+    const matchTag = w.matchedReqIds?.length ? ' <span class="bir-badge-info" title="Matched to Portal Request">✓ Matched</span>' : '';
+    return `<span class="${cls}">${escBirHtml(st)}</span>${matchTag}`;
+  };
+
+  wrap.innerHTML = `
+    <div class="web-swap-split-grid">
+      <div class="web-swap-card">
+        <div class="web-swap-card-head">
+          <div>
+            <h4 style="margin:0;color:var(--gold-bright);">Transfers</h4>
+            <div class="small muted">Displays stock transfers to any branch (synced from Web AB)</div>
+          </div>
+          <span class="bir-badge-info">${transfers.length}</span>
+        </div>
+        ${
+          transfers.length
+            ? `<div class="table-wrap" style="max-height:300px;">
+                <table style="font-size:12px;">
+                  <thead>
+                    <tr><th>Date</th><th>SW #</th><th>Destination Branch</th><th>Status</th><th></th></tr>
+                  </thead>
+                  <tbody>
+                    ${transfers
+                      .slice(0, 40)
+                      .map(
+                        (w) => `
+                      <tr>
+                        <td style="white-space:nowrap;">${escBirHtml(w.date)}</td>
+                        <td style="white-space:nowrap;"><strong>${escBirHtml(w.swNo || '—')}</strong></td>
+                        <td><strong>${escBirHtml((w.toBranch || w.toBranchId || '').toUpperCase())}</strong></td>
+                        <td>${statusPill(w)}</td>
+                        <td><button type="button" class="secondary btn-compact web-swap-inspect-btn" data-wid="${escBirHtml(w.id)}" title="Inspect Stockswap Items">🔍</button></td>
+                      </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>`
+            : `<div class="muted small" style="padding:10px 0;">No Web AB outgoing Transfers recorded yet.</div>`
+        }
+      </div>
+
+      <div class="web-swap-card">
+        <div class="web-swap-card-head">
+          <div>
+            <h4 style="margin:0;color:var(--gold-bright);">Incomings</h4>
+            <div class="small muted">Displays incoming stocks from any branch (synced from Web AB)</div>
+          </div>
+          <span class="bir-badge-info">${incomings.length}</span>
+        </div>
+        ${
+          incomings.length
+            ? `<div class="table-wrap" style="max-height:300px;">
+                <table style="font-size:12px;">
+                  <thead>
+                    <tr><th>Date</th><th>Source Branch</th><th>Status</th><th></th></tr>
+                  </thead>
+                  <tbody>
+                    ${incomings
+                      .slice(0, 40)
+                      .map(
+                        (w) => `
+                      <tr>
+                        <td style="white-space:nowrap;">${escBirHtml(w.date)}</td>
+                        <td>
+                          <strong>${escBirHtml((w.fromBranch || w.fromBranchId || '').toUpperCase())}</strong>
+                          ${w.swNo ? `<div class="small muted">${escBirHtml(w.swNo)}</div>` : ''}
+                        </td>
+                        <td>${statusPill(w)}</td>
+                        <td><button type="button" class="secondary btn-compact web-swap-inspect-btn" data-wid="${escBirHtml(w.id)}" title="Inspect Incoming Stockswap">🔍</button></td>
+                      </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>`
+            : `<div class="muted small" style="padding:10px 0;">No Web AB Incomings recorded yet.</div>`
+        }
+      </div>
+    </div>
+  `;
+
+  const byWid = new Map([...transfers, ...incomings].map((w) => [w.id, w]));
+  wrap.querySelectorAll('.web-swap-inspect-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const w = byWid.get(btn.dataset.wid);
+      if (w) openWebSwapDetailModal(w, rec.requests || []);
+    });
+  });
+}
+
 function renderAdminSwapRequestsPanel() {
   const box = document.getElementById('adminSwapRequestsPanel');
   if (!box) return;
-  const list = state.stockSwapRequests || [];
+  const rec = getReconciledStockSwapsState();
+  const list = rec.requests || [];
   const pending = list.filter((r) => r.status === 'Pending');
   const approved = list.filter((r) => r.status === 'Approved');
   const filterVal = state.adminSwapReqFilter || 'active';
@@ -4571,16 +4860,18 @@ function renderAdminSwapRequestsPanel() {
   });
 
   if (!list.length) {
-    box.innerHTML = `<div class="muted small">📥 <strong>Cashier Monday Swap Queue:</strong> No stockswap requests submitted by branch cashiers yet. Cashiers can suggest &amp; submit swaps every Monday.</div>`;
+    box.innerHTML = `<div class="muted small">📥 <strong>Cashier Stockswap Requests:</strong> No stockswap requests submitted yet (${rec.summary.webTransferCount} Web AB Transfers · ${rec.summary.webIncomingCount} Incomings synced).</div>`;
     return;
   }
 
   box.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <strong style="color:var(--gold-bright);">📥 Cashier Submitted Stockswap Requests</strong>
+        <strong style="color:var(--gold-bright);">📥 Cashier Stockswap Requests vs Web AB</strong>
         ${pending.length ? `<span class="bir-badge-warn">${pending.length} Pending</span>` : ''}
         ${approved.length ? `<span class="bir-badge-ok">${approved.length} Approved</span>` : ''}
+        <span class="bir-badge-ok">✓ ${rec.summary.matchedReceived} Recieved in Web AB</span>
+        ${rec.summary.notInWebAb ? `<span class="bir-badge-warn">${rec.summary.notInWebAb} Pending Web AB</span>` : ''}
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
         <select id="adminSwapReqFilterSel" style="min-height:30px;padding:3px 8px;font-size:11.5px;">
@@ -4598,12 +4889,13 @@ function renderAdminSwapRequestsPanel() {
             <table style="font-size:12px;">
               <thead>
                 <tr>
-                  <th>Week / Requested</th>
+                  <th>Date</th>
                   <th>Model</th>
                   <th>Transfer</th>
                   <th>Demand &amp; Donor Safety</th>
                   <th>Qty</th>
                   <th>Status</th>
+                  <th>Web AB Match</th>
                   <th>Owner Action</th>
                 </tr>
               </thead>
@@ -4615,7 +4907,7 @@ function renderAdminSwapRequestsPanel() {
                   <tr>
                     <td>
                       <div style="font-weight:700;">${r.requestedDate || r.weekKey || ''}</div>
-                      <div class="muted small">by ${r.requestedByBranchName || r.toBranch || ''} Cashier</div>
+                      <div class="muted small">by ${r.requestedByBranchName || r.toBranch || ''}</div>
                     </td>
                     <td>
                       <strong>${formatSwapModelName(r)}</strong>
@@ -4623,11 +4915,12 @@ function renderAdminSwapRequestsPanel() {
                     </td>
                     <td><strong>${r.fromBranch}</strong> → <strong style="color:var(--gold-bright);">${r.toBranch}</strong></td>
                     <td class="small muted">
-                      <div>${r.fromBranch}: ${r.fromBefore} (keeps ${r.fromProtectedFloor ?? '-'}+ · 30d sold ${r.fromSold30 ?? 0})</div>
+                      <div>${r.fromBranch}: ${r.fromBefore} (keeps ${r.fromProtectedFloor ?? '-'}+ · 30d ${r.fromSold30 ?? 0})</div>
                       <div>${r.toBranch}: ${r.toBefore} (30d ${r.toSold30 ?? 0} · 90d ${r.toSold90 ?? 0})</div>
                     </td>
                     <td class="num"><strong>${r.qty} pc${r.qty > 1 ? 's' : ''}</strong></td>
                     <td>${formatSwapBadgeHtml(r.status)}</td>
+                    <td>${formatWebSwapMatchBadgeHtml(r)}</td>
                     <td style="white-space:nowrap;">
                       ${
                         r.status === 'Pending'
@@ -4647,6 +4940,8 @@ function renderAdminSwapRequestsPanel() {
         : `<div class="muted small">No requests in this filter view.</div>`
     }
   `;
+
+  wireWebSwapMatchRowButtons(box);
 
   box.querySelector('#adminSwapReqFilterSel')?.addEventListener('change', (e) => {
     state.adminSwapReqFilter = e.target.value;
@@ -4705,11 +5000,11 @@ function renderStockSwapTool() {
   const noteEl = document.getElementById('adminSwapWindowNote');
   if (noteEl) {
     noteEl.className = dayInfo.isMonday ? 'bir-badge-ok' : 'bir-badge-warn';
-    noteEl.textContent = dayInfo.isMonday
-      ? `🟢 Cashier Monday Window OPEN (${dayInfo.isoDate})`
-      : `🔒 Cashier Window: Next ${dayInfo.nextMondayLabel}`;
+    noteEl.textContent = dayInfo.isMonday ? '🟢 Monday Ready' : '🔒 Monday Only';
   }
   renderAdminSwapRequestsPanel();
+  const adminBrFilter = document.getElementById('globalBranch')?.value || '';
+  renderWebAbStockSwapMirror('adminWebSwapsMirrorWrap', { branchId: adminBrFilter });
 
   const typeFilter = document.getElementById('swapTypeFilter')?.value || 'Cellphones';
   const targetBranchId = document.getElementById('swapBranchFilter')?.value || 'ALL';
@@ -5003,7 +5298,7 @@ function renderCashierStockSwapTab() {
 
   const subEl = document.getElementById('cashierSwapBranchSub');
   if (subEl) {
-    subEl.textContent = `Branch: ${branchName} • Suggest and submit safe transfers from other branches using 30d/90d demand & stock on hand—available every Monday only.`;
+    subEl.textContent = `${branchName} Branch • Suggest safe transfers & match against live Web AB Stockswaps.`;
   }
 
   const banner = document.getElementById('cashierSwapMondayBanner');
@@ -5012,27 +5307,21 @@ function renderCashierStockSwapTab() {
       banner.style.borderColor = 'rgba(34,197,94,0.55)';
       banner.style.background = 'rgba(22,101,52,0.22)';
       banner.innerHTML = `
-        <div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="bir-badge-ok">🟢 MONDAY SWAP WINDOW OPEN</span>
-            <strong style="color:#f8fafc;">${dayInfo.weekdayName}, ${dayInfo.isoDate}</strong>
-          </div>
-          <div class="small muted" style="margin-top:4px;">Click <strong>Suggest Monday Stockswaps</strong> to find units that other branches can safely spare into <strong>${branchName}</strong> without sacrificing their own on-hand demand stock.</div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="bir-badge-ok">🟢 MONDAY READY</span>
+          <strong style="color:#f8fafc;">${dayInfo.isoDate}</strong>
         </div>
-        <button type="button" id="cashierSuggestSwapsBtn" style="min-height:40px;font-weight:800;background:#15803d;color:#fff;border-color:#22c55e;">🔍 Suggest Monday Stockswaps</button>
+        <button type="button" id="cashierSuggestSwapsBtn" style="min-height:40px;font-weight:800;background:#15803d;color:#fff;border-color:#22c55e;">🔍 Suggest Stockswaps</button>
       `;
     } else {
       banner.style.borderColor = 'rgba(245,158,11,0.55)';
       banner.style.background = 'rgba(180,83,9,0.16)';
       banner.innerHTML = `
-        <div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="bir-badge-warn">🔒 MONDAY ONLY</span>
-            <strong style="color:#fde68a;">Today is ${dayInfo.weekdayName} (${dayInfo.isoDate})</strong>
-          </div>
-          <div class="small muted" style="margin-top:4px;">Cashier stockswap suggestions open every Monday only so branches do not swap every day. Next swap window: <strong style="color:#f8fafc;">${dayInfo.nextMondayLabel}</strong>.</div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="bir-badge-warn">🔒 MONDAY ONLY</span>
+          <span class="small muted">${dayInfo.weekdayName} · ${dayInfo.isoDate}</span>
         </div>
-        <button type="button" id="cashierSuggestSwapsBtn" disabled style="min-height:40px;opacity:0.55;cursor:not-allowed;" title="Available every Monday only">🔒 Monday Only (${dayInfo.nextMondayLabel})</button>
+        <button type="button" id="cashierSuggestSwapsBtn" disabled style="min-height:40px;opacity:0.55;cursor:not-allowed;">🔒 Monday Only</button>
       `;
     }
     banner.querySelector('#cashierSuggestSwapsBtn')?.addEventListener('click', handleCashierSuggestSwapsClick);
@@ -5117,7 +5406,15 @@ function renderCashierSwapRequestsTracker() {
     b.classList.toggle('active', b.dataset.csview === viewMode);
   });
 
-  const all = state.stockSwapRequests || [];
+  const rec = getReconciledStockSwapsState();
+  const sumBadgeEl = document.getElementById('cashierWebSwapMatchSummary');
+  if (sumBadgeEl) {
+    sumBadgeEl.innerHTML = rec.summary.totalRequests
+      ? `<span class="bir-badge-ok">✓ ${rec.summary.matchedReceived} Web AB</span> ${rec.summary.notInWebAb ? `<span class="bir-badge-warn">${rec.summary.notInWebAb} Unmatched</span>` : ''}`
+      : '';
+  }
+
+  const all = rec.requests || [];
   const filtered = all.filter((r) => {
     if (!r) return false;
     if (viewMode === 'outgoing') return r.fromBranchId === branchId && (r.status === 'Approved' || r.status === 'Completed');
@@ -5128,79 +5425,84 @@ function renderCashierSwapRequestsTracker() {
     listEl.innerHTML = viewMode === 'outgoing'
       ? `<div class="muted small" style="padding:10px 0;">No Owner-approved transfers to send out from ${branchName} yet.</div>`
       : `<div class="muted small" style="padding:10px 0;">No stockswap requests submitted for ${branchName} yet.</div>`;
-    return;
+  } else {
+    listEl.innerHTML = `
+      <div class="table-wrap" style="max-height:340px;">
+        <table style="font-size:12.5px;">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Model</th>
+              <th>${viewMode === 'outgoing' ? 'Send To Branch' : 'From Branch'}</th>
+              <th>Qty</th>
+              <th>Status</th>
+              <th>Web AB Match</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered
+              .slice(0, 60)
+              .map(
+                (r) => `
+              <tr>
+                <td>
+                  <strong>${r.requestedDate || r.weekKey || ''}</strong>
+                  <div class="small muted">${String(r.requestedAt || '').slice(0, 10)}</div>
+                </td>
+                <td>
+                  <strong>${formatSwapModelName(r)}</strong>
+                  ${r.note ? `<div class="small muted">Note: ${String(r.note).replace(/</g, '&lt;')}</div>` : ''}
+                </td>
+                <td><strong>${viewMode === 'outgoing' ? r.toBranch : r.fromBranch}</strong></td>
+                <td class="num"><strong>${r.qty} pc${r.qty > 1 ? 's' : ''}</strong></td>
+                <td>${formatSwapBadgeHtml(r.status)}</td>
+                <td>${formatWebSwapMatchBadgeHtml(r)}</td>
+                <td style="white-space:nowrap;">
+                  ${
+                    viewMode === 'incoming' && r.status === 'Approved'
+                      ? `<button type="button" class="btn-compact cashier-swap-recv-btn" data-id="${r.id}" style="background:#15803d;color:#fff;border-color:#22c55e;">✓ Mark Received</button>`
+                      : viewMode === 'outgoing' && r.status === 'Approved'
+                        ? `<button type="button" class="secondary btn-compact cashier-swap-copy-btn" data-id="${r.id}">📋 Copy Slip</button>`
+                        : `<span class="muted small">${r.completedAt ? String(r.completedAt).slice(0, 10) : (r.reviewedAt ? String(r.reviewedAt).slice(0, 10) : 'Awaiting Owner')}</span>`
+                  }
+                </td>
+              </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    wireWebSwapMatchRowButtons(listEl);
+
+    listEl.querySelectorAll('.cashier-swap-recv-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.id;
+        const nowIso = new Date().toISOString();
+        await updateStockSwapRequestsInCloud((cur) =>
+          cur.map((r) => (r.id === id ? { ...r, status: 'Completed', completedAt: nowIso, completedByBranch: branchId } : r))
+        );
+        const msgEl = document.getElementById('cashierSwapActionMsg');
+        if (msgEl) msgEl.innerHTML = `<span style="color:#86efac;">✓ Marked stockswap as Received by ${branchName}.</span>`;
+        renderCashierSwapRequestsTracker();
+      });
+    });
+
+    listEl.querySelectorAll('.cashier-swap-copy-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const req = (state.stockSwapRequests || []).find((r) => r.id === btn.dataset.id);
+        if (!req) return;
+        const txt = buildBranchSwapCopyText(branchName, [{ ...req, swapQty: req.qty }]);
+        const ok = await copyTextToClipboard(txt);
+        const msgEl = document.getElementById('cashierSwapActionMsg');
+        if (msgEl) msgEl.textContent = ok ? `✓ Copied transfer slip for ${formatSwapModelName(req)}.` : 'Unable to copy automatically.';
+      });
+    });
   }
 
-  listEl.innerHTML = `
-    <div class="table-wrap" style="max-height:340px;">
-      <table style="font-size:12.5px;">
-        <thead>
-          <tr>
-            <th>Monday / Date</th>
-            <th>Model</th>
-            <th>${viewMode === 'outgoing' ? 'Send To Branch' : 'From Branch'}</th>
-            <th>Qty</th>
-            <th>Status</th>
-            <th>Action</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${filtered
-            .slice(0, 60)
-            .map(
-              (r) => `
-            <tr>
-              <td>
-                <strong>${r.weekKey || r.requestedDate || ''}</strong>
-                <div class="small muted">${String(r.requestedAt || '').slice(0, 10)}</div>
-              </td>
-              <td>
-                <strong>${formatSwapModelName(r)}</strong>
-                ${r.note ? `<div class="small muted">Note: ${String(r.note).replace(/</g, '&lt;')}</div>` : ''}
-              </td>
-              <td><strong>${viewMode === 'outgoing' ? r.toBranch : r.fromBranch}</strong></td>
-              <td class="num"><strong>${r.qty} pc${r.qty > 1 ? 's' : ''}</strong></td>
-              <td>${formatSwapBadgeHtml(r.status)}</td>
-              <td style="white-space:nowrap;">
-                ${
-                  viewMode === 'incoming' && r.status === 'Approved'
-                    ? `<button type="button" class="btn-compact cashier-swap-recv-btn" data-id="${r.id}" style="background:#15803d;color:#fff;border-color:#22c55e;">✓ Mark Received</button>`
-                    : viewMode === 'outgoing' && r.status === 'Approved'
-                      ? `<button type="button" class="secondary btn-compact cashier-swap-copy-btn" data-id="${r.id}">📋 Copy Slip</button>`
-                      : `<span class="muted small">${r.completedAt ? String(r.completedAt).slice(0, 10) : (r.reviewedAt ? String(r.reviewedAt).slice(0, 10) : 'Awaiting Owner')}</span>`
-                }
-              </td>
-            </tr>`
-            )
-            .join('')}
-        </tbody>
-      </table>
-    </div>
-  `;
-
-  listEl.querySelectorAll('.cashier-swap-recv-btn').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const id = btn.dataset.id;
-      const nowIso = new Date().toISOString();
-      await updateStockSwapRequestsInCloud((cur) =>
-        cur.map((r) => (r.id === id ? { ...r, status: 'Completed', completedAt: nowIso, completedByBranch: branchId } : r))
-      );
-      const msgEl = document.getElementById('cashierSwapActionMsg');
-      if (msgEl) msgEl.innerHTML = `<span style="color:#86efac;">✓ Marked stockswap as Received by ${branchName}.</span>`;
-      renderCashierSwapRequestsTracker();
-    });
-  });
-
-  listEl.querySelectorAll('.cashier-swap-copy-btn').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const req = (state.stockSwapRequests || []).find((r) => r.id === btn.dataset.id);
-      if (!req) return;
-      const txt = buildBranchSwapCopyText(branchName, [{ ...req, swapQty: req.qty }]);
-      const ok = await copyTextToClipboard(txt);
-      const msgEl = document.getElementById('cashierSwapActionMsg');
-      if (msgEl) msgEl.textContent = ok ? `✓ Copied transfer slip for ${formatSwapModelName(req)}.` : 'Unable to copy automatically.';
-    });
-  });
+  renderWebAbStockSwapMirror('cashierWebSwapsMirrorWrap', { branchId });
 }
 
 async function handleCashierSuggestSwapsClick() {
@@ -5208,7 +5510,7 @@ async function handleCashierSuggestSwapsClick() {
   const msgEl = document.getElementById('cashierSwapActionMsg');
   if (!dayInfo.isMonday) {
     if (msgEl) {
-      msgEl.innerHTML = `<span style="color:#fcd34d;">🔒 Stockswap suggestions are enabled every Monday only (Next window: ${dayInfo.nextMondayLabel}).</span>`;
+      msgEl.innerHTML = `<span style="color:#fcd34d;">🔒 Available Monday only.</span>`;
     }
     return;
   }
@@ -5359,6 +5661,12 @@ document.getElementById('cashierSwapClearBtn')?.addEventListener('click', () => 
   document.querySelectorAll('#cashierSwapSuggestionsList .cashier-swap-chk').forEach((c) => { c.checked = false; });
 });
 document.getElementById('cashierSubmitSwapsBtn')?.addEventListener('click', submitCashierStockSwapRequests);
+document.getElementById('webSwapModalCloseBtn')?.addEventListener('click', () => {
+  document.getElementById('webSwapDetailModal')?.classList.add('hidden');
+});
+document.getElementById('webSwapDetailModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'webSwapDetailModal') e.currentTarget.classList.add('hidden');
+});
 document.querySelectorAll('#cashierSwapReqSubTabs .bir-sub-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     state.cashierSwapViewMode = btn.dataset.csview || 'incoming';

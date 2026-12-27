@@ -4434,3 +4434,27 @@ body.has-compare-bar {
   background: rgba(214, 190, 122, 0.07);
   font-size: 12.5px;
 }
+.web-swap-split-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 900px) {
+  .web-swap-split-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.web-swap-card {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  padding: 12px;
+  min-width: 0;
+}
+.web-swap-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 8px;
+}
