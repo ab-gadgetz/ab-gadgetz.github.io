@@ -1,5 +1,5 @@
 {
- "updatedAt": "2026-12-27T15:38:57.269Z",
+ "updatedAt": "2026-12-27T15:39:42.296Z",
  "orders": [
   {
    "id": "PO-PH-20261227-01",
@@ -157,7 +157,7 @@
      "abDeliveryNo": "",
      "abReportedQty": null,
      "isExtraItem": false,
-     "previewUseAbMain": true,
+     "previewUseAbMain": false,
      "previewSrp": null
     },
     {
@@ -337,7 +337,7 @@
      "abDeliveryNo": "",
      "abReportedQty": null,
      "isExtraItem": false,
-     "previewUseAbMain": true,
+     "previewUseAbMain": false,
      "previewSrp": null
     },
     {
@@ -367,7 +367,7 @@
      "abDeliveryNo": "",
      "abReportedQty": null,
      "isExtraItem": false,
-     "previewUseAbMain": true,
+     "previewUseAbMain": false,
      "previewSrp": null
     },
     {
@@ -397,7 +397,7 @@
      "abDeliveryNo": "",
      "abReportedQty": null,
      "isExtraItem": false,
-     "previewUseAbMain": true,
+     "previewUseAbMain": false,
      "previewSrp": 10490
     },
     {
@@ -427,7 +427,7 @@
      "abDeliveryNo": "",
      "abReportedQty": null,
      "isExtraItem": false,
-     "previewUseAbMain": true,
+     "previewUseAbMain": false,
      "previewSrp": 12590
     }
    ],
@@ -441,13 +441,13 @@
    "qtyVariance": -36,
    "costVariance": -332051.5,
    "createdAt": "2026-12-27T02:01:45.036Z",
-   "updatedAt": "2026-12-27T02:34:34.763Z",
+   "updatedAt": "2026-12-27T15:39:40.793Z",
    "previewFormat": {
     "v": 1,
     "includeCost": true,
     "splitBySupplier": false,
     "distMode": "single",
-    "singleBranchId": "br-molave",
+    "singleBranchId": "br-tambulig",
     "selectedDistBranches": [
      "br-molave",
      "br-tambulig",
@@ -455,48 +455,24 @@
     ],
     "showAbPicker": true,
     "itemOverrides": {
-     "prd-3::a&k": {
-      "useAbMain": true,
-      "previewSrp": null
-     },
-     "name::infinix hot 70 4/128gb::a&k": {
-      "useAbMain": true,
-      "previewSrp": null
-     },
-     "prd-3::online purchase": {
-      "useAbMain": true,
-      "previewSrp": null
-     },
-     "name::infinix hot 70 4/128gb::online purchase": {
-      "useAbMain": true,
-      "previewSrp": null
-     },
-     "prd-vivo-029::online purchase": {
-      "useAbMain": true,
-      "previewSrp": null
-     },
-     "name::vivo y05e 4/64gb::online purchase": {
-      "useAbMain": true,
-      "previewSrp": null
-     },
      "prd-15::online purchase": {
-      "useAbMain": true,
+      "useAbMain": false,
       "previewSrp": 10490
      },
      "name::oppo a6x 4/64gb::online purchase": {
-      "useAbMain": true,
+      "useAbMain": false,
       "previewSrp": 10490
      },
      "prd-8::online purchase": {
-      "useAbMain": true,
+      "useAbMain": false,
       "previewSrp": 12590
      },
      "name::realme c100i 4/128gb::online purchase": {
-      "useAbMain": true,
+      "useAbMain": false,
       "previewSrp": 12590
      }
     },
-    "savedAt": "2026-12-27T02:34:34.762Z"
+    "savedAt": "2026-12-27T15:39:40.793Z"
    }
   }
  ]
