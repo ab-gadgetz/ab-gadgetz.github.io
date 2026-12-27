@@ -1318,6 +1318,36 @@ assert.equal(btsNew?.product_type, 'Accessories');
 assert.equal(btsNew?.byBranch['br-tambulig'].qtyOnHand, 3);
 assert.equal(freshLive.allDeliveries[0].status, 'RECEIVED');
 assert.equal(freshLive.allDeliveries[0].items[1].productId, 'prd-hot70pro-6256');
+
+// Strict-mode & unchanged-deliveries regression test (must never throw ReferenceError: deliveriesChanged is not defined)
+const unchangedLive = mathCore.applyLiveInventorySnapshot(freshLive.inventory, freshLive.allDeliveries, {
+  syncedAt: '2026-12-27T08:30:00.000Z',
+  branchesOk: ['br-molave', 'br-tambulig'],
+  stockedByBranch: {
+    'br-molave': [
+      { code: 'INFINIX-018', name: 'Infinix Hot 70 4/128gb', category: 'Cellphones', price: 9450, qty: 5 },
+      { code: 'INFINIX - 040', name: 'Infinix Hot 70 Pro 5g 6/256gb', category: 'Cellphones', price: 17790, qty: 2 },
+    ],
+    'br-tambulig': [
+      { code: 'INFINIX-018', name: 'Infinix Hot 70 4/128gb', category: 'Cellphones', price: 9450, qty: 9 },
+      { code: 'INFINIX-040', name: 'Infinix Hot 70 Pro 5g 6/256gb', category: 'Cellphones', price: 17790, qty: 1 },
+      { code: 'BTS-999', name: 'BLUETOOTH SPEAKER - BRODU 999', category: 'APPLIANCES', price: 4500, qty: 3 },
+    ],
+  },
+  deliveries: freshLive.allDeliveries,
+}, { baseSyncedAt: '2026-12-27T08:25:10.000Z' });
+assert.equal(unchangedLive.applied, true);
+assert.equal(unchangedLive.deliveriesChanged, false);
+
+// Strict-mode parse/run check of math-core.js + Cash Flow concurrency/negative-adjustment guards
+new Function('"use strict";\n' + fs.readFileSync(path.join(rootDir, 'public/math-core.js'), 'utf8'))();
+assert(
+  appJs.includes('bundle._chunkPromises') &&
+  appJs.includes('hasCriticalData') &&
+  appJs.includes('amt === 0') &&
+  appJs.includes("'cashflow', 'sales', 'finance'"),
+  'app.js deduplicates concurrent chunks, refuses to cache failed all-zero sales snapshots, and includes negative payment adjustments'
+);
 assert(
   appJs.includes('fetchWorkerLiveInventory') &&
   appJs.includes('applyWorkerInventoryToBundle') &&

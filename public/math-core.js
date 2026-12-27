@@ -1368,10 +1368,10 @@
     const invSyncedAt = String(invLive?.syncedAt || '').trim();
     const baseSyncedAt = String(options?.baseSyncedAt || '').trim();
     if (!invLive || typeof invLive !== 'object' || !invSyncedAt) {
-      return { applied: false, reason: 'missing_live', changed: false, deliverablesChanged: false, updatedCells: 0, addedSkus: 0, inventory: safeInv, allDeliveries: safeDelivs };
+      return { applied: false, reason: 'missing_live', changed: false, deliveriesChanged: false, updatedCells: 0, addedSkus: 0, inventory: safeInv, allDeliveries: safeDelivs };
     }
     if (baseSyncedAt && invSyncedAt < baseSyncedAt) {
-      return { applied: false, reason: 'stale_worker_snapshot', changed: false, deliverablesChanged: false, updatedCells: 0, addedSkus: 0, inventory: safeInv, allDeliveries: safeDelivs };
+      return { applied: false, reason: 'stale_worker_snapshot', changed: false, deliveriesChanged: false, updatedCells: 0, addedSkus: 0, inventory: safeInv, allDeliveries: safeDelivs };
     }
 
     const defaultBranches = [
@@ -1558,7 +1558,7 @@
       const k = delivKey(d);
       if (k) delivMap.set(k, d);
     }
-    let deliverablesChanged = false;
+    let deliveriesChanged = false;
     for (const ld of Array.isArray(invLive.deliveries) ? invLive.deliveries : []) {
       const k = delivKey(ld);
       if (!k) continue;

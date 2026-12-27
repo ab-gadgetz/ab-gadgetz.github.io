@@ -858,13 +858,13 @@ async function syncFinancialCloudStores(force = false) {
     syncCloudKvState('cf_online_adj', 'ab_cf_online_adj_v1', {
       force,
       onApplied: () => {
-        if (state.activeTab === 'cashflow') renderCashFlow();
+        if (state.activeTab === 'cashflow' && state.salesFullCache) renderCashFlow();
       },
     }),
     syncCloudKvState('cf_remittances', 'ab_cf_remittances_v1', {
       force,
       onApplied: () => {
-        if (state.activeTab === 'cashflow') renderCashFlow();
+        if (state.activeTab === 'cashflow' && state.salesFullCache) renderCashFlow();
         if (state.activeTab === 'finance' && typeof renderFinanceExecutivePanels === 'function') renderFinanceExecutivePanels();
       },
     }),
@@ -1136,18 +1136,18 @@ function applyWorkerLiveToBundle(bundle, live) {
 }
 
 function applyWorkerInventoryToBundle(bundle, invLive) {
-  if (!bundle || !invLive || !invLive.syncedAt) return { applied: false, changed: false, deliverablesChanged: false };
+  if (!bundle || !invLive || !invLive.syncedAt) return { applied: false, changed: false, deliveriesChanged: false };
   bundle._workerInv = invLive;
   if (!bundle.inventory?.items?.length && !Array.isArray(bundle.allDeliveries)) {
-    return { applied: false, changed: false, deliverablesChanged: false };
+    return { applied: false, changed: false, deliveriesChanged: false };
   }
   const baseInvTs = String(bundle._invSyncedAt || bundle._baseSyncedAt || '');
   const liveSyncedAt = String(invLive.syncedAt || '');
   if (baseInvTs && liveSyncedAt && liveSyncedAt < baseInvTs) {
-    return { applied: false, changed: false, deliverablesChanged: false };
+    return { applied: false, changed: false, deliveriesChanged: false };
   }
   if (!window.ABMathCore || typeof window.ABMathCore.applyLiveInventorySnapshot !== 'function') {
-    return { applied: false, changed: false, deliverablesChanged: false };
+    return { applied: false, changed: false, deliveriesChanged: false };
   }
   const res = window.ABMathCore.applyLiveInventorySnapshot(bundle.inventory, bundle.allDeliveries, invLive, { baseSyncedAt: baseInvTs });
   if (!res?.applied) return res || { applied: false, changed: false, deliverablesChanged: false };
@@ -1395,114 +1395,138 @@ async function getGhChunk(name, force = false, opts = {}) {
 
 async function ensureGhChunk(bundle, kind) {
   if (!bundle) return;
-  const expectedBaseTs = bundle._baseSyncedAt || '';
-  const loadAlignedChunk = async (chunkName, opts = {}) => {
-    const forceThis = Boolean(bundle._forceChunkSet?.has(kind) || bundle._forceReloadChunks);
-    if (bundle._forceChunkSet) bundle._forceChunkSet.delete(kind);
-    if (!bundle._forceChunkSet?.size) bundle._forceReloadChunks = false;
-    let d = await getGhChunk(chunkName, forceThis, opts).catch(() => null);
-    if (!forceThis && d && expectedBaseTs && d.syncedAt !== expectedBaseTs) {
-      d = await getGhChunk(chunkName, true).catch(() => d);
-    }
-    return d;
-  };
-  if (kind === 'inventory' && (!(bundle.inventory?.items?.length) || bundle._forceChunkSet?.has('inventory') || bundle._forceReloadChunks)) {
-    const d = await loadAlignedChunk('inventory-bundle', {
-      onRevalidate: (fresh) => {
-        if (!fresh?.inventory) return;
-        const freshTs = fresh.syncedAt || '';
-        if (freshTs && freshTs === bundle._invSyncedAt) return;
-        ghChunkCache.set('inventory-bundle', fresh);
-        bundle.inventory = fresh.inventory;
-        bundle._invSyncedAt = freshTs || bundle._invSyncedAt;
-        if (fresh.catalogRules) bundle.catalogRules = fresh.catalogRules;
-        if (fresh.abSupplierCatalog) bundle.abSupplierCatalog = fresh.abSupplierCatalog;
-        const workerInv = bundle._workerInv || readCachedWorkerInv();
-        if (workerInv) applyWorkerInventoryToBundle(bundle, workerInv);
-        if (ghBundleCache === bundle) {
-          state.inventory = bundle.inventory;
-          state._invLoadedAt = Date.now();
-          state._catalogCache = null;
-          scheduleActiveTabSoftRefresh(['inventory', 'catalogs']);
-        }
-      },
-    });
-    if (d?.syncedAt) bundle._invSyncedAt = d.syncedAt;
-    if (d?.inventory) bundle.inventory = d.inventory;
-    if (d?.catalogRules) bundle.catalogRules = d.catalogRules;
-    if (d?.abSupplierCatalog) bundle.abSupplierCatalog = d.abSupplierCatalog;
-    const activeWorkerInv = bundle._workerInv || readCachedWorkerInv();
-    if (activeWorkerInv) applyWorkerInventoryToBundle(bundle, activeWorkerInv);
-    const applyWorkerPhotos = (workerPhotos) => {
-      if (!workerPhotos?.photos) return false;
-      bundle._workerPhotos = workerPhotos.photos;
-      let changed = false;
-      if (bundle.inventory?.items?.length) {
-        for (const it of bundle.inventory.items) {
-          if (Array.isArray(workerPhotos.photos[it.id])) {
-            const nextUrl = workerPhotos.photos[it.id][0] || '';
-            if (it.imageUrl !== nextUrl) changed = true;
-            it.imageUrls = workerPhotos.photos[it.id];
-            it.imageUrl = nextUrl;
-          }
-        }
+  if (!bundle._chunkPromises) bundle._chunkPromises = new Map();
+  if (bundle._chunkPromises.has(kind)) return bundle._chunkPromises.get(kind);
+
+  const run = (async () => {
+    const expectedBaseTs = bundle._baseSyncedAt || '';
+    const loadAlignedChunk = async (chunkName, opts = {}) => {
+      const forceThis = Boolean(bundle._forceChunkSet?.has(kind) || bundle._forceReloadChunks);
+      if (bundle._forceChunkSet) bundle._forceChunkSet.delete(kind);
+      if (!bundle._forceChunkSet?.size) bundle._forceReloadChunks = false;
+      let d = await getGhChunk(chunkName, forceThis, opts).catch(() => null);
+      if (!forceThis && d && expectedBaseTs && d.syncedAt !== expectedBaseTs) {
+        d = await getGhChunk(chunkName, true).catch(() => d);
       }
-      return changed;
+      return d;
     };
-    if (workerPhotosCache?.photos) {
-      applyWorkerPhotos(workerPhotosCache);
-    } else {
-      fetchWorkerState('product_photos', false)
-        .then((wp) => {
-          if (applyWorkerPhotos(wp)) {
+    if (kind === 'inventory' && (!(bundle.inventory?.items?.length) || bundle._forceChunkSet?.has('inventory') || bundle._forceReloadChunks)) {
+      const d = await loadAlignedChunk('inventory-bundle', {
+        onRevalidate: (fresh) => {
+          if (!fresh?.inventory) return;
+          const freshTs = fresh.syncedAt || '';
+          if (freshTs && freshTs === bundle._invSyncedAt) return;
+          ghChunkCache.set('inventory-bundle', fresh);
+          bundle.inventory = fresh.inventory;
+          bundle._invSyncedAt = freshTs || bundle._invSyncedAt;
+          if (fresh.catalogRules) bundle.catalogRules = fresh.catalogRules;
+          if (fresh.abSupplierCatalog) bundle.abSupplierCatalog = fresh.abSupplierCatalog;
+          const workerInv = bundle._workerInv || readCachedWorkerInv();
+          if (workerInv) applyWorkerInventoryToBundle(bundle, workerInv);
+          if (ghBundleCache === bundle) {
+            state.inventory = bundle.inventory;
+            state._invLoadedAt = Date.now();
             state._catalogCache = null;
             scheduleActiveTabSoftRefresh(['inventory', 'catalogs']);
           }
-        })
-        .catch(() => {});
-    }
-  } else if (kind === 'movements' && (!(bundle.allMovements?.length) || bundle._forceChunkSet?.has('movements'))) {
-    const d = await loadAlignedChunk('movements-bundle');
-    if (d?.allMovements) bundle.allMovements = d.allMovements;
-  } else if (kind === 'transactions' && (!bundle._txChunkLoaded || bundle._forceChunkSet?.has('transactions'))) {
-    bundle._txChunkLoaded = true;
-    if (!(bundle.portal_transactions?.length) || bundle._forceChunkSet?.has('transactions')) {
-      const d = await loadAlignedChunk('transactions-bundle');
-      if (d?.portal_transactions) {
-        bundle._baseTransactions = d.portal_transactions;
-        bundle.portal_transactions = d.portal_transactions;
+        },
+      });
+      if (d?.syncedAt) bundle._invSyncedAt = d.syncedAt;
+      if (d?.inventory) bundle.inventory = d.inventory;
+      if (d?.catalogRules) bundle.catalogRules = d.catalogRules;
+      if (d?.abSupplierCatalog) bundle.abSupplierCatalog = d.abSupplierCatalog;
+      const activeWorkerInv = bundle._workerInv || readCachedWorkerInv();
+      if (activeWorkerInv) applyWorkerInventoryToBundle(bundle, activeWorkerInv);
+      const applyWorkerPhotos = (workerPhotos) => {
+        if (!workerPhotos?.photos) return false;
+        bundle._workerPhotos = workerPhotos.photos;
+        let changed = false;
+        if (bundle.inventory?.items?.length) {
+          for (const it of bundle.inventory.items) {
+            if (Array.isArray(workerPhotos.photos[it.id])) {
+              const nextUrl = workerPhotos.photos[it.id][0] || '';
+              if (it.imageUrl !== nextUrl) changed = true;
+              it.imageUrls = workerPhotos.photos[it.id];
+              it.imageUrl = nextUrl;
+            }
+          }
+        }
+        return changed;
+      };
+      if (workerPhotosCache?.photos) {
+        applyWorkerPhotos(workerPhotosCache);
+      } else {
+        fetchWorkerState('product_photos', false)
+          .then((wp) => {
+            if (applyWorkerPhotos(wp)) {
+              state._catalogCache = null;
+              scheduleActiveTabSoftRefresh(['inventory', 'catalogs']);
+            }
+          })
+          .catch(() => {});
       }
-      if (d?.portal_online_payments) {
-        bundle._baseOnlinePayments = d.portal_online_payments;
-        bundle.portal_online_payments = d.portal_online_payments;
+    } else if (kind === 'movements' && (!(bundle.allMovements?.length) || bundle._forceChunkSet?.has('movements'))) {
+      const d = await loadAlignedChunk('movements-bundle');
+      if (d?.allMovements) bundle.allMovements = d.allMovements;
+    } else if (kind === 'transactions' && (!bundle._txChunkLoaded || bundle._forceChunkSet?.has('transactions'))) {
+      let ok = false;
+      if (!(bundle.portal_transactions?.length) || bundle._forceChunkSet?.has('transactions')) {
+        const d = await loadAlignedChunk('transactions-bundle');
+        if (d?.portal_transactions) {
+          bundle._baseTransactions = d.portal_transactions;
+          bundle.portal_transactions = d.portal_transactions;
+          ok = true;
+        }
+        if (d?.portal_online_payments) {
+          bundle._baseOnlinePayments = d.portal_online_payments;
+          bundle.portal_online_payments = d.portal_online_payments;
+        }
+      } else {
+        bundle._baseTransactions = bundle.portal_transactions;
+        bundle._baseOnlinePayments = bundle.portal_online_payments || [];
+        ok = true;
       }
-    } else {
-      bundle._baseTransactions = bundle.portal_transactions;
-      bundle._baseOnlinePayments = bundle.portal_online_payments || [];
-    }
-    if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
-  } else if (kind === 'expenses' && (!bundle._expChunkLoaded || bundle._forceChunkSet?.has('expenses'))) {
-    bundle._expChunkLoaded = true;
-    if (!(bundle.allExpenses?.length) || bundle._forceChunkSet?.has('expenses')) {
-      const d = await loadAlignedChunk('expenses-bundle');
-      if (d?.allExpenses) {
-        bundle._baseExpenses = d.allExpenses;
-        bundle.allExpenses = d.allExpenses;
+      if (ok) {
+        bundle._txChunkLoaded = true;
+        if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
       }
-    } else {
-      bundle._baseExpenses = bundle.allExpenses;
+    } else if (kind === 'expenses' && (!bundle._expChunkLoaded || bundle._forceChunkSet?.has('expenses'))) {
+      let ok = false;
+      if (!(bundle.allExpenses?.length) || bundle._forceChunkSet?.has('expenses')) {
+        const d = await loadAlignedChunk('expenses-bundle');
+        if (d?.allExpenses) {
+          bundle._baseExpenses = d.allExpenses;
+          bundle.allExpenses = d.allExpenses;
+          ok = true;
+        }
+      } else {
+        bundle._baseExpenses = bundle.allExpenses;
+        ok = true;
+      }
+      if (ok) {
+        bundle._expChunkLoaded = true;
+        if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
+      }
+    } else if (kind === 'history-installments' && (!bundle._historyInstLoaded || bundle._forceChunkSet?.has('history-installments'))) {
+      const d = await loadAlignedChunk('history-installments');
+      if (d?.historyInstallments) {
+        bundle._historyInstLoaded = true;
+        if (d.historyInstallments.length) {
+          const seenInst = new Set((bundle._baseInstallments || bundle.allInstallments || []).map((x) => `${x.branch_id || ''}::${x.account_no || x.sale_date}::${x.unit || ''}`));
+          const extraHist = d.historyInstallments.filter((x) => !seenInst.has(`${x.branch_id || ''}::${x.account_no || x.sale_date}::${x.unit || ''}`));
+          bundle._baseInstallments = [...(bundle._baseInstallments || bundle.allInstallments || []), ...extraHist];
+          bundle.allInstallments = [...(bundle.allInstallments || []), ...extraHist];
+          if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
+        }
+      }
     }
-    if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
-  } else if (kind === 'history-installments' && (!bundle._historyInstLoaded || bundle._forceChunkSet?.has('history-installments'))) {
-    bundle._historyInstLoaded = true;
-    const d = await loadAlignedChunk('history-installments');
-    if (d?.historyInstallments?.length) {
-      const seenInst = new Set((bundle._baseInstallments || bundle.allInstallments || []).map((x) => `${x.branch_id || ''}::${x.account_no || x.sale_date}::${x.unit || ''}`));
-      const extraHist = d.historyInstallments.filter((x) => !seenInst.has(`${x.branch_id || ''}::${x.account_no || x.sale_date}::${x.unit || ''}`));
-      bundle._baseInstallments = [...(bundle._baseInstallments || bundle.allInstallments || []), ...extraHist];
-      bundle.allInstallments = [...(bundle.allInstallments || []), ...extraHist];
-      if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
-    }
+  })();
+
+  bundle._chunkPromises.set(kind, run);
+  try {
+    return await run;
+  } finally {
+    if (bundle._chunkPromises.get(kind) === run) bundle._chunkPromises.delete(kind);
   }
 }
 
@@ -3047,7 +3071,7 @@ async function staticGhApi(url, opts = {}) {
             applyWorkerReceivablesToBundle(bundle, workerRec);
             state._recLoadedAt = 0;
             state.salesFullCache = null;
-            scheduleActiveTabSoftRefresh(['receivables', 'quotas', 'repos']);
+            scheduleActiveTabSoftRefresh(['receivables', 'quotas', 'repos', 'cashflow', 'sales', 'finance']);
           }
         })
         .catch(() => {});
@@ -12239,7 +12263,8 @@ document.getElementById('globalBranch').addEventListener('change', () => {
     if (state.activeInvTool === 'restock') renderPlanning();
     if (state.activeInvTool === 'repo') renderRepoPricingTool();
   } else if (state.activeTab === 'cashflow') {
-    renderCashFlow();
+    if (state.salesFullCache) renderCashFlow();
+    else loadCashFlow(false);
   } else if (state.activeTab === 'sales') {
     loadSalesSummary(false);
   } else if (state.activeTab === 'activity') {
@@ -18370,24 +18395,29 @@ async function loadSalesSummary(forceRefresh = false) {
   const fetchStart = '2020-01-01';
   const fetchEnd = end > todayStr ? end : todayStr;
 
-  const cacheValid = !forceRefresh && state.salesFullCache && Date.now() - state.salesFullCache.ts < 300000;
+  const cacheValid = !forceRefresh && state.salesFullCache && state.salesFullCache.ts > 0 && Date.now() - state.salesFullCache.ts < 300000;
   if (!cacheValid) {
     const [txRes, actRes, histFinRes, recRes] = await Promise.all([
-      api(`/api/sales/summary?start=${encodeURIComponent(fetchStart)}&end=${encodeURIComponent(fetchEnd)}`).catch(() => ({ transactions: [] })),
-      api(`/api/activity?start=${encodeURIComponent(fetchStart)}&end=${encodeURIComponent(fetchEnd)}`).catch(() => ({ allMovements: [] })),
+      api(`/api/sales/summary?start=${encodeURIComponent(fetchStart)}&end=${encodeURIComponent(fetchEnd)}`).catch(() => ({ transactions: [], _failed: true })),
+      api(`/api/activity?start=${encodeURIComponent(fetchStart)}&end=${encodeURIComponent(fetchEnd)}`).catch(() => ({ allMovements: [], _failed: true })),
       api(`/api/finance/summary?start=${encodeURIComponent(fetchStart)}&end=${encodeURIComponent(fetchEnd)}`).catch(() => null),
       api('/api/receivables/summary').catch(() => null),
       !state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve(),
     ]);
-    state.salesFullCache = {
-      ts: Date.now(),
-      transactions: txRes?.transactions || [],
-      onlinePayments: txRes?.onlinePayments || [],
-      abWebMonthlySummary: txRes?.abWebMonthlySummary || {},
-      allMovements: actRes?.allMovements || [],
-      histFinance: histFinRes,
-      receivables: recRes,
-    };
+    const hasCriticalData = Boolean(histFinRes && recRes && txRes && !txRes._failed);
+    const prevCache = state.salesFullCache;
+    const prevHasData = Boolean(prevCache && ((prevCache.transactions?.length || 0) > 0 || (prevCache.histFinance?.recentPayments?.length || 0) > 0));
+    if (hasCriticalData || !prevHasData) {
+      state.salesFullCache = {
+        ts: hasCriticalData ? Date.now() : 0,
+        transactions: txRes?.transactions || [],
+        onlinePayments: txRes?.onlinePayments || [],
+        abWebMonthlySummary: txRes?.abWebMonthlySummary || {},
+        allMovements: actRes?.allMovements || [],
+        histFinance: histFinRes,
+        receivables: recRes,
+      };
+    }
   }
 
   const c = state.salesFullCache;
@@ -18467,27 +18497,27 @@ function buildCashFlowEntries() {
   for (const tx of c.transactions || []) {
     const dt = String(tx.tx_date || '').slice(0, 10);
     const amt = Number(tx.amount) || 0;
-    if (!dt || !bNames[tx.branch_id] || amt <= 0) continue;
+    if (!dt || !bNames[tx.branch_id] || amt === 0) continue;
     entries.push({ date: dt, branchId: tx.branch_id, kind: 'cash_sale', label: `Cash Sale • ${tx.order_no || ''}`, amount: amt });
   }
   for (const inst of c.receivables?.installments || []) {
     if (isInstCanceled(inst.status)) continue;
     const dt = String(inst.sale_date || '').slice(0, 10);
     const amt = Number(inst.deposit) || 0;
-    if (!dt || !bNames[inst.branch_id] || amt <= 0) continue;
+    if (!dt || !bNames[inst.branch_id] || amt === 0) continue;
     entries.push({ date: dt, branchId: inst.branch_id, kind: 'downpayment', label: `Downpayment • ${inst.customer_name || inst.unit || ''}`, amount: amt });
   }
   for (const p of c.histFinance?.recentPayments || []) {
     const dt = String(p.payment_date || '').slice(0, 10);
     const pen = Number(p.penalties) || 0;
     const amt = (Number(p.amount) || 0) + pen;
-    if (!dt || !bNames[p.branch_id] || amt <= 0) continue;
+    if (!dt || !bNames[p.branch_id] || amt === 0) continue;
     entries.push({ date: dt, branchId: p.branch_id, kind: 'collection', label: `Installment Payment • ${p.customer_name || p.account_no || ''}${pen > 0 ? ` (incl. ₱${pen} penalty)` : ''}`, amount: amt });
   }
   for (const e of c.histFinance?.recentExpenses || []) {
     const dt = String(e.expense_date || '').slice(0, 10);
     const amt = Number(e.amount) || 0;
-    if (!dt || !bNames[e.branch_id] || amt <= 0) continue;
+    if (!dt || !bNames[e.branch_id] || amt === 0) continue;
     entries.push({ date: dt, branchId: e.branch_id, kind: 'expense', label: `${e.expense_type || 'Expense'}${e.particular ? ` — ${e.particular}` : ''}`, amount: amt });
   }
   const includeOnline = Boolean(document.getElementById('cfSeparateOnlineChk')?.checked ?? true);
@@ -18587,14 +18617,30 @@ function renderCashFlow() {
   }
 
   const separateOnline = Boolean(document.getElementById('cfSeparateOnlineChk')?.checked ?? true);
+  let todayPenalties = 0;
+  let box2Penalties = 0;
+  for (const p of state.salesFullCache?.histFinance?.recentPayments || []) {
+    const dt = String(p.payment_date || '').slice(0, 10);
+    const pen = Number(p.penalties) || 0;
+    if (!dt || pen === 0) continue;
+    if (branchFilter !== 'ALL' && branchFilter && p.branch_id !== branchFilter) continue;
+    if (dt === todayStr) todayPenalties += pen;
+    if (dt >= box2Start && dt <= box2End) box2Penalties += pen;
+  }
   const kpiGrid = document.getElementById('cfKpiGrid');
   if (kpiGrid) {
-    const renderBigCfBox = (title, allB, byBr, periodFilter, labelPrefix, borderGold) => `
+    const renderBigCfBox = (title, allB, byBr, periodFilter, labelPrefix, borderGold, penAmt = 0) => {
+      const grossSalesBase = allB.cashIn - penAmt;
+      const penNoteHtml = penAmt !== 0
+        ? `<div class="small muted" style="margin-top:2px;">Web AB Gross Sales: <strong>${fmtCurrency(grossSalesBase)}</strong> + Penalties: <strong>${fmtCurrency(penAmt)}</strong> = Total In</div>`
+        : '';
+      return `
       <div class="summary-box sales-big-box"${borderGold ? ' style="border-color:var(--gold);"' : ''}>
         <div class="sales-big-main cf-kpi-drill" data-branch="${branchFilter}" data-period="${periodFilter}" data-label="${labelPrefix}" title="Click for supporting cash flow breakdown">
           <div class="sales-big-title">${title} <span style="color:var(--gold-bright);">(${separateOnline ? 'Cash Money Only' : 'incl. Online Payments'})</span></div>
           <strong class="sales-big-val" style="color:${allB.net >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(allB.net)}</strong>
           <div class="summary-note">In: <strong style="color:var(--green);">${fmtCurrency(allB.cashIn)}</strong>${separateOnline ? ` • Online: <strong style="color:#60a5fa;">−${fmtCurrency(allB.online)}</strong>` : ''} • Out: <strong style="color:var(--danger);">−${fmtCurrency(allB.cashOut)}</strong></div>
+          ${penNoteHtml}
         </div>
         <div class="sales-branch-subgrid">
           ${branchIds
@@ -18612,10 +18658,11 @@ function renderCashFlow() {
             .join('')}
         </div>
       </div>`;
+    };
 
     kpiGrid.innerHTML =
-      renderBigCfBox(`TODAY'S NET CASH FLOW (${todayStr})`, todayAll, todayByBranch, todayStr, "Today's Cash Flow", true) +
-      renderBigCfBox(box2Title, rangeAll, rangeByBranch, box2Period, box2Label, false);
+      renderBigCfBox(`TODAY'S NET CASH FLOW (${todayStr})`, todayAll, todayByBranch, todayStr, "Today's Cash Flow", true, todayPenalties) +
+      renderBigCfBox(box2Title, rangeAll, rangeByBranch, box2Period, box2Label, false, box2Penalties);
 
     kpiGrid.querySelectorAll('.cf-kpi-drill').forEach((el) => {
       el.addEventListener('click', (ev) => {
