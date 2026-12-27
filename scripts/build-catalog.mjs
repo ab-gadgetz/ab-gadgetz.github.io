@@ -1029,6 +1029,7 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
               toBranchId,
               toBranch: swapNameById[toBranchId] || destRaw,
               status,
+              source: 'web_stockswap_page',
               viewerBranchId,
               detailUrl,
               items: [],
@@ -1047,6 +1048,7 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
               toBranchId: viewerBranchId,
               toBranch: viewerName,
               status,
+              source: 'web_stockswap_page',
               viewerBranchId,
               detailUrl,
               items: [],
@@ -1724,16 +1726,25 @@ async function main() {
         allTransactions = [...txMap.values()].sort((a, b) => String(b.tx_date).localeCompare(String(a.tx_date)));
       }
       if (fetchedDeliveries && fetchedDeliveries.length > 0) {
+        const delivAlnumMap = new Map();
+        for (const [k, v] of codeToProduct.entries()) {
+          const al = String(k || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+          if (al && !delivAlnumMap.has(al)) delivAlnumMap.set(al, v);
+        }
         allDeliveries = fetchedDeliveries.map((d) => ({
           ...d,
-          items: (d.items || []).map((it) => ({
-            ...it,
-            productId:
-              it.productId ||
-              codeToProduct.get(String(it.code || '').replace(/\s+/g, '').toUpperCase())?.id ||
-              codeToProduct.get(String(it.code || '').trim().toUpperCase())?.id ||
-              '',
-          })),
+          items: (d.items || []).map((it) => {
+            const rawC = String(it.code || '').trim().toUpperCase();
+            return {
+              ...it,
+              productId:
+                it.productId ||
+                codeToProduct.get(rawC)?.id ||
+                codeToProduct.get(rawC.replace(/\s+/g, ''))?.id ||
+                delivAlnumMap.get(rawC.replace(/[^A-Z0-9]/gi, ''))?.id ||
+                '',
+            };
+          }),
         }));
       }
       if (fetchedInstallments.length > 0) {
@@ -2135,6 +2146,7 @@ async function main() {
       if (!price || price <= 0) continue; // never show a ₱0 price to customers
       catalog.push({
         productId: p.id,
+        sku: p.sku || '',
         brand: p.brand,
         model: p.model || p.name,
         name: p.name,

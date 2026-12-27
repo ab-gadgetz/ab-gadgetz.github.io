@@ -1258,33 +1258,90 @@ async function initPublicCatalog() {
   });
   renderPublicCatalog();
 
-  // Reconcile repo units against Cloudflare D1 repo_lifecycle in the background without blocking first paint
-  if (Array.isArray(data.catalog) && data.catalog.some((x) => x.isRepo && (x.repoKey || (Array.isArray(x.repoUnits) && x.repoUnits.length)))) {
-    const repoSig = (list) => list
-      .filter((x) => x.isRepo)
-      .map((x) => `${x.productId}:${x.branchAvailable || 0}:${x.repoUnitCount || 0}:${x.basePrice || 0}`)
-      .join('|');
-    const prevSig = repoSig(data.catalog);
-    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const tmr = ctrl ? setTimeout(() => ctrl.abort(), 3000) : null;
-    fetch(`https://ab-gadgetz-worker.ab-gadgetz-worker.workers.dev/api/state/repo_lifecycle?_=${Date.now()}`, ctrl ? { signal: ctrl.signal } : {})
-      .then((lcRes) => (lcRes && lcRes.ok ? lcRes.json().catch(() => null) : null))
-      .then((lc) => {
-        const entries = lc?.entries;
-        if (!entries || typeof entries !== 'object') return;
-        const curBranchId = data.branch?.id || '';
-        const nextCatalog = data.catalog
-          .map((it) => reconcileLiveRepoItem(it, entries, curBranchId))
-          .filter(Boolean);
-        if (repoSig(nextCatalog) !== prevSig) {
-          data.catalog = nextCatalog;
-          renderPublicCatalog();
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (tmr) clearTimeout(tmr);
-      });
+  // Reconcile repo units + non-repo branch stock against Cloudflare Worker in the background without blocking first paint
+  {
+    const curBranchId = data.branch?.id || '';
+    if (Array.isArray(data.catalog) && data.catalog.some((x) => x.isRepo && (x.repoKey || (Array.isArray(x.repoUnits) && x.repoUnits.length)))) {
+      const repoSig = (list) => list
+        .filter((x) => x.isRepo)
+        .map((x) => `${x.productId}:${x.branchAvailable || 0}:${x.repoUnitCount || 0}:${x.basePrice || 0}`)
+        .join('|');
+      const prevSig = repoSig(data.catalog);
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const tmr = ctrl ? setTimeout(() => ctrl.abort(), 3000) : null;
+      fetch(`https://ab-gadgetz-worker.ab-gadgetz-worker.workers.dev/api/state/repo_lifecycle?_=${Date.now()}`, ctrl ? { signal: ctrl.signal } : {})
+        .then((lcRes) => (lcRes && lcRes.ok ? lcRes.json().catch(() => null) : null))
+        .then((lc) => {
+          const entries = lc?.entries;
+          if (!entries || typeof entries !== 'object') return;
+          const nextCatalog = data.catalog
+            .map((it) => reconcileLiveRepoItem(it, entries, curBranchId))
+            .filter(Boolean);
+          if (repoSig(nextCatalog) !== prevSig) {
+            data.catalog = nextCatalog;
+            renderPublicCatalog();
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (tmr) clearTimeout(tmr);
+        });
+    }
+
+    if (curBranchId && Array.isArray(data.catalog)) {
+      const invCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const invTmr = invCtrl ? setTimeout(() => invCtrl.abort(), 3000) : null;
+      fetch(`https://ab-gadgetz-worker.ab-gadgetz-worker.workers.dev/api/live/inventory?_=${Date.now()}`, invCtrl ? { signal: invCtrl.signal } : {})
+        .then((r) => (r && r.ok ? r.json().catch(() => null) : null))
+        .then((invLive) => {
+          if (!invLive?.syncedAt || (data.syncedAt && String(invLive.syncedAt) < String(data.syncedAt))) return;
+          const okBranches = new Set(Array.isArray(invLive.branchesOk) ? invLive.branchesOk : []);
+          if (!okBranches.has(curBranchId)) return;
+          const alnum = (s) => String(s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+          const qtyByCodeByBranch = new Map();
+          for (const [bid, rows] of Object.entries(invLive.stockedByBranch || {})) {
+            if (!okBranches.has(bid)) continue;
+            const bm = new Map();
+            for (const row of rows || []) {
+              const k = alnum(row.code);
+              if (!k) continue;
+              bm.set(k, (bm.get(k) || 0) + Math.max(0, Math.round(Number(row.qty) || 0)));
+            }
+            qtyByCodeByBranch.set(bid, bm);
+          }
+          const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+          const curQtyMap = qtyByCodeByBranch.get(curBranchId) || new Map();
+          let changed = false;
+          for (const item of data.catalog) {
+            if (item.isRepo || item.isPreOrder) continue;
+            const k = alnum(item.sku);
+            if (!k) continue;
+            const nextCur = curQtyMap.get(k) || 0;
+            if ((Number(item.branchAvailable) || 0) !== nextCur) {
+              item.branchAvailable = nextCur;
+              changed = true;
+            }
+            const nextOther = [];
+            for (const [bid, bMap] of qtyByCodeByBranch.entries()) {
+              if (bid === curBranchId) continue;
+              if ((bMap.get(k) || 0) > 0 && branchNames[bid]) nextOther.push(branchNames[bid]);
+            }
+            if (nextOther.join(',') !== (item.otherBranches || []).join(',')) {
+              item.otherBranches = nextOther;
+              changed = true;
+            }
+          }
+          if (changed) {
+            data.catalog = data.catalog.filter((it) => it.isRepo || it.isPreOrder || it.branchAvailable > 0 || (it.otherBranches && it.otherBranches.length > 0));
+            data.syncedAt = invLive.syncedAt;
+            renderPublicCatalog();
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (invTmr) clearTimeout(invTmr);
+        });
+    }
   }
 
   try {

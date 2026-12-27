@@ -1151,6 +1151,16 @@ const rebuiltSwaps = mathCore.buildWebStockSwapsFromMovements([
     recorded_at: '2026-12-19T12:00:00.000Z',
   },
   {
+    id: 'sc-br-molave-prd-honor-123-2026-12-19-JCS-MO-2026-0079',
+    branch_id: 'br-molave',
+    product_id: 'prd-honor-123',
+    sku: 'HONOR-123',
+    model: 'X5c Plus 4/128gb',
+    delta_qty: -1,
+    movement_type: 'STOCKCARD_TRANSFER',
+    recorded_at: '2026-12-19T12:00:00.000Z',
+  },
+  {
     id: 'sc-br-tambulig-prd-honor-123-2026-12-19-JCS-MO-2026-0079',
     branch_id: 'br-tambulig',
     product_id: 'prd-honor-123',
@@ -1160,17 +1170,156 @@ const rebuiltSwaps = mathCore.buildWebStockSwapsFromMovements([
     movement_type: 'STOCKCARD_TRANSFER',
     recorded_at: '2026-12-19T12:00:00.000Z',
   },
+  {
+    id: 'sc-br-tambulig-prd-repo-365-2026-12-27-SYW-TM-2026-2779',
+    branch_id: 'br-tambulig',
+    product_id: 'prd-repo-365',
+    sku: 'REPO-365',
+    model: 'TECNO SPARK GO 3 4/64GB (REPO)',
+    delta_qty: 1,
+    ref_no: 'SYW-TM-2026-2779',
+    movement_type: 'STOCKCARD_DELIVERY',
+    recorded_at: '2026-12-27T12:00:00.000Z',
+  },
+], [
+  {
+    id: 'TR-SYW-TM-2026-2779',
+    kind: 'transfer',
+    date: '2026-12-27',
+    swNo: 'SYW-TM-2026-2779',
+    fromBranchId: '',
+    fromBranch: 'Other Branch',
+    toBranchId: 'br-tambulig',
+    toBranch: 'Tambulig',
+    status: 'RECIEVED',
+    items: [{ productName: 'TECNO SPARK GO 3 4/64GB (REPO)', qty: 1 }],
+  },
 ]);
-assert.equal(rebuiltSwaps.length, 1);
+assert.equal(rebuiltSwaps.length, 1, 'Excludes STOCKCARD_DELIVERY and evicts stale non-transfer rows from existingSwaps');
 assert.equal(rebuiltSwaps[0].swNo, 'JCS-MO-2026-0079');
 assert.equal(rebuiltSwaps[0].fromBranchId, 'br-molave');
 assert.equal(rebuiltSwaps[0].toBranchId, 'br-tambulig');
 assert.equal(rebuiltSwaps[0].status, 'RECIEVED');
 assert.equal(rebuiltSwaps[0].items.length, 1);
-assert.equal(rebuiltSwaps[0].items[0].qty, 1, 'Bidirectional Stock Card entry does not double-count qty');
+assert.equal(rebuiltSwaps[0].items[0].qty, 1, 'Bidirectional and duplicate Stock Card entries do not double-count qty');
 assert(
   !buildMjs.includes('createRequire') && buildMjs.includes('mathCoreSandbox.ABMathCore'),
   'build-catalog.mjs loads UMD math-core.js safely via vm.runInNewContext under type:module'
+);
+
+// Live Inventory + Received Deliveries real-time overlay regression tests
+const baseInvSample = {
+  branches: [
+    { id: 'br-molave', name: 'Molave', code: 'MOLAVE', cash_discount_pct: 5, is_active: 1 },
+    { id: 'br-tambulig', name: 'Tambulig', code: 'TAMBULIG', cash_discount_pct: 5, is_active: 1 },
+    { id: 'br-bonifacio', name: 'Bonifacio', code: 'BONIFACIO', cash_discount_pct: 3, is_active: 1 },
+  ],
+  items: [
+    {
+      id: 'prd-hot70',
+      sku: 'INFINIX-018',
+      website_codes: 'INFINIX-018',
+      brand: 'Infinix',
+      model: 'Hot 70 4/128gb',
+      name: 'Infinix Hot 70 4/128gb',
+      category: 'Cellphones',
+      product_type: 'Cellphones',
+      cost_price: 8400,
+      base_price: 9450,
+      lifecycle_status: 'Active',
+      byBranch: {
+        'br-molave': { qtyOnHand: 6, qtyReserved: 0, qtyAvailable: 6, reorderPoint: 2, maxStock: 6, cashUnitPrice: 8978, potentialCashSales: 53868, status: 'HEALTHY' },
+        'br-tambulig': { qtyOnHand: 0, qtyReserved: 0, qtyAvailable: 0, reorderPoint: 2, maxStock: 6, cashUnitPrice: 8978, potentialCashSales: 0, status: 'OUT' },
+        'br-bonifacio': { qtyOnHand: 1, qtyReserved: 0, qtyAvailable: 1, reorderPoint: 2, maxStock: 6, cashUnitPrice: 9167, potentialCashSales: 9167, status: 'LOW' },
+      },
+    },
+    {
+      id: 'prd-hot70pro-6256',
+      sku: 'INFINIX - 040',
+      website_codes: 'INFINIX - 040,INFINIX-040',
+      brand: 'Infinix',
+      model: 'Hot 70 Pro 5g 6/256gb',
+      name: 'Infinix Hot 70 Pro 5g 6/256gb',
+      category: 'Cellphones',
+      product_type: 'Cellphones',
+      cost_price: 15000,
+      base_price: 17790,
+      lifecycle_status: 'Active',
+      byBranch: {
+        'br-molave': { qtyOnHand: 2, qtyReserved: 0, qtyAvailable: 2, reorderPoint: 2, maxStock: 6, cashUnitPrice: 16901, potentialCashSales: 33802, status: 'LOW' },
+        'br-tambulig': { qtyOnHand: 0, qtyReserved: 0, qtyAvailable: 0, reorderPoint: 2, maxStock: 6, cashUnitPrice: 16901, potentialCashSales: 0, status: 'OUT' },
+        'br-bonifacio': { qtyOnHand: 0, qtyReserved: 0, qtyAvailable: 0, reorderPoint: 2, maxStock: 6, cashUnitPrice: 17256, potentialCashSales: 0, status: 'OUT' },
+      },
+    },
+  ],
+  summary: { totalSkus: 2, activeBranches: 3, totalStockValue: 88800, lowStockCount: 2, outOfStockCount: 3 },
+};
+
+const baseDelivsSample = [
+  { portalDeliveryId: 7421, deliveryDate: '2026-12-27', deliveryNo: 'KLK-TM-2026-2787', branchId: 'br-tambulig', status: 'DELIVERY', totalDeliveredQty: 11, totalReceivedQty: 0, items: [] },
+];
+
+const staleLive = mathCore.applyLiveInventorySnapshot(baseInvSample, baseDelivsSample, {
+  syncedAt: '2026-12-27T08:20:00.000Z',
+  branchesOk: ['br-tambulig'],
+  stockedByBranch: { 'br-tambulig': [{ code: 'INFINIX-018', name: 'Infinix Hot 70 4/128gb', category: 'Cellphones', price: 9450, qty: 0 }] },
+  deliveries: [],
+}, { baseSyncedAt: '2026-12-27T08:24:34.362Z' });
+assert.equal(staleLive.applied, false);
+assert.equal(staleLive.reason, 'stale_worker_snapshot', 'Older Worker cache never overwrites newer GitHub snapshot');
+
+const freshLive = mathCore.applyLiveInventorySnapshot(baseInvSample, baseDelivsSample, {
+  syncedAt: '2026-12-27T08:25:10.000Z',
+  branchesOk: ['br-molave', 'br-tambulig'],
+  stockedByBranch: {
+    'br-molave': [
+      { code: 'INFINIX-018', name: 'Infinix Hot 70 4/128gb', category: 'Cellphones', price: 9450, qty: 5 },
+      { code: 'INFINIX - 040', name: 'Infinix Hot 70 Pro 5g 6/256gb', category: 'Cellphones', price: 17790, qty: 2 },
+    ],
+    'br-tambulig': [
+      { code: 'INFINIX-018', name: 'Infinix Hot 70 4/128gb', category: 'Cellphones', price: 9450, qty: 9 },
+      { code: 'INFINIX-040', name: 'Infinix Hot 70 Pro 5g 6/256gb', category: 'Cellphones', price: 17790, qty: 1 },
+      { code: 'BTS-999', name: 'BLUETOOTH SPEAKER - BRODU 999', category: 'APPLIANCES', price: 4500, qty: 3 },
+    ],
+  },
+  deliveries: [
+    {
+      portalDeliveryId: 7421,
+      deliveryDate: '2026-12-27',
+      deliveryNo: 'KLK-TM-2026-2787',
+      branchId: 'br-tambulig',
+      status: 'RECEIVED',
+      totalDeliveredQty: 10,
+      totalReceivedQty: 10,
+      items: [
+        { code: 'INFINIX-018', productName: 'Infinix Hot 70 4/128gb', productId: '', deliveredQty: 9, receivedQty: 9 },
+        { code: 'INFINIX- 040', productName: 'Infinix Hot 70 Pro 5g 6/256gb', productId: '', deliveredQty: 1, receivedQty: 1 },
+      ],
+    },
+  ],
+}, { baseSyncedAt: '2026-12-27T08:24:34.362Z' });
+
+assert.equal(freshLive.applied, true);
+assert.equal(freshLive.changed, true);
+assert.equal(freshLive.deliveriesChanged, true);
+assert.equal(freshLive.addedSkus, 1, 'New SKU from received delivery is synthesized immediately');
+const tmHot70 = freshLive.inventory.items.find((x) => x.id === 'prd-hot70').byBranch['br-tambulig'];
+const boHot70 = freshLive.inventory.items.find((x) => x.id === 'prd-hot70').byBranch['br-bonifacio'];
+const tmHot70Pro = freshLive.inventory.items.find((x) => x.id === 'prd-hot70pro-6256').byBranch['br-tambulig'];
+const btsNew = freshLive.inventory.items.find((x) => x.sku === 'BTS-999');
+assert.equal(tmHot70.qtyOnHand, 9, 'Tambulig stock updates real time when delivery is RECEIVED');
+assert.equal(tmHot70.status, 'HEALTHY');
+assert.equal(tmHot70Pro.qtyOnHand, 1, 'Spaced SKU matches normalized delivery code');
+assert.equal(boHot70.qtyOnHand, 1, 'Branch absent from branchesOk retains existing qty safely');
+assert.equal(btsNew?.product_type, 'Accessories');
+assert.equal(btsNew?.byBranch['br-tambulig'].qtyOnHand, 3);
+assert.equal(freshLive.allDeliveries[0].status, 'RECEIVED');
+assert.equal(freshLive.allDeliveries[0].items[1].productId, 'prd-hot70pro-6256');
+assert(
+  appJs.includes('fetchWorkerLiveInventory') &&
+  appJs.includes('applyWorkerInventoryToBundle') &&
+  appJs.includes('applyLiveInventorySnapshot'),
+  'app.js integrates live Worker inventory polling & delivery reconciliation'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

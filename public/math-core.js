@@ -1222,32 +1222,55 @@
       if (tag === 'DU') return 'br-dumingag';
       return '';
     };
-    const extractRef = (m) => {
-      const r1 = String(m?.ref_no || '').trim().toUpperCase();
-      if (r1 && r1 !== 'N/A') return r1;
-      const idMatch = String(m?.id || '').match(/-\d{4}-\d{2}-\d{2}-(.+)$/);
-      const r2 = idMatch ? idMatch[1].trim().toUpperCase() : '';
-      return r2 && r2 !== 'N/A' ? r2 : '';
+    const cleanRef = (val) => {
+      const s = String(val || '').trim().toUpperCase();
+      if (!s || s === 'N/A' || s === 'NA' || s === 'UNDEFINED' || s === 'NULL' || /^\d{1,5}$/.test(s)) return '';
+      return s;
     };
+    const extractRef = (m) => {
+      const r1 = cleanRef(m?.ref_no);
+      if (r1) return r1;
+      const idMatch = String(m?.id || '').match(/-\d{4}-\d{2}-\d{2}-(.+)$/);
+      return cleanRef(idMatch ? idMatch[1] : '');
+    };
+
+    const transferRefs = new Set();
+    const nonTransferRefs = new Set();
+    for (const m of Array.isArray(movements) ? movements : []) {
+      if (!m) continue;
+      const mt = String(m.movement_type || '').toUpperCase();
+      const ref = extractRef(m);
+      if (!ref) continue;
+      if (mt.includes('TRANSFER') || mt.includes('SWAP')) transferRefs.add(ref);
+      else if (mt.startsWith('STOCKCARD_')) nonTransferRefs.add(ref);
+    }
 
     const byKey = new Map();
     for (const w of Array.isArray(existingSwaps) ? existingSwaps : []) {
       if (!w) continue;
-      const sw = String(w.swNo || '').trim().toUpperCase();
+      const sw = cleanRef(w.swNo);
+      if (w.source !== 'web_stockswap_page' && sw && nonTransferRefs.has(sw) && !transferRefs.has(sw)) continue;
       const k = sw ? `SW::${sw}` : String(w.id || '');
       if (!k) continue;
       byKey.set(k, { ...w, swNo: sw || w.swNo || '' });
     }
 
     const mvGroups = new Map();
+    const seenMovementKeys = new Set();
     for (const m of Array.isArray(movements) ? movements : []) {
       if (!m) continue;
       const mt = String(m.movement_type || '').toUpperCase();
+      if (!mt.includes('TRANSFER') && !mt.includes('SWAP')) continue;
+      const dq = Number(m.delta_qty) || 0;
+      const bid = String(m.branch_id || '').trim();
+      if (m.id) {
+        const dedupeKey = `${String(m.id)}::${dq}::${bid}`;
+        if (seenMovementKeys.has(dedupeKey)) continue;
+        seenMovementKeys.add(dedupeKey);
+      }
       const swNo = extractRef(m);
-      const looksTransferRef = /^[A-Z0-9]{2,6}-(?:MO|TB|TM|BO|DU)-\d{4}-\d+$/i.test(swNo);
-      if (!mt.includes('TRANSFER') && !mt.includes('SWAP') && !looksTransferRef) continue;
       const dt = String(m.recorded_at || '').slice(0, 10);
-      const key = swNo ? `SW::${swNo}` : `DT::${dt}::${m.branch_id || ''}`;
+      const key = swNo ? `SW::${swNo}` : `DT::${dt}::${bid}`;
       if (!mvGroups.has(key)) {
         mvGroups.set(key, {
           swNo,
@@ -1260,9 +1283,7 @@
       }
       const grp = mvGroups.get(key);
       if (dt && (!grp.date || dt > grp.date)) grp.date = dt;
-      const dq = Number(m.delta_qty) || 0;
       const qty = Math.max(1, Math.abs(Math.round(dq)) || 1);
-      const bid = String(m.branch_id || '').trim();
       const pKey = String(m.product_id || m.sku || m.model || m.product_name || '').trim().toUpperCase();
       const itemEntry = {
         code: String(m.sku || '').trim(),
@@ -1341,6 +1362,260 @@
       .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(b.swNo || '').localeCompare(String(a.swNo || '')));
   }
 
+  function applyLiveInventorySnapshot(inventory, allDeliveries, invLive, options = {}) {
+    const safeInv = inventory && typeof inventory === 'object' ? inventory : { branches: [], items: [], summary: {} };
+    const safeDelivs = Array.isArray(allDeliveries) ? allDeliveries : [];
+    const invSyncedAt = String(invLive?.syncedAt || '').trim();
+    const baseSyncedAt = String(options?.baseSyncedAt || '').trim();
+    if (!invLive || typeof invLive !== 'object' || !invSyncedAt) {
+      return { applied: false, reason: 'missing_live', changed: false, deliverablesChanged: false, updatedCells: 0, addedSkus: 0, inventory: safeInv, allDeliveries: safeDelivs };
+    }
+    if (baseSyncedAt && invSyncedAt < baseSyncedAt) {
+      return { applied: false, reason: 'stale_worker_snapshot', changed: false, deliverablesChanged: false, updatedCells: 0, addedSkus: 0, inventory: safeInv, allDeliveries: safeDelivs };
+    }
+
+    const defaultBranches = [
+      { id: 'br-molave', name: 'Molave', code: 'MOLAVE', cash_discount_pct: 5, is_active: 1 },
+      { id: 'br-tambulig', name: 'Tambulig', code: 'TAMBULIG', cash_discount_pct: 5, is_active: 1 },
+      { id: 'br-bonifacio', name: 'Bonifacio', code: 'BONIFACIO', cash_discount_pct: 3, is_active: 1 },
+    ];
+    const branches = Array.isArray(safeInv.branches) && safeInv.branches.length ? safeInv.branches : defaultBranches;
+    const branchesOkSet = new Set(Array.isArray(invLive.branchesOk) ? invLive.branchesOk : []);
+    const nextItems = (Array.isArray(safeInv.items) ? safeInv.items : []).map((it) => ({
+      ...it,
+      byBranch: { ...(it.byBranch || {}) },
+    }));
+
+    const exactMap = new Map();
+    const noSpaceMap = new Map();
+    const alnumMap = new Map();
+    const registerItemCodes = (it) => {
+      const tokens = [
+        String(it?.sku || '').trim(),
+        ...String(it?.website_codes || '').split(',').map((s) => s.trim()),
+      ].filter(Boolean);
+      for (const tok of tokens) {
+        const up = tok.toUpperCase();
+        const ns = up.replace(/\s+/g, '');
+        const al = up.replace(/[^A-Z0-9]/g, '');
+        if (!exactMap.has(up)) exactMap.set(up, it);
+        if (ns && !noSpaceMap.has(ns)) noSpaceMap.set(ns, it);
+        if (al && !alnumMap.has(al)) alnumMap.set(al, it);
+      }
+    };
+    for (const it of nextItems) registerItemCodes(it);
+
+    const findByCode = (rawCode) => {
+      const up = String(rawCode || '').trim().toUpperCase();
+      if (!up) return null;
+      return (
+        exactMap.get(up) ||
+        noSpaceMap.get(up.replace(/\s+/g, '')) ||
+        alnumMap.get(up.replace(/[^A-Z0-9]/g, '')) ||
+        null
+      );
+    };
+
+    const PHONE_CATS = new Set(['CELLPHONES', 'REPO', 'KEYPAD CELLPHONES']);
+    let addedSkus = 0;
+    let updatedCells = 0;
+    let changed = false;
+
+    for (const b of branches) {
+      if (!branchesOkSet.has(b.id)) continue;
+      const rows = Array.isArray(invLive.stockedByBranch?.[b.id]) ? invLive.stockedByBranch[b.id] : [];
+      const qtyByProdId = new Map();
+      const priceByProdId = new Map();
+
+      for (const r of rows) {
+        const codeRaw = String(r?.code || '').trim();
+        if (!codeRaw) continue;
+        let prod = findByCode(codeRaw);
+        const q = Math.max(0, Math.round(Number(r?.qty) || 0));
+        const uPrice = Number(r?.price) || 0;
+        if (!prod && (q > 0 || uPrice > 0) && r?.name) {
+          const al = codeRaw.toUpperCase().replace(/[^A-Z0-9]/g, '') || String(nextItems.length + 1);
+          const cleanName = String(r.name || codeRaw).trim();
+          const catRaw = String(r.category || '').trim();
+          const pType = PHONE_CATS.has(catRaw.toUpperCase()) ? 'Cellphones' : 'Accessories';
+          const brandGuess = cleanName.split(/\s+/)[0] || 'OTHER';
+          const modelGuess = cleanName.toLowerCase().startsWith(brandGuess.toLowerCase() + ' ')
+            ? cleanName.slice(brandGuess.length).trim()
+            : cleanName;
+          const byBranchInit = {};
+          for (const br of branches) {
+            const dr = (Number(br.cash_discount_pct) || 0) / 100;
+            byBranchInit[br.id] = {
+              qtyOnHand: 0,
+              qtyReserved: 0,
+              qtyAvailable: 0,
+              reorderPoint: 2,
+              maxStock: 6,
+              cashUnitPrice: Math.round(uPrice * (1 - dr)),
+              potentialCashSales: 0,
+              status: 'OUT',
+              updatedAt: invSyncedAt,
+            };
+          }
+          prod = {
+            id: `portal-${al}`,
+            sku: codeRaw,
+            website_codes: codeRaw,
+            brand: brandGuess,
+            model: modelGuess || cleanName,
+            name: cleanName,
+            category: catRaw || pType,
+            product_type: pType,
+            unit: 'pc',
+            cost_price: 0,
+            base_price: uPrice,
+            lifecycle_status: 'Active',
+            imageUrl: pType === 'Cellphones' ? '/img/cat-phone.png' : '/img/cat-accessory.png',
+            imageUrls: [pType === 'Cellphones' ? '/img/cat-phone.png' : '/img/cat-accessory.png'],
+            totalOnHand: 0,
+            totalAvailable: 0,
+            stockValue: 0,
+            byBranch: byBranchInit,
+          };
+          nextItems.push(prod);
+          registerItemCodes(prod);
+          addedSkus++;
+          changed = true;
+        }
+        if (!prod) continue;
+        qtyByProdId.set(prod.id, (qtyByProdId.get(prod.id) || 0) + q);
+        if (uPrice > 0 && (q > 0 || !(Number(priceByProdId.get(prod.id)) > 0))) {
+          priceByProdId.set(prod.id, uPrice);
+        }
+      }
+
+      const discountRate = (Number(b.cash_discount_pct) || 0) / 100;
+      for (const item of nextItems) {
+        const prevCell = item.byBranch?.[b.id] || {};
+        const nextOnHand = qtyByProdId.has(item.id) ? qtyByProdId.get(item.id) : 0;
+        const qtyReserved = Math.max(0, Number(prevCell.qtyReserved) || 0);
+        const nextAvail = Math.max(0, nextOnHand - qtyReserved);
+        const unitPrice = priceByProdId.get(item.id) || Number(item.base_price) || 0;
+        if (priceByProdId.has(item.id) && nextOnHand > 0 && unitPrice > 0) {
+          item.base_price = unitPrice;
+        }
+        const reorderPoint = Number(prevCell.reorderPoint ?? 2);
+        const maxStock = Number(prevCell.maxStock ?? 6);
+        const cashUnitPrice = Math.round(unitPrice * (1 - discountRate));
+        const potentialCashSales = nextAvail * cashUnitPrice;
+
+        let isLow = false;
+        if ((item.lifecycle_status || 'Active') === 'Active') {
+          if (unitPrice > 0 && unitPrice < 10000) isLow = nextAvail > 0 && nextAvail <= (b.name === 'Molave' ? 2 : 1);
+          else if (unitPrice >= 10000 && unitPrice < 20000) isLow = nextAvail > 0 && nextAvail <= 2;
+        }
+        let status = 'HEALTHY';
+        if (nextAvail === 0) status = 'OUT';
+        else if (isLow || nextAvail <= reorderPoint) status = 'LOW';
+
+        if (Number(prevCell.qtyOnHand || 0) !== nextOnHand || Number(prevCell.qtyAvailable || 0) !== nextAvail) {
+          updatedCells++;
+          changed = true;
+        }
+
+        item.byBranch[b.id] = {
+          qtyOnHand: nextOnHand,
+          qtyReserved,
+          qtyAvailable: nextAvail,
+          reorderPoint,
+          maxStock,
+          cashUnitPrice,
+          potentialCashSales,
+          status,
+          updatedAt: invSyncedAt,
+        };
+      }
+    }
+
+    let totalStockValue = 0;
+    let lowStockCount = 0;
+    let outOfStockCount = 0;
+    for (const item of nextItems) {
+      let totalOnHand = 0;
+      let totalAvailable = 0;
+      for (const b of branches) {
+        const c = item.byBranch?.[b.id];
+        if (!c) continue;
+        totalOnHand += Number(c.qtyOnHand) || 0;
+        totalAvailable += Number(c.qtyAvailable) || 0;
+        if (c.status === 'OUT') outOfStockCount++;
+        else if (c.status === 'LOW') lowStockCount++;
+      }
+      item.totalOnHand = totalOnHand;
+      item.totalAvailable = totalAvailable;
+      item.stockValue = Number((totalOnHand * (Number(item.cost_price) || 0)).toFixed(2));
+      totalStockValue += item.stockValue;
+    }
+
+    const delivKey = (d) => String(Number(d?.portalDeliveryId || d?.id) || d?.deliveryNo || '');
+    const delivMap = new Map();
+    for (const d of safeDelivs) {
+      const k = delivKey(d);
+      if (k) delivMap.set(k, d);
+    }
+    let deliverablesChanged = false;
+    for (const ld of Array.isArray(invLive.deliveries) ? invLive.deliveries : []) {
+      const k = delivKey(ld);
+      if (!k) continue;
+      const prevD = delivMap.get(k);
+      const mappedItems = (Array.isArray(ld.items) && ld.items.length ? ld.items : (prevD?.items || [])).map((it) => {
+        const matched = it.productId ? null : findByCode(it.code);
+        return {
+          ...it,
+          productId: it.productId || matched?.id || '',
+        };
+      });
+      const mergedD = {
+        ...(prevD || {}),
+        ...ld,
+        totalDeliveredQty: ld.totalDeliveredQty || prevD?.totalDeliveredQty || 0,
+        totalReceivedQty: ld.totalReceivedQty ?? prevD?.totalReceivedQty ?? 0,
+        totalAmount: ld.totalAmount || prevD?.totalAmount || 0,
+        items: mappedItems,
+      };
+      if (
+        !prevD ||
+        String(prevD.status || '').toUpperCase() !== String(mergedD.status || '').toUpperCase() ||
+        Number(prevD.totalReceivedQty || 0) !== Number(mergedD.totalReceivedQty || 0) ||
+        (prevD.items?.length || 0) !== mappedItems.length
+      ) {
+        deliveriesChanged = true;
+        changed = true;
+      }
+      delivMap.set(k, mergedD);
+    }
+    const mergedDeliveries = [...delivMap.values()]
+      .sort((a, b) => String(b.deliveryDate || '').localeCompare(String(a.deliveryDate || '')) || (Number(b.portalDeliveryId || 0) - Number(a.portalDeliveryId || 0)))
+      .slice(0, 80);
+
+    return {
+      applied: true,
+      changed,
+      deliveriesChanged,
+      updatedCells,
+      addedSkus,
+      syncedAt: invSyncedAt,
+      inventory: {
+        branches,
+        items: nextItems,
+        summary: {
+          ...(safeInv.summary || {}),
+          totalSkus: nextItems.length,
+          activeBranches: branches.length,
+          totalStockValue: Number(totalStockValue.toFixed(2)),
+          lowStockCount,
+          outOfStockCount,
+        },
+      },
+      allDeliveries: mergedDeliveries,
+    };
+  }
+
   return {
     roundToNearest50,
     suggestedDownPayment,
@@ -1370,5 +1645,6 @@
     computeDemandSafeStockSwaps,
     buildWebStockSwapsFromMovements,
     reconcileStockSwapsWithWebAb,
+    applyLiveInventorySnapshot,
   };
 });

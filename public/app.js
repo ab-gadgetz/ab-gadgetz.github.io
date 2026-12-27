@@ -324,6 +324,10 @@ let workerLivePromise = null;
 let workerRecCache = null;
 let workerRecFetchedAt = 0;
 let workerRecPromise = null;
+let workerInvCache = null;
+let workerInvFetchedAt = 0;
+let workerInvPromise = null;
+let workerInvUnavailableUntil = 0;
 let workerFollowupsCache = null;
 let workerFollowupsFetchedAt = 0;
 let workerQuotasCache = null;
@@ -357,6 +361,18 @@ function readCachedWorkerRec() {
     const cached = JSON.parse(localStorage.getItem('ab_worker_rec_v1') || 'null');
     if (cached && cached.syncedAt) {
       workerRecCache = cached;
+      return cached;
+    }
+  } catch {}
+  return null;
+}
+
+function readCachedWorkerInv() {
+  if (workerInvCache && workerInvCache.syncedAt) return workerInvCache;
+  try {
+    const cached = JSON.parse(localStorage.getItem('ab_worker_inv_v1') || 'null');
+    if (cached && cached.syncedAt) {
+      workerInvCache = cached;
       return cached;
     }
   } catch {}
@@ -446,6 +462,35 @@ async function fetchWorkerLiveReceivables(force = false) {
       if (workerRecPromise === p) workerRecPromise = null;
     });
   if (!force) workerRecPromise = p;
+  return p;
+}
+
+async function fetchWorkerLiveInventory(force = false) {
+  if (!force && workerInvUnavailableUntil > Date.now()) return readCachedWorkerInv();
+  if (!force && workerInvCache && Date.now() - workerInvFetchedAt < 15000) return workerInvCache;
+  if (!force && workerInvPromise) return workerInvPromise;
+  const qs = force ? `?force=1&_=${Date.now()}` : `?_=${Date.now()}`;
+  const p = fetchWorkerJson(`/api/live/inventory${qs}`, {}, 16000)
+    .then((data) => {
+      if (data && data.syncedAt) {
+        workerInvUnavailableUntil = 0;
+        workerInvCache = data;
+        workerInvFetchedAt = Date.now();
+        try { localStorage.setItem('ab_worker_inv_v1', JSON.stringify(data)); } catch {}
+      }
+      return workerInvCache || data;
+    })
+    .catch((err) => {
+      if (/HTTP 404/i.test(String(err?.message || ''))) {
+        workerInvUnavailableUntil = Date.now() + 60000;
+      }
+      if (workerInvCache) return workerInvCache;
+      return readCachedWorkerInv();
+    })
+    .finally(() => {
+      if (workerInvPromise === p) workerInvPromise = null;
+    });
+  if (!force) workerInvPromise = p;
   return p;
 }
 
@@ -1090,6 +1135,45 @@ function applyWorkerLiveToBundle(bundle, live) {
   return bundle;
 }
 
+function applyWorkerInventoryToBundle(bundle, invLive) {
+  if (!bundle || !invLive || !invLive.syncedAt) return { applied: false, changed: false, deliverablesChanged: false };
+  bundle._workerInv = invLive;
+  if (!bundle.inventory?.items?.length && !Array.isArray(bundle.allDeliveries)) {
+    return { applied: false, changed: false, deliverablesChanged: false };
+  }
+  const baseInvTs = String(bundle._invSyncedAt || bundle._baseSyncedAt || '');
+  const liveSyncedAt = String(invLive.syncedAt || '');
+  if (baseInvTs && liveSyncedAt && liveSyncedAt < baseInvTs) {
+    return { applied: false, changed: false, deliverablesChanged: false };
+  }
+  if (!window.ABMathCore || typeof window.ABMathCore.applyLiveInventorySnapshot !== 'function') {
+    return { applied: false, changed: false, deliverablesChanged: false };
+  }
+  const res = window.ABMathCore.applyLiveInventorySnapshot(bundle.inventory, bundle.allDeliveries, invLive, { baseSyncedAt: baseInvTs });
+  if (!res?.applied) return res || { applied: false, changed: false, deliverablesChanged: false };
+
+  bundle.inventory = res.inventory;
+  bundle.allDeliveries = res.allDeliveries;
+  bundle._invSyncedAt = liveSyncedAt;
+  bundle._workerInvApplied = true;
+  if (!bundle.syncedAt || liveSyncedAt >= String(bundle.syncedAt)) {
+    bundle.syncedAt = liveSyncedAt;
+    bundle.liveSynced = true;
+    bundle._workerApplied = true;
+  }
+  if (ghBundleCache === bundle) {
+    if (state.inventory) {
+      state.inventory = bundle.inventory;
+      state._invLoadedAt = Date.now();
+    }
+    if (Array.isArray(bundle.allDeliveries)) {
+      state.abDeliveries = bundle.allDeliveries;
+    }
+    if (res.changed) state._catalogCache = null;
+  }
+  return res;
+}
+
 const PORTAL_JSON_CACHE = 'ab-portal-v2';
 let oldPortalCacheCleared = false;
 
@@ -1112,13 +1196,13 @@ async function fetchJsonWithCache(pathUrl, force = false, { onRevalidate = null 
       if (cachedRes) {
         const cachedData = await cachedRes.json();
         const cachedAt = Number(cachedRes.headers.get('x-ab-cached-at')) || 0;
-        if (Date.now() - cachedAt < 60000) {
+        if (Date.now() - cachedAt < 15000) {
           return cachedData;
         }
         staleCachedData = cachedData;
         // Stale-while-revalidate: return cached JSON immediately, refresh Cache Storage, and notify caller if newer build arrived
         const lastReval = ghJsonRevalidateTs.get(pathUrl) || 0;
-        if (Date.now() - lastReval > 30000) {
+        if (Date.now() - lastReval > 15000) {
           ghJsonRevalidateTs.set(pathUrl, Date.now());
           fetch(`${pathUrl}?v=${Date.now()}`, { cache: 'no-store' })
             .then((r) => (r.ok ? r.text() : null))
@@ -1156,7 +1240,7 @@ async function fetchJsonWithCache(pathUrl, force = false, { onRevalidate = null 
 }
 
 async function getGhBundle(force = false) {
-  if (!force && ghBundleCache && Date.now() - ghBundleFetchedAt < 300000) return ghBundleCache;
+  if (!force && ghBundleCache && Date.now() - ghBundleFetchedAt < 45000) return ghBundleCache;
   if (!force && ghBundlePromise) return ghBundlePromise;
   const isStaffPortal = window.AB_PORTAL_MODE === 'staff' || (state.userRole && state.userRole !== 'ADMIN');
   const primaryUrl = isStaffPortal ? '../data/staff-bundle.json' : '../data/core-bundle.json';
@@ -1176,9 +1260,10 @@ async function getGhBundle(force = false) {
     ghBundlePromise = Promise.all([
       fetchJsonWithCache(primaryUrl, true).catch(() => fetchJsonWithCache('../data/admin-bundle.json', true)),
       fetchWorkerLiveCashflow(true).catch(() => null),
+      fetchWorkerLiveInventory(true).catch(() => null),
       fetchWorkerState('preorder_units', true).catch(() => null),
     ])
-      .then(([data, workerLive, workerPo]) => {
+      .then(([data, workerLive, workerInv, workerPo]) => {
         if (data) data._baseSyncedAt = data.inventorySyncedAt || data.syncedAt || '';
         ghBundleCache = data;
         ghBundleFetchedAt = Date.now();
@@ -1189,6 +1274,7 @@ async function getGhBundle(force = false) {
           ghBundleCache._forceChunkSet = new Set(['inventory', 'movements', 'transactions', 'expenses', 'history-installments']);
         }
         if (workerLive) applyWorkerLiveToBundle(ghBundleCache, workerLive);
+        if (workerInv && ghBundleCache) applyWorkerInventoryToBundle(ghBundleCache, workerInv);
         applyWorkerPreOrder(ghBundleCache, workerPo);
         return ghBundleCache;
       })
@@ -1210,11 +1296,13 @@ async function getGhBundle(force = false) {
     freshCore._forceChunkSet = new Set(['inventory', 'movements', 'transactions', 'expenses', 'history-installments']);
     const prevWorkerLive = ghBundleCache?._workerLive || readCachedWorkerLive();
     const prevWorkerRec = ghBundleCache?._workerRec || readCachedWorkerRec();
+    const prevWorkerInv = ghBundleCache?._workerInv || readCachedWorkerInv();
     ghBundleCache = freshCore;
     ghBundleFetchedAt = Date.now();
     ghChunkCache.clear();
     if (prevWorkerLive) applyWorkerLiveToBundle(ghBundleCache, prevWorkerLive);
     if (prevWorkerRec) applyWorkerReceivablesToBundle(ghBundleCache, prevWorkerRec);
+    if (prevWorkerInv) applyWorkerInventoryToBundle(ghBundleCache, prevWorkerInv);
     state._invLoadedAt = 0;
     state._quotasLoadedAt = 0;
     state._recLoadedAt = 0;
@@ -1242,8 +1330,11 @@ async function getGhBundle(force = false) {
       if (cachedLive) applyWorkerLiveToBundle(ghBundleCache, cachedLive);
       const cachedRec = readCachedWorkerRec();
       if (cachedRec) applyWorkerReceivablesToBundle(ghBundleCache, cachedRec);
+      const cachedInv = readCachedWorkerInv();
+      if (cachedInv) applyWorkerInventoryToBundle(ghBundleCache, cachedInv);
 
       const prevLiveTs = cachedLive?.syncedAt || '';
+      const prevInvTs = cachedInv?.syncedAt || '';
       fetchWorkerLiveCashflow(false)
         .then((workerLive) => {
           if (workerLive?.syncedAt && workerLive.syncedAt !== prevLiveTs && ghBundleCache) {
@@ -1251,6 +1342,25 @@ async function getGhBundle(force = false) {
             state.salesFullCache = null;
             state._quotasLoadedAt = 0;
             scheduleActiveTabSoftRefresh(['sales', 'cashflow', 'finance', 'quotas', 'activity']);
+          }
+        })
+        .catch(() => {});
+      fetchWorkerLiveInventory(false)
+        .then((workerInv) => {
+          if (workerInv?.syncedAt && workerInv.syncedAt !== prevInvTs && ghBundleCache) {
+            const invRes = applyWorkerInventoryToBundle(ghBundleCache, workerInv);
+            if (invRes?.changed || invRes?.applied) {
+              if (state.inventory) {
+                state.inventory = ghBundleCache.inventory;
+                state._invLoadedAt = Date.now();
+              }
+              state._catalogCache = null;
+              populateSelects();
+              renderAdminActionAlerts();
+              if (invRes.changed) {
+                scheduleActiveTabSoftRefresh(['inventory', 'catalogs', 'websiteStock', 'activity', 'stockswap']);
+              }
+            }
           }
         })
         .catch(() => {});
@@ -1307,8 +1417,11 @@ async function ensureGhChunk(bundle, kind) {
         bundle._invSyncedAt = freshTs || bundle._invSyncedAt;
         if (fresh.catalogRules) bundle.catalogRules = fresh.catalogRules;
         if (fresh.abSupplierCatalog) bundle.abSupplierCatalog = fresh.abSupplierCatalog;
+        const workerInv = bundle._workerInv || readCachedWorkerInv();
+        if (workerInv) applyWorkerInventoryToBundle(bundle, workerInv);
         if (ghBundleCache === bundle) {
-          state._invLoadedAt = 0;
+          state.inventory = bundle.inventory;
+          state._invLoadedAt = Date.now();
           state._catalogCache = null;
           scheduleActiveTabSoftRefresh(['inventory', 'catalogs']);
         }
@@ -1318,6 +1431,8 @@ async function ensureGhChunk(bundle, kind) {
     if (d?.inventory) bundle.inventory = d.inventory;
     if (d?.catalogRules) bundle.catalogRules = d.catalogRules;
     if (d?.abSupplierCatalog) bundle.abSupplierCatalog = d.abSupplierCatalog;
+    const activeWorkerInv = bundle._workerInv || readCachedWorkerInv();
+    if (activeWorkerInv) applyWorkerInventoryToBundle(bundle, activeWorkerInv);
     const applyWorkerPhotos = (workerPhotos) => {
       if (!workerPhotos?.photos) return false;
       bundle._workerPhotos = workerPhotos.photos;
@@ -2212,6 +2327,8 @@ async function staticGhApi(url, opts = {}) {
     updateSyncPill({ ...(state.syncState || {}), isSyncing: true });
     workerLiveFetchedAt = 0;
     workerRecFetchedAt = 0;
+    workerInvFetchedAt = 0;
+    workerInvUnavailableUntil = 0;
     workerFollowupsFetchedAt = 0;
     workerQuotasFetchedAt = 0;
     workerPhotosFetchedAt = 0;
@@ -2221,11 +2338,23 @@ async function staticGhApi(url, opts = {}) {
     state._recLoadedAt = 0;
     state._catalogCache = null;
     syncFinancialCloudStores(true).catch(() => {});
-    const [b, rec] = await Promise.all([
+    const [b, rec, invLive] = await Promise.all([
       getGhBundle(true),
       fetchWorkerLiveReceivables(true).catch(() => null),
+      fetchWorkerLiveInventory(true).catch(() => null),
     ]);
     if (b && rec) applyWorkerReceivablesToBundle(b, rec);
+    if (b) {
+      await ensureGhChunk(b, 'inventory').catch(() => {});
+      if (invLive) applyWorkerInventoryToBundle(b, invLive);
+      if (b.inventory) {
+        state.inventory = b.inventory;
+        state._invLoadedAt = Date.now();
+      }
+      if (Array.isArray(b.allDeliveries)) {
+        state.abDeliveries = b.allDeliveries;
+      }
+    }
     state.salesFullCache = null;
     updateSyncPill({
       running: false,
@@ -2618,6 +2747,26 @@ async function staticGhApi(url, opts = {}) {
   }
   if (pathname === '/api/inventory') {
     await ensureGhChunk(bundle, 'inventory');
+    const cachedInv = bundle._workerInv || readCachedWorkerInv();
+    if (cachedInv && (!bundle._workerInvApplied || String(cachedInv.syncedAt || '') > String(bundle._invSyncedAt || ''))) {
+      applyWorkerInventoryToBundle(bundle, cachedInv);
+    }
+    if (!workerInvFetchedAt || (Date.now() - workerInvFetchedAt > 15000)) {
+      fetchWorkerLiveInventory(false)
+        .then((invLive) => {
+          if (!invLive?.syncedAt) return;
+          const res = applyWorkerInventoryToBundle(bundle, invLive);
+          if (res?.changed) {
+            state.inventory = bundle.inventory;
+            state._invLoadedAt = Date.now();
+            state._catalogCache = null;
+            populateSelects();
+            renderAdminActionAlerts();
+            if (state.activeTab === 'inventory' && typeof renderInventory === 'function') renderInventory();
+          }
+        })
+        .catch(() => {});
+    }
     if (bundle.allDeposits === undefined || !bundle._workerRecApplied) {
       fetchWorkerLiveReceivables(false)
         .then((rec) => {
@@ -3143,7 +3292,7 @@ async function saveProductSupplierCosts(productId, { costAb, costAk, costOnline 
 }
 
 async function loadInventory(forceRefresh = false) {
-  const fresh = !forceRefresh && state.inventory && Date.now() - (state._invLoadedAt || 0) < 300000;
+  const fresh = !forceRefresh && state.inventory && Date.now() - (state._invLoadedAt || 0) < 20000;
   if (!fresh) {
     state.inventory = await api('/api/inventory');
     state._invLoadedAt = Date.now();
@@ -6624,10 +6773,14 @@ function markLocalPoDeleted(poId) {
   } catch {}
 }
 
-async function loadAbDeliveries() {
+async function loadAbDeliveries(forceLive = false) {
   if (IS_STATIC_GH) {
     try {
       const b = await getGhBundle();
+      if (forceLive || !workerInvFetchedAt || (Date.now() - workerInvFetchedAt > 15000)) {
+        const invLive = await fetchWorkerLiveInventory(forceLive).catch(() => null);
+        if (b && invLive) applyWorkerInventoryToBundle(b, invLive);
+      }
       state.abDeliveries = Array.isArray(b?.allDeliveries) ? b.allDeliveries : [];
     } catch {
       state.abDeliveries = [];
@@ -23934,17 +24087,29 @@ let eventSource = null;
 // SSE live updates (only refresh active tab when actual changes occur)
 function connectEvents() {
   if (IS_STATIC_GH) {
-    const pullLatestStatic = async (forceBundle = false) => {
+    const pullLatestStatic = async (forceBundle = false, { forceInventoryIfStale = false } = {}) => {
       try {
         const prevBaseTs = ghBundleCache?._baseSyncedAt || ghBundleCache?.syncedAt || '';
-        const shouldReloadBundle = forceBundle || !ghBundleCache || (Date.now() - ghBundleFetchedAt > 300000);
+        const shouldReloadBundle = forceBundle || !ghBundleCache || (Date.now() - ghBundleFetchedAt > 90000);
         let b;
+        let invChanged = false;
+        let delivChanged = false;
         if (shouldReloadBundle) {
           b = await getGhBundle(true);
         } else {
           b = ghBundleCache;
-          const live = await fetchWorkerLiveCashflow(false).catch(() => null);
+          const forceInvNow = Boolean(forceInventoryIfStale && (!workerInvFetchedAt || Date.now() - workerInvFetchedAt > 6000));
+          const [live, invLive] = await Promise.all([
+            fetchWorkerLiveCashflow(false).catch(() => null),
+            fetchWorkerLiveInventory(forceInvNow).catch(() => null),
+          ]);
           if (live) applyWorkerLiveToBundle(b, live);
+          if (invLive && b) {
+            await ensureGhChunk(b, 'inventory').catch(() => {});
+            const invRes = applyWorkerInventoryToBundle(b, invLive);
+            invChanged = Boolean(invRes?.changed);
+            delivChanged = Boolean(invRes?.deliveriesChanged);
+          }
         }
         updateSyncPill({
           running: false,
@@ -23971,17 +24136,34 @@ function connectEvents() {
           }).catch(() => {});
         }
         const curBaseTs = b?._baseSyncedAt || b?.syncedAt || '';
-        if ((curBaseTs && prevBaseTs && curBaseTs !== prevBaseTs) || followupsChanged) {
+        const baseChanged = Boolean(curBaseTs && prevBaseTs && curBaseTs !== prevBaseTs);
+        if (baseChanged || followupsChanged || invChanged || delivChanged) {
           state.salesFullCache = null;
-          state._invLoadedAt = 0;
-          state._quotasLoadedAt = 0;
-          state._recLoadedAt = 0;
           state._catalogCache = null;
-          if (b) {
-            b._forceReloadChunks = true;
-            b._forceChunkSet = new Set(['inventory', 'movements', 'transactions', 'expenses', 'history-installments']);
+          if (baseChanged) {
+            state._invLoadedAt = 0;
+            state._quotasLoadedAt = 0;
+            state._recLoadedAt = 0;
+            if (b) {
+              b._forceReloadChunks = true;
+              b._forceChunkSet = new Set(['inventory', 'movements', 'transactions', 'expenses', 'history-installments']);
+            }
           }
-          await refreshActiveTab();
+          if (b?.inventory && (invChanged || baseChanged)) {
+            state.inventory = b.inventory;
+            state._invLoadedAt = Date.now();
+            populateSelects();
+          }
+          if (Array.isArray(b?.allDeliveries)) {
+            state.abDeliveries = b.allDeliveries;
+          }
+          renderAdminActionAlerts();
+          const editingOrder = Boolean(document.activeElement?.closest('#savedOrderInlineEditor, #pasteOrderBox'));
+          if (baseChanged || followupsChanged || !editingOrder) {
+            await refreshActiveTab();
+          } else if (state.activeTab === 'inventory' && typeof renderInventory === 'function') {
+            renderInventory();
+          }
         }
         if (state.userRole === 'ADMIN') syncAutoFolderBackupIfReady(false).catch(() => {});
       } catch {}
@@ -23991,8 +24173,8 @@ function connectEvents() {
     if (!state.ghVisListener) {
       state.ghVisListener = true;
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && Date.now() - workerLiveFetchedAt > 45000) {
-          pullLatestStatic(false);
+        if (!document.hidden && (Date.now() - workerInvFetchedAt > 6000 || Date.now() - workerLiveFetchedAt > 45000)) {
+          pullLatestStatic(false, { forceInventoryIfStale: true });
           flushOfflineSyncQueue().catch(() => {});
         }
       });
