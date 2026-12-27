@@ -1,5 +1,5 @@
 {
- "updatedAt": "2026-12-27T02:33:32.440Z",
+ "updatedAt": "2026-12-27T02:34:00.263Z",
  "orders": [
   {
    "id": "PO-PH-20261227-01",
@@ -157,7 +157,7 @@
      "abDeliveryNo": "",
      "abReportedQty": null,
      "isExtraItem": false,
-     "previewUseAbMain": false,
+     "previewUseAbMain": true,
      "previewSrp": null
     },
     {
@@ -441,7 +441,7 @@
    "qtyVariance": -36,
    "costVariance": -332051.5,
    "createdAt": "2026-12-27T02:01:45.036Z",
-   "updatedAt": "2026-12-27T02:33:30.939Z",
+   "updatedAt": "2026-12-27T02:33:58.748Z",
    "previewFormat": {
     "v": 1,
     "includeCost": true,
@@ -455,6 +455,14 @@
     ],
     "showAbPicker": true,
     "itemOverrides": {
+     "prd-3::a&k": {
+      "useAbMain": true,
+      "previewSrp": null
+     },
+     "name::infinix hot 70 4/128gb::a&k": {
+      "useAbMain": true,
+      "previewSrp": null
+     },
      "prd-3::online purchase": {
       "useAbMain": true,
       "previewSrp": null
@@ -488,7 +496,7 @@
       "previewSrp": 12590
      }
     },
-    "savedAt": "2026-12-27T02:33:30.939Z"
+    "savedAt": "2026-12-27T02:33:58.748Z"
    }
   }
  ]
