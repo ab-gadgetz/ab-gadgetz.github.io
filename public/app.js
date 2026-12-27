@@ -1239,7 +1239,8 @@ async function fetchJsonWithCache(pathUrl, force = false, { onRevalidate = null 
   }
 }
 
-async function getGhBundle(force = false) {
+async function getGhBundle(force = false, opts = {}) {
+  const forceWorker = opts.forceWorker !== undefined ? Boolean(opts.forceWorker) : force;
   if (!force && ghBundleCache && Date.now() - ghBundleFetchedAt < 45000) return ghBundleCache;
   if (!force && ghBundlePromise) return ghBundlePromise;
   const isStaffPortal = window.AB_PORTAL_MODE === 'staff' || (state.userRole && state.userRole !== 'ADMIN');
@@ -1259,9 +1260,9 @@ async function getGhBundle(force = false) {
   if (force) {
     ghBundlePromise = Promise.all([
       fetchJsonWithCache(primaryUrl, true).catch(() => fetchJsonWithCache('../data/admin-bundle.json', true)),
-      fetchWorkerLiveCashflow(true).catch(() => null),
-      fetchWorkerLiveInventory(true).catch(() => null),
-      fetchWorkerState('preorder_units', true).catch(() => null),
+      fetchWorkerLiveCashflow(forceWorker).catch(() => null),
+      fetchWorkerLiveInventory(forceWorker).catch(() => null),
+      fetchWorkerState('preorder_units', forceWorker).catch(() => null),
     ])
       .then(([data, workerLive, workerInv, workerPo]) => {
         if (data) data._baseSyncedAt = data.inventorySyncedAt || data.syncedAt || '';
@@ -24271,7 +24272,7 @@ function connectEvents() {
         let invChanged = false;
         let delivChanged = false;
         if (shouldReloadBundle) {
-          b = await getGhBundle(true);
+          b = await getGhBundle(true, { forceWorker: Boolean(forceBundle) });
         } else {
           b = ghBundleCache;
           const forceInvNow = Boolean(forceInventoryIfStale && (!workerInvFetchedAt || Date.now() - workerInvFetchedAt > 6000));
