@@ -1734,6 +1734,168 @@
     return updatedCount;
   }
 
+  /**
+   * Parse the combined Unit / Account cell from Web AB's /panel/installments table,
+   * stripping leftover HTML comments and supporting Account / Acct / Installment prefixes.
+   */
+  function parseInstallmentCell(rawCell) {
+    const clean = String(rawCell || '')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/-->/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const acctMatch = clean.match(/(?:Account|Acct|Installment)\s*#?\s*:\s*(.+)$/i);
+    const acctNo = (acctMatch?.[1] || '').replace(/\s+/g, ' ').trim();
+    const unitClean = clean.replace(/\s*(?:Account|Acct|Installment)\s*#?\s*:[\s\S]*$/i, '').trim();
+    return { unitClean, acctNo };
+  }
+
+  /**
+   * Enrich /panel/franchise/installments rows using /panel/installments rows and recover
+   * any open contract omitted by franchise/installments, without blocking reused account_nos.
+   */
+  function reconcileInstallmentsWithList({ liveInstallments = [], listRows = [], branchNames = {} } = {}) {
+    const instArr = Array.isArray(liveInstallments) ? liveInstallments : [];
+    const rows = Array.isArray(listRows) ? listRows : [];
+    const CLOSED_RE = /^(paid|fully paid|closed|canceled|cancelled|void|repo)$/i;
+    const isRowOpen = (r) => Number(r?.bal) > 0 && !CLOSED_RE.test(String(r?.st || '').trim());
+    const normUnit = (s) => String(s || '').replace(/\s+/g, ' ').trim().toUpperCase();
+    const compactUnit = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]+/g, '');
+
+    const matchedIdx = new Set();
+    const instPool = new Map();
+    instArr.forEach((inst, idx) => {
+      const k = `${inst.branch_id}::${String(inst.sale_date || '').slice(0, 10)}::${Math.round(Number(inst.monthly) || 0)}`;
+      if (!instPool.has(k)) instPool.set(k, []);
+      instPool.get(k).push(idx);
+    });
+
+    // Prioritize open contracts ahead of closed/canceled rows so same-date/monthly collisions
+    // claim the open slot cleanly first.
+    const sortedRows = [...rows].sort((a, b) => Number(isRowOpen(b)) - Number(isRowOpen(a)));
+
+    const matchKeyOf = (row, useCompact) => {
+      const k = `${row.branchId}::${row.saleDate}::${Math.round(Number(row.mon) || 0)}`;
+      const candidates = instPool.get(k) || [];
+      const rowU = useCompact ? compactUnit(row.unitClean) : normUnit(row.unitClean);
+      return candidates.find((idx) => {
+        if (matchedIdx.has(idx)) return false;
+        const candU = useCompact ? compactUnit(instArr[idx].unit) : normUnit(instArr[idx].unit);
+        return rowU && candU === rowU;
+      });
+    };
+
+    const assignRow = (idx, row) => {
+      matchedIdx.add(idx);
+      instArr[idx].account_no = row.acctNo || '';
+      instArr[idx].customer_name = row.custName || '';
+      instArr[idx].balance = Number(row.bal) || 0;
+      instArr[idx].status = String(row.st || '').trim().toLowerCase();
+      instArr[idx].contact_no = row.ph || '';
+    };
+
+    const step1Unmatched = [];
+    for (const row of sortedRows) {
+      let pickIdx = matchKeyOf(row, false);
+      if (pickIdx === undefined) pickIdx = matchKeyOf(row, true);
+      if (pickIdx !== undefined) assignRow(pickIdx, row);
+      else step1Unmatched.push(row);
+    }
+
+    const unmatchedInstRows = [];
+    for (const row of step1Unmatched) {
+      const k = `${row.branchId}::${row.saleDate}::${Math.round(Number(row.mon) || 0)}`;
+      const candidates = instPool.get(k) || [];
+      const pickIdx = candidates.find((idx) => !matchedIdx.has(idx));
+      if (pickIdx !== undefined) assignRow(pickIdx, row);
+      else unmatchedInstRows.push(row);
+    }
+
+    const enrichedContractKeys = new Set();
+    const enrichedCustUnitKeys = new Set();
+    const registerEnriched = (x) => {
+      const bid = String(x.branch_id || x.branchId || '').trim();
+      const acct = String(x.account_no || x.acctNo || '').trim().toUpperCase();
+      const sd = String(x.sale_date || x.saleDate || '').slice(0, 10);
+      const monR = Math.round(Number(x.monthly ?? x.mon) || 0);
+      const cust = String(x.customer_name || x.custName || '').trim().toUpperCase();
+      const cUnit = compactUnit(x.unit ?? x.unitClean);
+      if (acct) {
+        enrichedContractKeys.add(`${bid}::${acct}::${sd}::${monR}`);
+        if (cust) enrichedContractKeys.add(`${bid}::${acct}::${cust}::${sd}`);
+      }
+      if (cust) {
+        enrichedCustUnitKeys.add(`${bid}::${cust}::${cUnit}::${sd}::${monR}`);
+      }
+    };
+    for (const x of instArr) {
+      if (x.account_no || x.customer_name) registerEnriched(x);
+    }
+
+    let fuzzyMatched = 0;
+    let recovered = 0;
+    for (const row of unmatchedInstRows) {
+      const sdMs = Date.parse(`${row.saleDate}T00:00:00Z`) || 0;
+      const rowU = compactUnit(row.unitClean);
+      const fuzzyIdx = instArr.findIndex((inst, idx) => {
+        if (matchedIdx.has(idx) || inst.branch_id !== row.branchId) return false;
+        if (compactUnit(inst.unit) !== rowU) return false;
+        const iMs = Date.parse(`${String(inst.sale_date || '').slice(0, 10)}T00:00:00Z`) || 0;
+        return Math.abs(sdMs - iMs) <= 3 * 86400000 && Math.abs((Number(inst.monthly) || 0) - (Number(row.mon) || 0)) <= 25;
+      });
+      if (fuzzyIdx >= 0) {
+        assignRow(fuzzyIdx, row);
+        registerEnriched(instArr[fuzzyIdx]);
+        fuzzyMatched++;
+        continue;
+      }
+
+      if (!isRowOpen(row)) continue;
+      const bid = row.branchId;
+      const acct = String(row.acctNo || '').trim().toUpperCase();
+      const sd = row.saleDate;
+      const monR = Math.round(Number(row.mon) || 0);
+      const cust = String(row.custName || '').trim().toUpperCase();
+      const cUnit = compactUnit(row.unitClean);
+      const dupAcctContract = acct && (
+        enrichedContractKeys.has(`${bid}::${acct}::${sd}::${monR}`) ||
+        (cust && enrichedContractKeys.has(`${bid}::${acct}::${cust}::${sd}`))
+      );
+      const dupCustUnit = !acct && cust && enrichedCustUnitKeys.has(`${bid}::${cust}::${cUnit}::${sd}::${monR}`);
+      if (dupAcctContract || dupCustUnit) continue;
+
+      const estTerm = row.mon > 0 && row.bal / row.mon > 6.5 ? 12 : 6;
+      const estAmount = row.mon > 0 ? Number((row.mon * estTerm).toFixed(2)) : Number(row.bal) || 0;
+      const recObj = {
+        branch_id: bid,
+        branch_name: branchNames[bid] || bid,
+        sale_date: sd,
+        unit: row.unitClean,
+        amount: estAmount,
+        term: estTerm,
+        monthly: Number(row.mon) || 0,
+        deposit: 0,
+        principal_amount: Number(((Number(row.bal) || 0) * 0.72).toFixed(2)),
+        account_no: row.acctNo || '',
+        customer_name: row.custName || '',
+        balance: Number(row.bal) || 0,
+        status: String(row.st || '').trim().toLowerCase(),
+        contact_no: row.ph || '',
+        recoveredFromInstallmentsList: true,
+      };
+      instArr.push(recObj);
+      registerEnriched(recObj);
+      recovered++;
+    }
+
+    return {
+      totalAfter: instArr.length,
+      matchedExact: matchedIdx.size - fuzzyMatched,
+      matchedFuzzy: fuzzyMatched,
+      recovered,
+    };
+  }
+
   return {
     roundToNearest50,
     suggestedDownPayment,
@@ -1765,5 +1927,7 @@
     reconcileStockSwapsWithWebAb,
     applyLiveInventorySnapshot,
     resolveZeroCostFromSavedSources,
+    parseInstallmentCell,
+    reconcileInstallmentsWithList,
   };
 });

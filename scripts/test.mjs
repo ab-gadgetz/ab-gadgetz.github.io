@@ -308,10 +308,10 @@ assert.equal(groupedCards[0].damagedCnt, 1);
 assert.equal(groupedCards[0].possibleIncomeCash, 10700, 'Damaged unit excluded from Possible Income if Sold');
 
 assert(
-  (buildMjs.includes('1095 * 86400000') || buildMjs.includes('760 * 86400000')) &&
+  (buildMjs.includes('1460 * 86400000') || buildMjs.includes('1095 * 86400000') || buildMjs.includes('760 * 86400000')) &&
   appJs.includes("balance: li.balance ?? (Number(li.amount) || 0), status: li.status || 'active'") &&
   appJs.includes('const exactHit = _estCostIndex.find((p) => p.k1 === target || p.k2 === target)'),
-  'Receivables enrichment covers >=760 days (now 1095 days), same-day Worker contracts include fallback balance, and cost lookup prefers exact matches'
+  'Receivables enrichment covers >=760 days (now 1460 days), same-day Worker contracts include fallback balance, and cost lookup prefers exact matches'
 );
 
 assert(
@@ -599,12 +599,13 @@ const aggRaw = mathCore.aggregateSmartExpenses(expSamples, [], { groupMode: 'raw
 assert.equal(aggRaw.length, 2, 'Raw mode collapses all 6 OTHER EXPENSES into one raw bucket');
 
 assert(
-  buildMjs.includes('recoveredFromInstallmentsList') &&
-  buildMjs.includes('unmatchedInstRows') &&
-  buildMjs.includes('isDuplicateWithoutAcct') &&
+  mathSrc.includes('recoveredFromInstallmentsList') &&
+  mathSrc.includes('unmatchedInstRows') &&
+  mathSrc.includes('dupCustUnit') &&
+  mathSrc.includes('(?:Account|Acct|Installment)\\s*#?\\s*:\\s*(.+)$/i') &&
   buildMjs.includes('oldRowsOnPage === rows') &&
-  buildMjs.includes('(?:Account|Acct)\\s*#?\\s*:\\s*(.+)$/i'),
-  'build-catalog.mjs preserves spaced account numbers and recovers unmatched open accounts from /panel/installments'
+  buildMjs.includes('reconcileInstallmentsWithList'),
+  'math-core.js + build-catalog.mjs preserve spaced account numbers and recover unmatched open accounts from /panel/installments'
 );
 
 const workerJsPath = path.resolve(rootDir, '..', 'ab-gadgetz-worker', 'src', 'index.js');
@@ -614,8 +615,9 @@ if (fs.existsSync(workerJsPath)) {
     workerJs.includes('/api/bir/receipt-photo') &&
     workerJs.includes('state-prefix') &&
     workerJs.includes("prefix.startsWith('bir_book_')") &&
-    workerJs.includes('/api/live/inventory'),
-    'Worker defines BIR receipt photo upload/streaming routes, guarded book prefix listing, and real-time inventory sync'
+    workerJs.includes('/api/live/inventory') &&
+    workerJs.includes('cashierBranchErrors'),
+    'Worker defines BIR receipt photo upload/streaming routes, guarded book prefix listing, real-time inventory sync, and safe cashier diagnostics'
   );
 }
 
@@ -1352,9 +1354,40 @@ assert.equal(zProds[2].cost_price, 3900, 'Matches Brodu 2802 POS speaker onto BT
 assert.equal(zProds[3].cost_price, 5059, 'Never overwrites existing non-zero Web AB cost_price');
 assert(
   buildMjs.includes('resolveZeroCostFromSavedSources') &&
-  buildMjs.includes("fetchWithRetry(`${PORTAL_BASE}/panel/installments?page=${page}`"),
-  'build-catalog.mjs wires zero-cost POS recovery & resilient installments pagination'
+  buildMjs.includes("fetchWithRetry(`${PORTAL_BASE}/panel/installments?page=${page}`") &&
+  buildMjs.includes('reconcileInstallmentsWithList'),
+  'build-catalog.mjs wires zero-cost POS recovery & resilient installments reconciliation'
 );
+
+// Installments parser & duplicate-account_no / open-priority reconciliation tests
+const parsedCell1 = mathCore.parseInstallmentCell('INFINIX SMART 20 (4/128) <!-- INSTALLMENT #: MO-26-9496-04 --> Account #: MO-281-04-26');
+assert.equal(parsedCell1.unitClean, 'INFINIX SMART 20 (4/128)');
+assert.equal(parsedCell1.acctNo, 'MO-281-04-26');
+const parsedCell2 = mathCore.parseInstallmentCell('TECNO SPARK GO 3 (4/64) Installment #: TM-26-999-12');
+assert.equal(parsedCell2.unitClean, 'TECNO SPARK GO 3 (4/64)');
+assert.equal(parsedCell2.acctNo, 'TM-26-999-12');
+
+const sampleLiveInst = [
+  { branch_id: 'br-tambulig', branch_name: 'Tambulig', sale_date: '2026-09-29', unit: 'INFINIX SMART 20 (4/128)', amount: 10200, term: 6, monthly: 1700, deposit: 0, principal_amount: 4500 },
+  { branch_id: 'br-tambulig', branch_name: 'Tambulig', sale_date: '2025-12-23', unit: 'REDMI 14C (4/128)', amount: 6800, term: 6, monthly: 1135, deposit: 500, principal_amount: 4500 },
+];
+const sampleListRows = [
+  { branchId: 'br-tambulig', saleDate: '2026-09-29', unitClean: 'INFINIX SMART 20 (4/128)', acctNo: 'TM-26-487-09', custName: 'PUNZALAN, MERLYN', mon: 1700, bal: 0, st: 'canceled', ph: '' },
+  { branchId: 'br-tambulig', saleDate: '2026-09-29', unitClean: 'INFINIX SMART 20 (4/128)', acctNo: 'TM-09-487-26', custName: 'PUNZALAN, MERLYN', mon: 1700, bal: 6800, st: 'partially paid', ph: '09123456789' },
+  { branchId: 'br-tambulig', saleDate: '2025-12-23', unitClean: 'REDMI 14C (4/128)', acctNo: '26-372-07', custName: 'MOLIJON, CELSO', mon: 1135, bal: 0, st: 'paid', ph: '' },
+  { branchId: 'br-tambulig', saleDate: '2026-07-28', unitClean: 'INFINIX SMART 20 (4/64)', acctNo: '26-372-07', custName: 'MOLIJON, CELSO', mon: 1700, bal: 6800, st: 'partially paid', ph: '' },
+];
+const recInstStats = mathCore.reconcileInstallmentsWithList({
+  liveInstallments: sampleLiveInst,
+  listRows: sampleListRows,
+  branchNames: { 'br-tambulig': 'Tambulig' },
+});
+assert.equal(recInstStats.recovered, 1, 'Recovers open second contract reusing an account_no');
+const punzalanOpen = sampleLiveInst.find((x) => x.acctNo === 'TM-09-487-26' || x.account_no === 'TM-09-487-26');
+const celsoOpen = sampleLiveInst.find((x) => x.account_no === '26-372-07' && x.balance === 6800);
+assert.equal(punzalanOpen?.status, 'partially paid', 'Open row claims open franchise/installments slot ahead of canceled row');
+assert.equal(celsoOpen?.recoveredFromInstallmentsList, true);
+assert.equal(celsoOpen?.balance, 6800);
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');
