@@ -1896,6 +1896,105 @@
     };
   }
 
+  /**
+   * Normalize a Philippine mobile/landline number for tel: / sms: hrefs and readable display.
+   */
+  function normalizePhPhoneContact(raw) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return { valid: false, raw: '', e164: '', display: '', telHref: '', smsTarget: '' };
+    const cleaned = trimmed.replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '');
+    const digits = cleaned.replace(/\D/g, '');
+    let e164 = '';
+    let display = trimmed;
+    if (/^09\d{9}$/.test(digits)) {
+      e164 = `+63${digits.slice(1)}`;
+      display = `${digits.slice(0, 4)} ${digits.slice(4, 7)} ${digits.slice(7)}`;
+    } else if (/^639\d{9}$/.test(digits)) {
+      e164 = `+${digits}`;
+      const local = `0${digits.slice(2)}`;
+      display = `${local.slice(0, 4)} ${local.slice(4, 7)} ${local.slice(7)}`;
+    } else if (/^9\d{9}$/.test(digits)) {
+      e164 = `+63${digits}`;
+      display = `0${digits.slice(0, 3)} ${digits.slice(3, 6)} ${digits.slice(6)}`;
+    } else if (digits.length >= 7 && digits.length <= 15) {
+      e164 = cleaned.startsWith('+') ? `+${digits}` : digits;
+      display = trimmed;
+    } else {
+      return { valid: false, raw: trimmed, e164: '', display: '', telHref: '', smsTarget: '' };
+    }
+    return {
+      valid: true,
+      raw: trimmed,
+      e164,
+      display,
+      telHref: `tel:${e164}`,
+      smsTarget: e164,
+    };
+  }
+
+  /**
+   * Normalize a Facebook / Messenger handle or URL while blocking non-HTTPS schemes.
+   */
+  function normalizeMessengerLink(raw) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    if (/^(javascript|data|vbscript|file):/i.test(trimmed)) return '';
+    if (/^https?:\/\//i.test(trimmed)) {
+      const hm = trimmed.match(/^https?:\/\/([^/?#\s]+)([^\s]*)$/i);
+      if (!hm) return '';
+      const host = hm[1].toLowerCase();
+      const rest = hm[2] || '';
+      if (/(?:^|\.)m\.me$/i.test(host)) {
+        return `https://m.me${rest}`.replace(/\/+$/, '');
+      }
+      if (/(?:^|\.)(?:facebook\.com|fb\.com|messenger\.com)$/i.test(host)) {
+        return `https://${host}${rest}`;
+      }
+      return '';
+    }
+    const bare = trimmed.replace(/^@+/, '').replace(/^\/+/, '');
+    if (/^m\.me\//i.test(bare)) return `https://${bare.replace(/\/+$/, '')}`;
+    if (/^(?:www\.)?(?:facebook\.com|fb\.com|messenger\.com)\//i.test(bare)) return `https://${bare}`;
+    if (/^[a-zA-Z0-9._-]{3,120}$/.test(bare)) return `https://m.me/${bare}`;
+    return '';
+  }
+
+  /**
+   * Build safe tel:, pre-addressed sms:, and Messenger inquiry hrefs for a branch catalog.
+   */
+  function buildBranchInquiryLinks({ branch = {}, message = '', userAgent = '' } = {}) {
+    const phoneInfo = normalizePhPhoneContact(branch?.phone || branch?.mobile || '');
+    const msg = String(message || '').trim();
+    const isIOS = /iPad|iPhone|iPod/i.test(String(userAgent || ''));
+    const smsSep = isIOS ? '&' : '?';
+    const bodySuffix = msg ? `${smsSep}body=${encodeURIComponent(msg)}` : '';
+    const smsHref = phoneInfo.valid
+      ? `sms:${phoneInfo.smsTarget}${bodySuffix}`
+      : (msg ? `sms:${isIOS ? '&' : '?'}body=${encodeURIComponent(msg)}` : 'sms:');
+
+    const baseMessenger = normalizeMessengerLink(branch?.messengerUrl || branch?.messenger || '');
+    let messengerHref = '';
+    if (baseMessenger) {
+      if (msg && /^https:\/\/m\.me\//i.test(baseMessenger)) {
+        const joiner = baseMessenger.includes('?') ? '&' : '?';
+        messengerHref = `${baseMessenger}${joiner}text=${encodeURIComponent(msg)}`;
+      } else {
+        messengerHref = baseMessenger;
+      }
+    }
+
+    return {
+      hasPhone: phoneInfo.valid,
+      hasMessenger: Boolean(messengerHref),
+      displayPhone: phoneInfo.display,
+      callHref: phoneInfo.valid ? phoneInfo.telHref : '',
+      smsHref,
+      messengerHref,
+      baseMessenger,
+      message: msg,
+    };
+  }
+
   return {
     roundToNearest50,
     suggestedDownPayment,
@@ -1929,5 +2028,8 @@
     resolveZeroCostFromSavedSources,
     parseInstallmentCell,
     reconcileInstallmentsWithList,
+    normalizePhPhoneContact,
+    normalizeMessengerLink,
+    buildBranchInquiryLinks,
   };
 });

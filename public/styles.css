@@ -4458,3 +4458,53 @@ body.has-compare-bar {
   gap: 8px;
   margin-bottom: 8px;
 }
+.pub-contact-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-soft);
+}
+.pub-contact-pill,
+.pub-inq-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  text-decoration: none;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.pub-inq-btn {
+  flex: 1 1 108px;
+  padding: 8px 10px;
+}
+.pub-contact-pill.call,
+.pub-inq-btn.call {
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  background: rgba(234, 179, 8, 0.14);
+  color: #fde68a;
+}
+.pub-contact-pill.sms,
+.pub-inq-btn.sms {
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  background: rgba(16, 185, 129, 0.14);
+  color: #86efac;
+}
+.pub-contact-pill.messenger,
+.pub-inq-btn.messenger {
+  border: 1px solid rgba(96, 165, 250, 0.55);
+  background: rgba(37, 99, 235, 0.18);
+  color: #bfdbfe;
+}
+.pub-inq-btn.copy {
+  border-color: rgba(214, 190, 122, 0.55);
+  color: #f3e2a2;
+}

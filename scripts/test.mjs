@@ -1389,5 +1389,62 @@ assert.equal(punzalanOpen?.status, 'partially paid', 'Open row claims open franc
 assert.equal(celsoOpen?.recoveredFromInstallmentsList, true);
 assert.equal(celsoOpen?.balance, 6800);
 
+// Public Catalog Direct Inquiry (Call, Pre-Addressed SMS & Messenger) tests
+const phone1 = mathCore.normalizePhPhoneContact('0917-123-4567');
+assert.equal(phone1.valid, true);
+assert.equal(phone1.e164, '+639171234567');
+assert.equal(phone1.display, '0917 123 4567');
+assert.equal(phone1.telHref, 'tel:+639171234567');
+const phoneBad = mathCore.normalizePhPhoneContact('abc');
+assert.equal(phoneBad.valid, false);
+
+assert.equal(mathCore.normalizeMessengerLink('m.me/abgadgetzmolave'), 'https://m.me/abgadgetzmolave');
+assert.equal(mathCore.normalizeMessengerLink('@abgadgetztambulig'), 'https://m.me/abgadgetztambulig');
+assert.equal(mathCore.normalizeMessengerLink('https://www.facebook.com/abgadgetz'), 'https://www.facebook.com/abgadgetz');
+assert.equal(mathCore.normalizeMessengerLink('javascript:alert(1)'), '');
+
+const inqFull = mathCore.buildBranchInquiryLinks({
+  branch: { name: 'Molave', phone: '09171234567', messengerUrl: 'm.me/abgadgetzmolave' },
+  message: 'Hi Molave! Infinix Hot 70',
+  userAgent: 'Mozilla/5.0 (Linux; Android 14)',
+});
+assert.equal(inqFull.hasPhone, true);
+assert.equal(inqFull.hasMessenger, true);
+assert.equal(inqFull.callHref, 'tel:+639171234567');
+assert(inqFull.smsHref.startsWith('sms:+639171234567?body='));
+assert.equal(inqFull.messengerHref, 'https://m.me/abgadgetzmolave?text=Hi%20Molave!%20Infinix%20Hot%2070');
+
+const inqIos = mathCore.buildBranchInquiryLinks({
+  branch: { name: 'Tambulig', phone: '+639981112222', messengerUrl: '' },
+  message: 'Test iOS',
+  userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+});
+assert(inqIos.smsHref.startsWith('sms:+639981112222&body='), 'iOS uses &body= separator for pre-addressed SMS');
+assert.equal(inqIos.hasMessenger, false);
+
+const inqEmpty = mathCore.buildBranchInquiryLinks({
+  branch: { name: 'Bonifacio' },
+  message: 'Hello',
+});
+assert.equal(inqEmpty.hasPhone, false);
+assert.equal(inqEmpty.callHref, '');
+assert.equal(inqEmpty.smsHref, 'sms:?body=Hello');
+
+const catHtml = fs.readFileSync(path.join(rootDir, 'public/catalog.html'), 'utf8');
+const catJs = fs.readFileSync(path.join(rootDir, 'public/catalog.js'), 'utf8');
+assert(
+  catHtml.includes('id="pubBranchContactBar"') &&
+  catHtml.includes('id="customInquiryBar"') &&
+  catJs.includes('renderPubBranchContactBar') &&
+  catJs.includes('renderInquiryBarEl') &&
+  catJs.includes('/api/state/branch_contacts') &&
+  indexHtml.includes('id="toggleBranchContactsBtn"') &&
+  indexHtml.includes('id="branchContactsPanel"') &&
+  appJs.includes('renderBranchContactsPanel') &&
+  appJs.includes("putWorkerState('branch_contacts'") &&
+  buildMjs.includes("fetchWorkerStateBuild('branch_contacts')"),
+  'Direct Call / SMS / Messenger branch inquiry links & Admin contact manager are wired end-to-end'
+);
+
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');

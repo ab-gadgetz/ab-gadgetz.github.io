@@ -698,33 +698,103 @@ function buildCatalogInquiryText(item, branch, plan) {
   return `Hi AB-Gadgetz ${bName} Branch! I'd like to inquire about ${fullModel}${Number(item?.cashPrice) > 0 ? ` (${fmtCurrency(item.cashPrice)} Cash)` : ' (Pre-Order)'}.`;
 }
 
-function renderCalcInquiryBar(plan) {
-  const bar = document.getElementById('calcInquiryBar');
-  const item = calcModalState.item;
-  const branch = calcModalState.branch;
-  if (!bar || !item) return;
-  const msg = buildCatalogInquiryText(item, branch, plan);
-  const smsHref = `sms:?body=${encodeURIComponent(msg)}`;
-  const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+function buildCatalogCustomInquiryText(branch, srp, cashPrice, plan) {
+  const bName = branch?.name || 'AB-Gadgetz';
+  if (plan && Number(srp) > 0) {
+    return `Hi AB-Gadgetz ${bName} Branch! Checking installment for unit price ${fmtCurrency(srp)} (Cash: ${fmtCurrency(cashPrice)}) — ${plan.months} mos at ${fmtCurrency(plan.monthlyAmortization)}/mo (On-time: ${fmtCurrency(plan.onTimePayment)}/mo, DP: ${fmtCurrency(plan.dp)}).`;
+  }
+  return `Hi AB-Gadgetz ${bName} Branch! I'd like to inquire about available units & installment options.`;
+}
+
+function getBranchInquiryLinks(message) {
+  const branch = pubState.data?.branch || calcModalState.branch || {};
+  const mc = typeof ABMathCore !== 'undefined' ? ABMathCore : null;
+  if (mc?.buildBranchInquiryLinks) {
+    return mc.buildBranchInquiryLinks({
+      branch,
+      message,
+      userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+    });
+  }
+  const msg = String(message || '').trim();
+  return {
+    hasPhone: false,
+    hasMessenger: false,
+    displayPhone: '',
+    callHref: '',
+    smsHref: `sms:?body=${encodeURIComponent(msg)}`,
+    messengerHref: '',
+    baseMessenger: '',
+    message: msg,
+  };
+}
+
+function escPubAttr(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function renderPubBranchContactBar() {
+  const bar = document.getElementById('pubBranchContactBar');
+  const branch = pubState.data?.branch;
+  if (!bar || !branch) return;
+  const greeting = `Hi AB-Gadgetz ${branch.name} Branch! I'd like to inquire about an available unit.`;
+  const links = getBranchInquiryLinks(greeting);
+  if (!links.hasPhone && !links.hasMessenger) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+  }
   bar.classList.remove('hidden');
   bar.innerHTML = `
-    <a href="${smsHref}" class="secondary" style="flex:1;min-width:110px;text-align:center;text-decoration:none;padding:8px 10px;border-radius:8px;font-size:12px;font-weight:700;border:1px solid rgba(52,211,153,0.5);background:rgba(16,185,129,0.14);color:#86efac;">💬 SMS Branch</a>
-    <button type="button" id="calcCopyInquiryBtn" class="secondary" style="flex:1;min-width:110px;padding:8px 10px;font-size:12px;font-weight:700;border-color:rgba(214,190,122,0.55);color:#f3e2a2;">📋 Copy for Messenger</button>
-    ${canShare ? `<button type="button" id="calcShareInquiryBtn" class="secondary" style="padding:8px 10px;font-size:12px;font-weight:700;">📤 Share</button>` : ''}
+    <span class="small muted" style="font-weight:700;">Contact ${escPubAttr(branch.name)}${links.displayPhone ? ` (${escPubAttr(links.displayPhone)})` : ''}:</span>
+    ${links.hasPhone ? `<a href="${escPubAttr(links.callHref)}" class="pub-contact-pill call">📞 Call Branch</a>` : ''}
+    ${links.hasPhone ? `<a href="${escPubAttr(links.smsHref)}" class="pub-contact-pill sms">💬 Text Branch</a>` : ''}
+    ${links.hasMessenger ? `<a href="${escPubAttr(links.messengerHref)}" target="_blank" rel="noopener noreferrer" class="pub-contact-pill messenger">💬 Messenger</a>` : ''}
   `;
-  bar.querySelector('#calcCopyInquiryBtn')?.addEventListener('click', async (e) => {
+}
+
+function renderInquiryBarEl(bar, { msg, shareTitle }) {
+  if (!bar) return;
+  const links = getBranchInquiryLinks(msg);
+  const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+  const copyIdleLabel = links.hasMessenger ? '📋 Copy Inquiry' : '📋 Copy for Messenger';
+  bar.classList.remove('hidden');
+  bar.innerHTML = `
+    ${links.hasPhone ? `<a href="${escPubAttr(links.callHref)}" class="secondary pub-inq-btn call">📞 Call Branch</a>` : ''}
+    <a href="${escPubAttr(links.smsHref)}" class="secondary pub-inq-btn sms">💬 SMS Branch</a>
+    ${links.hasMessenger ? `<a href="${escPubAttr(links.messengerHref)}" target="_blank" rel="noopener noreferrer" class="secondary pub-inq-btn messenger" data-inq-messenger="1">💬 Messenger</a>` : ''}
+    <button type="button" class="secondary pub-inq-btn copy" data-inq-copy="1">${copyIdleLabel}</button>
+    ${canShare ? `<button type="button" class="secondary pub-inq-btn share" data-inq-share="1">📤 Share</button>` : ''}
+  `;
+  bar.querySelector('[data-inq-messenger]')?.addEventListener('click', () => {
+    try { navigator.clipboard?.writeText(msg).catch(() => {}); } catch {}
+  });
+  bar.querySelector('[data-inq-copy]')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     try {
       await navigator.clipboard.writeText(msg);
-      btn.textContent = '✓ Copied! Paste in Messenger';
-      setTimeout(() => { btn.textContent = '📋 Copy for Messenger'; }, 2200);
+      btn.textContent = links.hasMessenger ? '✓ Copied! Ready to paste' : '✓ Copied! Paste in Messenger';
+      setTimeout(() => { btn.textContent = copyIdleLabel; }, 2200);
     } catch {
       window.prompt('Copy inquiry message:', msg);
     }
   });
-  bar.querySelector('#calcShareInquiryBtn')?.addEventListener('click', () => {
-    navigator.share({ title: `${item.brand || ''} ${item.model || ''}`.trim(), text: msg }).catch(() => {});
+  bar.querySelector('[data-inq-share]')?.addEventListener('click', () => {
+    navigator.share({ title: shareTitle || 'AB-Gadgetz Inquiry', text: msg }).catch(() => {});
   });
+}
+
+function renderCalcInquiryBar(plan) {
+  const bar = document.getElementById('calcInquiryBar');
+  const item = calcModalState.item;
+  const branch = pubState.data?.branch || calcModalState.branch;
+  if (!bar || !item) return;
+  const msg = buildCatalogInquiryText(item, branch, plan);
+  renderInquiryBarEl(bar, { msg, shareTitle: `${item.brand || ''} ${item.model || ''}`.trim() });
 }
 
 function renderCalcBreakdown(plan) {
@@ -1082,6 +1152,7 @@ function renderCustomCalcResults() {
     cashHint.textContent = 'Cash Option: —';
     errEl.textContent = 'Enter a valid unit price.';
     errEl.classList.remove('hidden');
+    document.getElementById('customInquiryBar')?.classList.add('hidden');
     return;
   }
 
@@ -1101,6 +1172,7 @@ function renderCustomCalcResults() {
   if (!Number.isFinite(dpVal) || dpVal < minDp || dpVal >= srp) {
     errEl.textContent = `Down payment must be between ${fmtCurrency(minDp)} and ${fmtCurrency(Math.max(minDp, srp - 1))}.`;
     errEl.classList.remove('hidden');
+    document.getElementById('customInquiryBar')?.classList.add('hidden');
     return;
   }
   errEl.classList.add('hidden');
@@ -1151,6 +1223,9 @@ function renderCustomCalcResults() {
       <span>Total if Paid On Time</span><strong style="color:var(--gold-bright);">${fmtCurrency(plan.totalWithRebates)}</strong>
     </div>
   `;
+  const customBar = document.getElementById('customInquiryBar');
+  const customMsg = buildCatalogCustomInquiryText(branch, srp, cashPrice, plan);
+  renderInquiryBarEl(customBar, { msg: customMsg, shareTitle: `${branch?.name || 'AB-Gadgetz'} Installment Quote` });
 }
 
 document.getElementById('openCustomCalcBtn').addEventListener('click', () => {
@@ -1256,11 +1331,35 @@ async function initPublicCatalog() {
   document.querySelectorAll('.pub-branch-label').forEach((el) => {
     el.textContent = data.branch.name;
   });
+  renderPubBranchContactBar();
   renderPublicCatalog();
 
-  // Reconcile repo units + non-repo branch stock against Cloudflare Worker in the background without blocking first paint
+  // Reconcile repo units, branch contacts & non-repo branch stock against Cloudflare Worker in the background without blocking first paint
   {
     const curBranchId = data.branch?.id || '';
+    if (curBranchId) {
+      const cCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const cTmr = cCtrl ? setTimeout(() => cCtrl.abort(), 3000) : null;
+      fetch(`https://ab-gadgetz-worker.ab-gadgetz-worker.workers.dev/api/state/branch_contacts?_=${Date.now()}`, cCtrl ? { signal: cCtrl.signal } : {})
+        .then((cRes) => (cRes && cRes.ok ? cRes.json().catch(() => null) : null))
+        .then((cData) => {
+          const entry = cData?.branches?.[curBranchId];
+          if (!entry || typeof entry !== 'object') return;
+          const nextPhone = String(entry.phone || '').trim();
+          const nextMessenger = String(entry.messengerUrl || '').trim();
+          if (nextPhone !== String(data.branch.phone || '') || nextMessenger !== String(data.branch.messengerUrl || '')) {
+            data.branch.phone = nextPhone;
+            data.branch.messengerUrl = nextMessenger;
+            renderPubBranchContactBar();
+            if (!document.getElementById('customerCalcModal')?.classList.contains('hidden')) renderCalcTerms();
+            if (!document.getElementById('customPriceCalcModal')?.classList.contains('hidden')) renderCustomCalcResults();
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (cTmr) clearTimeout(cTmr);
+        });
+    }
     if (Array.isArray(data.catalog) && data.catalog.some((x) => x.isRepo && (x.repoKey || (Array.isArray(x.repoUnits) && x.repoUnits.length)))) {
       const repoSig = (list) => list
         .filter((x) => x.isRepo)

@@ -1948,12 +1948,30 @@ async function main() {
   const filePhotoOverrides = fs.existsSync(photoOverridesPath)
     ? (JSON.parse(fs.readFileSync(photoOverridesPath, 'utf8'))?.photos || {})
     : {};
-  const [workerPhotosRes, workerLifecycleRes, workerPosOrdersRes, workerSupplierCostsRes] = await Promise.all([
+  const [workerPhotosRes, workerLifecycleRes, workerPosOrdersRes, workerSupplierCostsRes, workerBranchContactsRes] = await Promise.all([
     fetchWorkerStateBuild('product_photos'),
     fetchWorkerStateBuild('repo_lifecycle'),
     fetchWorkerStateBuild('pos_saved_orders'),
     fetchWorkerStateBuild('supplier_costs'),
+    fetchWorkerStateBuild('branch_contacts'),
   ]);
+  const contactsFilePath = path.join(publicDir, 'branch-contacts.json');
+  const fileBranchContacts = fs.existsSync(contactsFilePath)
+    ? (JSON.parse(fs.readFileSync(contactsFilePath, 'utf8'))?.branches || {})
+    : {};
+  const workerBranchContactsMap = workerBranchContactsRes?.branches && typeof workerBranchContactsRes.branches === 'object'
+    ? workerBranchContactsRes.branches
+    : {};
+  const mergedBranchContacts = { updatedAt: workerBranchContactsRes?.updatedAt || null, branches: {} };
+  for (const b of BRANCHES) {
+    const rawC = { ...(fileBranchContacts[b.id] || {}), ...(workerBranchContactsMap[b.id] || {}) };
+    const pNorm = mathCore.normalizePhPhoneContact ? mathCore.normalizePhPhoneContact(rawC.phone || '') : { valid: Boolean(rawC.phone), e164: String(rawC.phone || '').trim() };
+    const mNorm = mathCore.normalizeMessengerLink ? mathCore.normalizeMessengerLink(rawC.messengerUrl || '') : String(rawC.messengerUrl || '').trim();
+    mergedBranchContacts.branches[b.id] = {
+      phone: pNorm.valid ? pNorm.e164 : '',
+      messengerUrl: mNorm,
+    };
+  }
   if (typeof mathCore.resolveZeroCostFromSavedSources === 'function') {
     const recoveredCostsCount = mathCore.resolveZeroCostFromSavedSources(
       products,
@@ -2142,7 +2160,13 @@ async function main() {
     }
 
     const payload = {
-      branch: { id: b.id, name: b.name, cash_discount_pct: b.cash_discount_pct },
+      branch: {
+        id: b.id,
+        name: b.name,
+        cash_discount_pct: b.cash_discount_pct,
+        phone: mergedBranchContacts.branches[b.id]?.phone || '',
+        messengerUrl: mergedBranchContacts.branches[b.id]?.messengerUrl || '',
+      },
       catalog,
       installmentRates: seedSnapshot.installment_settings,
       syncedAt: catalogBuildSyncedAt,
@@ -2370,6 +2394,7 @@ async function main() {
       } catch {}
       return { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {} };
     })(),
+    branchContacts: mergedBranchContacts,
     branchWebSummaries: liveBranchWebSummaries,
     abWebMonthlySummary,
     branchQuotas: (() => {

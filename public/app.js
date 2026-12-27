@@ -10685,6 +10685,135 @@ function renderPreOrderUnitsPanel() {
   });
 }
 
+const BRANCH_CONTACTS_STORAGE_KEY = 'ab_branch_contacts_v1';
+
+function getLocalBranchContacts() {
+  return readLocalJson(BRANCH_CONTACTS_STORAGE_KEY, null);
+}
+
+function getBranchContactsState() {
+  const local = getLocalBranchContacts();
+  const cloud = CLOUD_KV_MEM.get('branch_contacts') || ghBundleCache?.branchContacts;
+  const localTs = Date.parse(local?.updatedAt || 0) || 0;
+  const cloudTs = Date.parse(cloud?.updatedAt || 0) || 0;
+  const src = cloudTs > localTs ? (cloud?.branches || {}) : (local?.branches || cloud?.branches || {});
+  const out = {};
+  for (const [bid, name] of [['br-molave', 'Molave'], ['br-tambulig', 'Tambulig'], ['br-bonifacio', 'Bonifacio']]) {
+    const cur = src?.[bid] || {};
+    out[bid] = {
+      name,
+      phone: String(cur.phone || '').trim(),
+      messengerUrl: String(cur.messengerUrl || '').trim(),
+    };
+  }
+  return out;
+}
+
+function renderBranchContactsPanel() {
+  const panel = document.getElementById('branchContactsPanel');
+  if (!panel || panel.classList.contains('hidden')) return;
+  const contacts = getBranchContactsState();
+  const mc = typeof ABMathCore !== 'undefined' ? ABMathCore : null;
+  const escBrAttr = (v) => String(v || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const rowHtml = Object.entries(contacts).map(([bid, info]) => {
+    const links = mc?.buildBranchInquiryLinks
+      ? mc.buildBranchInquiryLinks({ branch: { name: info.name, phone: info.phone, messengerUrl: info.messengerUrl }, message: 'Test' })
+      : { hasPhone: false, hasMessenger: false, displayPhone: '' };
+    const statusBadges = [
+      links.hasPhone ? `<span style="color:#86efac;">📞 Call &amp; SMS ready (${escBrAttr(links.displayPhone)})</span>` : '<span class="muted">No mobile # yet</span>',
+      links.hasMessenger ? '<span style="color:#93c5fd;">💬 Messenger ready</span>' : '<span class="muted">No m.me link yet</span>',
+    ].join(' · ');
+    return `
+      <div style="padding:8px 10px;border:1px solid var(--border-soft);border-radius:10px;background:rgba(255,255,255,0.02);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+          <strong style="color:var(--gold-bright);font-size:12.5px;">${info.name} Branch</strong>
+          <span class="small">${statusBadges}</span>
+        </div>
+        <div class="grid-2" style="gap:8px;">
+          <div>
+            <label style="margin:0 0 3px;font-size:10.5px;">MOBILE # (CALL / SMS)</label>
+            <input type="text" class="br-contact-phone" data-bid="${bid}" value="${escBrAttr(info.phone)}" placeholder="0917 123 4567" style="font-size:12.5px;padding:6px 8px;" />
+          </div>
+          <div>
+            <label style="margin:0 0 3px;font-size:10.5px;">MESSENGER LINK (m.me/...)</label>
+            <input type="text" class="br-contact-msg" data-bid="${bid}" value="${escBrAttr(info.messengerUrl)}" placeholder="https://m.me/yourpage" style="font-size:12.5px;padding:6px 8px;" />
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  panel.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+      <div>
+        <strong style="color:#86efac;font-size:12.5px;">📞 Public Catalog Direct Inquiry Buttons</strong>
+        <div class="small muted">Saved numbers &amp; Messenger links go live immediately on /molave/, /tambulig/, and /bonifacio/.</div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button type="button" id="saveBranchContactsBtn" style="padding:5px 12px;font-size:11.5px;font-weight:800;">💾 Save Live</button>
+        <button type="button" id="closeBranchContactsBtn" class="secondary" style="padding:5px 10px;font-size:11px;">✕ Close</button>
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;">${rowHtml}</div>
+    <div id="branchContactsMsg" class="small" style="margin-top:6px;"></div>
+  `;
+
+  panel.querySelector('#closeBranchContactsBtn')?.addEventListener('click', () => panel.classList.add('hidden'));
+  panel.querySelector('#saveBranchContactsBtn')?.addEventListener('click', async () => {
+    const saveBtn = panel.querySelector('#saveBranchContactsBtn');
+    const msgEl = panel.querySelector('#branchContactsMsg');
+    const branches = {};
+    for (const bid of ['br-molave', 'br-tambulig', 'br-bonifacio']) {
+      const rawPhone = String(panel.querySelector(`.br-contact-phone[data-bid="${bid}"]`)?.value || '').trim();
+      const rawMsg = String(panel.querySelector(`.br-contact-msg[data-bid="${bid}"]`)?.value || '').trim();
+      const normPhone = mc?.normalizePhPhoneContact ? mc.normalizePhPhoneContact(rawPhone) : { valid: Boolean(rawPhone), e164: rawPhone };
+      const normMessenger = mc?.normalizeMessengerLink ? mc.normalizeMessengerLink(rawMsg) : rawMsg;
+      if (rawPhone && !normPhone.valid) {
+        if (msgEl) { msgEl.textContent = `Invalid phone number on ${contacts[bid].name}. Use e.g. 0917 123 4567.`; msgEl.style.color = '#fca5a5'; }
+        return;
+      }
+      if (rawMsg && !normMessenger) {
+        if (msgEl) { msgEl.textContent = `Invalid Messenger link on ${contacts[bid].name}. Use m.me/pagename or facebook.com/...`; msgEl.style.color = '#fca5a5'; }
+        return;
+      }
+      branches[bid] = {
+        phone: normPhone.valid ? normPhone.e164 : '',
+        messengerUrl: normMessenger,
+      };
+    }
+    const payload = { updatedAt: new Date().toISOString(), branches };
+    writeLocalJson(BRANCH_CONTACTS_STORAGE_KEY, payload);
+    CLOUD_KV_MEM.set('branch_contacts', payload);
+    if (ghBundleCache) ghBundleCache.branchContacts = payload;
+    if (saveBtn) saveBtn.disabled = true;
+    if (msgEl) { msgEl.textContent = 'Saving to Cloudflare D1...'; msgEl.style.color = '#cbd5e1'; }
+    try {
+      await putWorkerState('branch_contacts', payload);
+      renderBranchContactsPanel();
+      const nextMsgEl = panel.querySelector('#branchContactsMsg');
+      if (nextMsgEl) { nextMsgEl.textContent = '✓ Saved live! Customer catalogs now show active Call / SMS / Messenger buttons.'; nextMsgEl.style.color = '#86efac'; }
+    } catch (err) {
+      if (msgEl) { msgEl.textContent = `Saved locally; cloud sync error: ${err.message}`; msgEl.style.color = '#fbbf24'; }
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  });
+}
+
+document.getElementById('toggleBranchContactsBtn')?.addEventListener('click', () => {
+  const panel = document.getElementById('branchContactsPanel');
+  if (!panel) return;
+  const opening = panel.classList.contains('hidden');
+  panel.classList.toggle('hidden');
+  if (opening) {
+    renderBranchContactsPanel();
+    syncCloudKvState('branch_contacts', BRANCH_CONTACTS_STORAGE_KEY, {
+      force: true,
+      onApplied: () => renderBranchContactsPanel(),
+    }).catch(() => {});
+  }
+});
+
 document.getElementById('addPreOrderBtn')?.addEventListener('click', () => openPreOrderModal(null));
 document.getElementById('closePreOrderModalBtn')?.addEventListener('click', () => document.getElementById('preOrderModal')?.classList.add('hidden'));
 document.getElementById('cancelPreOrderBtn')?.addEventListener('click', () => document.getElementById('preOrderModal')?.classList.add('hidden'));
