@@ -1,15 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import seedSnapshot from '../seedSnapshot.js';
-
-const require = createRequire(import.meta.url);
-const mathCore = require('../public/math-core.js');
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const publicDir = path.join(rootDir, 'public');
 const distDir = path.join(rootDir, 'dist');
+const mathCoreSandbox = { console, Date, Math, Map, Set, Array, Object, String, Number, Boolean, RegExp, JSON, Promise };
+vm.runInNewContext(fs.readFileSync(path.join(publicDir, 'math-core.js'), 'utf8'), mathCoreSandbox);
+const mathCore = mathCoreSandbox.ABMathCore;
 
 const BRANCHES = [
   { id: 'br-molave', slug: 'molave', name: 'Molave', cash_discount_pct: 5, portalId: 23 },

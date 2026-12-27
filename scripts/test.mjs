@@ -1168,6 +1168,10 @@ assert.equal(rebuiltSwaps[0].toBranchId, 'br-tambulig');
 assert.equal(rebuiltSwaps[0].status, 'RECIEVED');
 assert.equal(rebuiltSwaps[0].items.length, 1);
 assert.equal(rebuiltSwaps[0].items[0].qty, 1, 'Bidirectional Stock Card entry does not double-count qty');
+assert(
+  !buildMjs.includes('createRequire') && buildMjs.includes('mathCoreSandbox.ABMathCore'),
+  'build-catalog.mjs loads UMD math-core.js safely via vm.runInNewContext under type:module'
+);
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');
