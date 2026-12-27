@@ -2429,6 +2429,7 @@ async function main() {
   const historyInstallments = (adminBundle.allInstallments || []).filter((i) => !keepInCoreInst(i));
   const staffBundle = {
     inventory: { branches: adminBundle.inventory?.branches || [], items: [] },
+    planning: planningSummary,
     installmentRates: adminBundle.installmentRates || [],
     staffPinHashes: adminBundle.staffPinHashes || null,
     instCutoff: cutoff120d,

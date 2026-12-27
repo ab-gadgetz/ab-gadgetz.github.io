@@ -556,7 +556,7 @@ assert(
   appJs.includes('uploadBirReceiptPhoto') &&
   appJs.includes('renderFinanceExpensePanels') &&
   appJs.includes('renderExpenseReceiptActionHtml') &&
-  appJs.includes("['inventory', 'repos', 'birBooks']"),
+  appJs.includes("['inventory', 'repos', 'stockswap', 'birBooks']"),
   'Staff & Admin BIR Books UI, Smart Expenses, and Receipt Upload workflow are wired'
 );
 
@@ -744,6 +744,185 @@ assert(
   appJs.includes('captureSysInputPreviewFormat') &&
   appJs.includes('applySysInputPreviewFormat'),
   'app.js wires preview format save/restore and Cloudflare D1 sync while retaining original cost & SRP'
+);
+
+// Monday-only Cashier Stockswap + Demand-Safe Donor Protection tests
+const sunInfo = mathCore.getManilaWeekdayInfo(new Date('2026-12-27T10:30:00+08:00'));
+assert.equal(sunInfo.isMonday, false);
+assert.equal(sunInfo.weekdayName, 'Sunday');
+assert.equal(sunInfo.nextMondayIso, '2026-12-28');
+assert.equal(sunInfo.weekKey, '2026-12-21');
+
+const monInfo = mathCore.getManilaWeekdayInfo(new Date('2026-12-28T09:00:00+08:00'));
+assert.equal(monInfo.isMonday, true);
+assert.equal(monInfo.weekdayName, 'Monday');
+assert.equal(monInfo.nextMondayIso, '2026-12-28');
+assert.equal(monInfo.weekKey, '2026-12-28');
+
+const tueInfo = mathCore.getManilaWeekdayInfo(new Date('2026-12-29T14:00:00+08:00'));
+assert.equal(tueInfo.isMonday, false);
+assert.equal(tueInfo.nextMondayIso, '2027-01-04');
+
+const swapBranches = [
+  { id: 'br-molave', name: 'Molave' },
+  { id: 'br-tambulig', name: 'Tambulig' },
+  { id: 'br-bonifacio', name: 'Bonifacio' },
+];
+const swapTestItems = [
+  {
+    id: 'prd-fast-donor',
+    brand: 'Infinix',
+    model: 'Hot 70 Pro 5G',
+    product_type: 'Cellphones',
+    lifecycle_status: 'Active',
+    base_price: 16790,
+    byBranch: {
+      'br-molave': { qtyAvailable: 4 },
+      'br-tambulig': { qtyAvailable: 0 },
+      'br-bonifacio': { qtyAvailable: 0 },
+    },
+  },
+  {
+    id: 'prd-safe-surplus',
+    brand: 'Vivo',
+    model: 'Y05E 4/64',
+    product_type: 'Cellphones',
+    lifecycle_status: 'Active',
+    base_price: 7990,
+    byBranch: {
+      'br-molave': { qtyAvailable: 6 },
+      'br-tambulig': { qtyAvailable: 0 },
+      'br-bonifacio': { qtyAvailable: 1 },
+    },
+  },
+  {
+    id: 'prd-slow-to-demand',
+    brand: 'Itel',
+    model: 'A100Cs 4/64',
+    product_type: 'Cellphones',
+    lifecycle_status: 'Active',
+    base_price: 5450,
+    byBranch: {
+      'br-molave': { qtyAvailable: 1 },
+      'br-tambulig': { qtyAvailable: 2 },
+      'br-bonifacio': { qtyAvailable: 0 },
+    },
+  },
+  {
+    id: 'prd-slow-no-demand',
+    brand: 'Oppo',
+    model: 'A6x 4/64',
+    product_type: 'Cellphones',
+    lifecycle_status: 'Active',
+    base_price: 7990,
+    byBranch: {
+      'br-molave': { qtyAvailable: 1 },
+      'br-tambulig': { qtyAvailable: 2 },
+      'br-bonifacio': { qtyAvailable: 0 },
+    },
+  },
+];
+const swapDemand = {
+  'prd-fast-donor::br-molave': { sold30: 3, sold90: 8, allSold: 10 },
+  'prd-fast-donor::br-tambulig': { sold30: 2, sold90: 5, allSold: 7 },
+  'prd-safe-surplus::br-molave': { sold30: 1, sold90: 3, allSold: 6 },
+  'prd-safe-surplus::br-tambulig': { sold30: 2, sold90: 5, allSold: 8 },
+  'prd-slow-to-demand::br-tambulig': { sold30: 0, sold90: 0, allSold: 0 },
+  'prd-slow-to-demand::br-bonifacio': { sold30: 1, sold90: 2, allSold: 3 },
+  'prd-slow-no-demand::br-tambulig': { sold30: 0, sold90: 0, allSold: 0 },
+  'prd-slow-no-demand::br-bonifacio': { sold30: 0, sold90: 0, allSold: 0 },
+};
+
+const blockedOnSunday = mathCore.computeDemandSafeStockSwaps({
+  items: swapTestItems,
+  branches: swapBranches,
+  demandByProductBranch: swapDemand,
+  targetBranchId: 'br-tambulig',
+  enforceMonday: true,
+  now: new Date('2026-12-27T10:30:00+08:00'),
+});
+assert.equal(blockedOnSunday.length, 0, 'Cashier swap suggestions must return empty on Sunday when Monday gate is enforced');
+
+const tamOnMonday = mathCore.computeDemandSafeStockSwaps({
+  items: swapTestItems,
+  branches: swapBranches,
+  demandByProductBranch: swapDemand,
+  targetBranchId: 'br-tambulig',
+  enforceMonday: true,
+  now: new Date('2026-12-28T09:00:00+08:00'),
+});
+assert(
+  !tamOnMonday.some((s) => s.productId === 'prd-fast-donor'),
+  'Must NOT sacrifice Molave 4-pc fast mover (30d sold 3 -> protected floor 4)'
+);
+const safeTamSwap = tamOnMonday.find((s) => s.productId === 'prd-safe-surplus');
+assert(
+  safeTamSwap &&
+  safeTamSwap.fromBranchId === 'br-molave' &&
+  safeTamSwap.swapQty === 2 &&
+  safeTamSwap.fromAfter >= safeTamSwap.fromProtectedFloor &&
+  safeTamSwap.fromProtectedFloor >= 2,
+  'Transfers 2 surplus pcs from Molave while keeping Molave >= demand floor (2)'
+);
+
+const bonOnMonday = mathCore.computeDemandSafeStockSwaps({
+  items: swapTestItems,
+  branches: swapBranches,
+  demandByProductBranch: swapDemand,
+  targetBranchId: 'br-bonifacio',
+  enforceMonday: true,
+  now: new Date('2026-12-28T09:00:00+08:00'),
+});
+assert(
+  bonOnMonday.some((s) => s.productId === 'prd-slow-to-demand' && s.fromBranchId === 'br-tambulig' && s.swapQty === 1),
+  'Slow 2-pc donor with 0 demand shares 1 pc to a branch with active demand while keeping 1 pc'
+);
+assert(
+  !bonOnMonday.some((s) => s.productId === 'prd-slow-no-demand'),
+  'Slow 2-pc donor does NOT transfer to a branch that also has 0 demand'
+);
+
+const tamAfterExistingReq = mathCore.computeDemandSafeStockSwaps({
+  items: swapTestItems,
+  branches: swapBranches,
+  demandByProductBranch: swapDemand,
+  targetBranchId: 'br-tambulig',
+  enforceMonday: true,
+  now: new Date('2026-12-28T09:00:00+08:00'),
+  existingRequests: [
+    {
+      weekKey: '2026-12-28',
+      productId: 'prd-safe-surplus',
+      fromBranchId: 'br-molave',
+      toBranchId: 'br-tambulig',
+      qty: 2,
+      status: 'Pending',
+    },
+  ],
+});
+assert(
+  !tamAfterExistingReq.some((s) => s.productId === 'prd-safe-surplus'),
+  'Submits reserve incoming/outgoing units so same Monday surplus is not double-suggested'
+);
+
+for (const id of [
+  'tab-stockswap', 'cashierQuickSwapBtn', 'cashierSwapMondayBanner',
+  'cashierSwapSuggestionsCard', 'cashierSwapSuggestionsList', 'cashierSubmitSwapsBtn',
+  'cashierSwapRequestsList', 'adminSwapRequestsPanel', 'adminSwapWindowNote',
+]) {
+  assert(indexHtml.includes(`id="${id}"`), `index.html missing #${id}`);
+}
+assert(
+  indexHtml.includes('data-tab="stockswap"') &&
+  buildMjs.includes('planning: planningSummary') &&
+  appJs.includes('STOCKSWAP_REQUESTS_KEY') &&
+  appJs.includes('loadCashierStockSwapTab') &&
+  appJs.includes('handleCashierSuggestSwapsClick') &&
+  appJs.includes('submitCashierStockSwapRequests') &&
+  appJs.includes('renderAdminSwapRequestsPanel') &&
+  appJs.includes('computeDemandSafeStockSwaps') &&
+  appJs.includes('getManilaWeekdayInfo'),
+  'Cashier Monday Stockswap button, demand-safe logic, staff-bundle planning, and Owner queue are wired'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

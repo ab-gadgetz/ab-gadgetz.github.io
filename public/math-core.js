@@ -845,6 +845,225 @@
       .sort((a, b) => b.total - a.total);
   }
 
+  function getManilaWeekdayInfo(nowInput = new Date()) {
+    const d0 = nowInput instanceof Date ? nowInput : new Date(nowInput || Date.now());
+    const baseMs = Number.isFinite(d0.getTime()) ? d0.getTime() : Date.now();
+    // Asia/Manila is permanently UTC+8 (no daylight saving changes)
+    const manilaMs = baseMs + 8 * 3600 * 1000;
+    const mDate = new Date(manilaMs);
+    const weekday = mDate.getUTCDay(); // 0=Sun, 1=Mon, ..., 6=Sat
+    const isoDate = mDate.toISOString().slice(0, 10);
+    const names = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const shortNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const diffToMon = -((weekday + 6) % 7);
+    const weekKey = new Date(mDate.getTime() + diffToMon * 86400000).toISOString().slice(0, 10);
+    const daysUntilNextMon = weekday === 1 ? 0 : ((8 - weekday) % 7 || 7);
+    const nextMonDate = new Date(mDate.getTime() + daysUntilNextMon * 86400000);
+    const nextMondayIso = nextMonDate.toISOString().slice(0, 10);
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const nextMondayLabel = `Mon, ${months[nextMonDate.getUTCMonth()]} ${nextMonDate.getUTCDate()}, ${nextMonDate.getUTCFullYear()}`;
+    return {
+      isoDate,
+      weekday,
+      weekdayName: names[weekday],
+      weekdayShort: shortNames[weekday],
+      isMonday: weekday === 1,
+      weekKey,
+      nextMondayIso,
+      nextMondayLabel,
+    };
+  }
+
+  function computeDemandSafeStockSwaps(options = {}) {
+    const {
+      items = [],
+      branches = [
+        { id: 'br-molave', name: 'Molave' },
+        { id: 'br-tambulig', name: 'Tambulig' },
+        { id: 'br-bonifacio', name: 'Bonifacio' },
+      ],
+      demandByProductBranch = null,
+      targetBranchId = 'ALL',
+      typeFilter = 'Cellphones',
+      modeFilter = 'DEMAND_AND_ZERO',
+      existingRequests = [],
+      enforceMonday = false,
+      now = new Date(),
+    } = options || {};
+
+    const dayInfo = getManilaWeekdayInfo(now);
+    if (enforceMonday && !dayInfo.isMonday) return [];
+
+    const readDemand = (pid, bid) => {
+      const k = `${pid}::${bid}`;
+      let rec = null;
+      if (demandByProductBranch instanceof Map) rec = demandByProductBranch.get(k);
+      else if (demandByProductBranch && typeof demandByProductBranch === 'object') rec = demandByProductBranch[k];
+      return {
+        sold30: Math.max(0, Number(rec?.sold30) || 0),
+        sold90: Math.max(0, Number(rec?.sold90) || 0),
+        allSold: Math.max(0, Number(rec?.allSold) || 0),
+      };
+    };
+
+    const reservedOut = new Map();
+    const reservedIn = new Map();
+    const requestedPairsThisWeek = new Set();
+    for (const req of Array.isArray(existingRequests) ? existingRequests : []) {
+      const st = String(req?.status || 'Pending');
+      if (st === 'Pending' || st === 'Approved') {
+        const qty = Math.max(0, Math.round(Number(req?.qty) || 0));
+        if (qty > 0) {
+          const fk = `${req.productId}::${req.fromBranchId}`;
+          const tk = `${req.productId}::${req.toBranchId}`;
+          reservedOut.set(fk, (reservedOut.get(fk) || 0) + qty);
+          reservedIn.set(tk, (reservedIn.get(tk) || 0) + qty);
+        }
+        if (!req.weekKey || req.weekKey === dayInfo.weekKey) {
+          requestedPairsThisWeek.add(`${req.productId}::${req.fromBranchId}::${req.toBranchId}`);
+        }
+      }
+    }
+
+    const suggestions = [];
+    for (const item of Array.isArray(items) ? items : []) {
+      if (!item) continue;
+      if (Boolean(item.is_repo) || /^\s*REPO[:\s-]/i.test(String(item.name || item.model || ''))) continue;
+      if ((item.lifecycle_status || 'Active') !== 'Active') continue;
+      const pType = item.product_type || 'Cellphones';
+      if (typeFilter !== 'ALL' && pType !== typeFilter) continue;
+
+      const branchStates = branches.map((b) => {
+        const cell = item.byBranch?.[b.id] || { qtyAvailable: 0 };
+        const avail = Math.max(0, Math.round(Number(cell.qtyAvailable) || 0));
+        const resOut = reservedOut.get(`${item.id}::${b.id}`) || 0;
+        const resIn = reservedIn.get(`${item.id}::${b.id}`) || 0;
+        const effAvail = Math.max(0, avail - resOut);
+        const effWithIncoming = effAvail + resIn;
+        const dem = readDemand(item.id, b.id);
+        const monthlyPace = Math.max(dem.sold30, Math.ceil(dem.sold90 / 3));
+        const demandFloor = dem.sold30 > 0 ? Math.max(dem.sold30 + 1, Math.ceil(dem.sold90 / 3)) : Math.ceil(dem.sold90 / 3);
+        const baseDisplayFloor = (dem.sold90 > 0 || dem.sold30 > 0 || b.id === 'br-molave') ? 2 : 1;
+        const protectedStock = Math.min(effAvail, Math.max(baseDisplayFloor, demandFloor));
+        const safeSurplus = Math.max(0, effAvail - protectedStock);
+        return {
+          branchId: b.id,
+          branchName: b.name,
+          avail,
+          effAvail,
+          effWithIncoming,
+          sold30: dem.sold30,
+          sold90: dem.sold90,
+          monthlyPace,
+          protectedStock,
+          safeSurplus,
+          remainingSurplus: safeSurplus,
+        };
+      });
+
+      const donors = branchStates
+        .filter((d) => d.remainingSurplus >= 1)
+        .sort((a, b) => b.remainingSurplus - a.remainingSurplus || a.sold30 - b.sold30 || b.effAvail - a.effAvail);
+
+      if (!donors.length) continue;
+
+      const needy = branchStates
+        .filter((bs) => {
+          if (targetBranchId !== 'ALL' && bs.branchId !== targetBranchId) return false;
+          const hasDemand = bs.sold30 > 0 || bs.sold90 > 0;
+          if (modeFilter === 'DEMAND_ONLY') {
+            return hasDemand && bs.effWithIncoming < Math.max(1, bs.monthlyPace);
+          }
+          if (bs.effWithIncoming === 0) return true;
+          if (modeFilter === 'ZERO_ONLY') return false;
+          if (hasDemand && bs.effWithIncoming < bs.monthlyPace) return true;
+          if (modeFilter === 'ALL_BALANCE' && bs.effWithIncoming === 1 && donors.some((d) => d.branchId !== bs.branchId && d.effAvail >= 3)) {
+            return true;
+          }
+          return false;
+        })
+        .sort((a, b) => a.effWithIncoming - b.effWithIncoming || (b.sold30 * 3 + b.sold90) - (a.sold30 * 3 + a.sold90));
+
+      for (const target of needy) {
+        const hasTargetDemand = target.sold30 > 0 || target.sold90 > 0;
+        const donor = donors.find((d) => {
+          if (d.branchId === target.branchId || d.remainingSurplus < 1) return false;
+          // Do not weaken an active donor if target only wants a speculative 0-demand fill unless donor has >= 3 units
+          if (!hasTargetDemand && d.effAvail < 3) return false;
+          // Do not transfer from a faster-moving donor unless donor still keeps >= monthlyPace + 1
+          if (d.monthlyPace > target.monthlyPace && (d.effAvail - 1) <= d.monthlyPace) return false;
+          return true;
+        });
+        if (!donor) continue;
+
+        let desired = 1;
+        let tierRank = 3;
+        let priority = '0-STOCK FILL';
+        if (target.effWithIncoming === 0 && hasTargetDemand) {
+          tierRank = 1;
+          priority = 'HIGH DEMAND · 0 STOCK';
+          desired = Math.max(1, Math.min(2, target.monthlyPace || 1));
+        } else if (target.effWithIncoming > 0 && target.monthlyPace > target.effWithIncoming) {
+          tierRank = 2;
+          priority = 'DEMAND SHORTAGE';
+          desired = Math.max(1, Math.min(2, target.monthlyPace - target.effWithIncoming));
+        } else if (target.effWithIncoming > 0) {
+          tierRank = 4;
+          priority = 'BALANCE';
+          desired = 1;
+        }
+
+        const swapQty = Math.min(donor.remainingSurplus, desired);
+        if (swapQty <= 0) continue;
+
+        donor.remainingSurplus -= swapQty;
+        const fromAfter = donor.avail - swapQty;
+        const pairKey = `${item.id}::${donor.branchId}::${target.branchId}`;
+        suggestions.push({
+          productId: item.id,
+          sku: item.website_codes || item.sku || '',
+          model: item.model || item.name || '',
+          brand: item.brand || '',
+          productType: pType,
+          price: Number(item.base_price) || 0,
+          fromBranchId: donor.branchId,
+          fromBranch: donor.branchName,
+          fromBefore: donor.avail,
+          fromAfter,
+          fromProtectedFloor: donor.protectedStock,
+          fromSafeSurplus: donor.safeSurplus,
+          fromSold30: donor.sold30,
+          fromSold90: donor.sold90,
+          toBranchId: target.branchId,
+          toBranch: target.branchName,
+          toBefore: target.avail,
+          toAfter: target.avail + swapQty,
+          toSold30: target.sold30,
+          toSold90: target.sold90,
+          toMonthlyPace: target.monthlyPace,
+          swapQty,
+          tierRank,
+          priority,
+          alreadyRequestedThisWeek: requestedPairsThisWeek.has(pairKey),
+          weekKey: dayInfo.weekKey,
+          reason: hasTargetDemand
+            ? `${target.branchName} stock ${target.avail} (sold ${target.sold30}/30d, ${target.sold90}/90d) · ${donor.branchName} keeps ${donor.protectedStock}+ (surplus ${donor.safeSurplus})`
+            : `${target.branchName} 0 stock · ${donor.branchName} has ${donor.avail} (keeps ${donor.protectedStock}+ for demand ${donor.sold30}/30d)`,
+        });
+      }
+    }
+
+    suggestions.sort((a, b) => {
+      if (a.tierRank !== b.tierRank) return a.tierRank - b.tierRank;
+      const demA = a.toSold30 * 3 + a.toSold90;
+      const demB = b.toSold30 * 3 + b.toSold90;
+      if (demB !== demA) return demB - demA;
+      if (b.fromSafeSurplus !== a.fromSafeSurplus) return b.fromSafeSurplus - a.fromSafeSurplus;
+      return a.price - b.price || String(a.model).localeCompare(String(b.model));
+    });
+    return suggestions;
+  }
+
   return {
     roundToNearest50,
     suggestedDownPayment,
@@ -870,5 +1089,7 @@
     buildExpenseReceiptLookup,
     matchExpenseReceipt,
     aggregateSmartExpenses,
+    getManilaWeekdayInfo,
+    computeDemandSafeStockSwaps,
   };
 });

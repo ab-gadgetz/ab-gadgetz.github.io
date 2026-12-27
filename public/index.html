@@ -98,6 +98,7 @@
           <div id="cashierTabSwitch" class="cashier-tab-switch cashier-only-el hidden" role="tablist" aria-label="Cashier sections">
             <button type="button" class="cashier-switch-btn active" data-tab="inventory">📱 Inventory</button>
             <button type="button" class="cashier-switch-btn" data-tab="repos">🏷️ Repo Units</button>
+            <button type="button" class="cashier-switch-btn" data-tab="stockswap">🔄 Stockswap</button>
             <button type="button" class="cashier-switch-btn" data-tab="birBooks">🧾 Receipts &amp; BIR</button>
             <button type="button" id="cashierClosingCardBtn" class="secondary" style="padding:5px 9px;font-size:11.5px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;" title="End-of-Day Closing Card (Screenshot Ready)">🌙 Closing</button>
           </div>
@@ -204,7 +205,9 @@
               <button type="button" class="inv-tool-btn" data-tool="repo" aria-expanded="false">REPO PRICING</button>
             </div>
           </div>
-          <div id="cashierHeaderActions" class="hidden"></div>
+          <div id="cashierHeaderActions" class="hidden">
+            <button type="button" id="cashierQuickSwapBtn" class="cashier-switch-btn" style="padding:5px 10px;min-height:32px;font-size:11.5px;border-color:rgba(214,190,122,0.5);" title="Suggest &amp; Submit Monday Stockswaps">🔄 Monday Swap</button>
+          </div>
         </div>
         <div class="nav-kpis hidden" id="inventorySummaryGrid"></div>
       </div>
@@ -312,18 +315,22 @@
       <div id="tool-stockswap" class="sub-panel hidden">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
           <div>
-            <h3 style="margin:0;">Stock Swap Suggestions (All Branches)</h3>
-            <p class="muted small" style="margin:3px 0 0;">Moves surplus units from well-stocked branches to branches with 0 stock or low stock.</p>
+            <h3 style="margin:0;">Stock Swap Suggestions &amp; Cashier Requests</h3>
+            <p class="muted small" style="margin:3px 0 0;">Uses each branch's 30d/90d demand &amp; stock on hand—without sacrificing the transferring branch's own stock. Cashiers can suggest &amp; submit every Monday.</p>
           </div>
-          <button type="button" id="stockSwapPdfBtn" class="download-icon" title="Download Stock Swap Plan PDF" aria-label="Download Stock Swap Plan PDF">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path fill="#bd3b32" d="M4 2h11l5 5v15H4z"/>
-              <path fill="#fff" d="M14 2v6h6"/>
-              <text x="5.5" y="17" fill="#fff" font-size="6.5" font-family="Arial" font-weight="700">PDF</text>
-            </svg>
-            <span>PDF</span>
-          </button>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span id="adminSwapWindowNote" class="bir-badge-info">Monday Check...</span>
+            <button type="button" id="stockSwapPdfBtn" class="download-icon" title="Download Stock Swap Plan PDF" aria-label="Download Stock Swap Plan PDF">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#bd3b32" d="M4 2h11l5 5v15H4z"/>
+                <path fill="#fff" d="M14 2v6h6"/>
+                <text x="5.5" y="17" fill="#fff" font-size="6.5" font-family="Arial" font-weight="700">PDF</text>
+              </svg>
+              <span>PDF</span>
+            </button>
+          </div>
         </div>
+        <div id="adminSwapRequestsPanel" class="sub-panel" style="margin-bottom:10px;padding:10px;border-color:rgba(214,190,122,0.35);"></div>
         <div class="grid-3" style="margin-bottom:10px;">
           <div>
             <label for="swapTypeFilter">PRODUCT TYPE</label>
@@ -345,6 +352,8 @@
           <div>
             <label for="swapModeFilter">SWAP PRIORITY</label>
             <select id="swapModeFilter">
+              <option value="DEMAND_AND_ZERO">Demand + 0-Stock (Safe)</option>
+              <option value="DEMAND_ONLY">Proven Demand Shortages Only</option>
               <option value="ZERO_ONLY">0-Stock Fill Only</option>
               <option value="ALL_BALANCE">Include Low-Stock Balance</option>
             </select>
@@ -2073,6 +2082,67 @@
     <!-- TAB 9: REPO UNITS (DEDICATED CASHIER & STAFF TRIAGE TAB) -->
     <section id="tab-repos" class="tab-panel card">
       <div class="sub-panel" id="repoTabMount"></div>
+    </section>
+
+    <!-- TAB 9B: CASHIER MONDAY STOCKSWAP SUGGESTIONS & REQUESTS -->
+    <section id="tab-stockswap" class="tab-panel card">
+      <div class="bir-header-row">
+        <div>
+          <h2 style="margin:0;">🔄 Monday Stockswap Requests</h2>
+          <p class="muted small" id="cashierSwapBranchSub" style="margin:4px 0 0;">Request safe surplus units from other branches based on 30d/90d demand &amp; stock on hand—available every Monday only.</p>
+        </div>
+        <div class="bir-controls-bar">
+          <div class="field-group">
+            <label for="cashierSwapTypeFilter">Product Type</label>
+            <select id="cashierSwapTypeFilter">
+              <option value="Cellphones">Cellphones</option>
+              <option value="Accessories">Accessories</option>
+              <option value="ALL">All Products</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="cashierSwapModeFilter">Priority</label>
+            <select id="cashierSwapModeFilter">
+              <option value="DEMAND_AND_ZERO">Demand + 0-Stock</option>
+              <option value="DEMAND_ONLY">Demand Shortages Only</option>
+            </select>
+          </div>
+          <button type="button" id="cashierSwapRefreshBtn" class="secondary">🔄 Refresh</button>
+        </div>
+      </div>
+
+      <div id="cashierSwapMondayBanner" class="sub-panel" style="margin-top:10px;padding:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;"></div>
+
+      <div id="cashierSwapSuggestionsCard" class="sub-panel hidden" style="margin-top:12px;padding:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <h3 style="margin:0;">Demand-Safe Swap Suggestions Into Your Branch</h3>
+            <p class="muted small" style="margin:2px 0 0;">Transferring branch keeps its full 30-day demand buffer + floor stock—no donor branch stock is sacrificed.</p>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button type="button" id="cashierSwapSelectAllBtn" class="secondary btn-compact">☑ Select All</button>
+            <button type="button" id="cashierSwapClearBtn" class="secondary btn-compact">Clear</button>
+          </div>
+        </div>
+        <div id="cashierSwapSuggestionsList"></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--border-soft);">
+          <input type="text" id="cashierSwapNoteInput" placeholder="Optional note for Owner / sending branch (e.g. Customer waiting)" style="flex:1;min-width:210px;" />
+          <button type="button" id="cashierSubmitSwapsBtn" style="min-height:40px;font-weight:800;">📤 Submit Selected Stockswaps</button>
+        </div>
+      </div>
+
+      <div id="cashierSwapActionMsg" class="status-msg" style="margin-top:8px;"></div>
+
+      <div id="cashierSwapRequestsCard" class="sub-panel" style="margin-top:12px;padding:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <h3 style="margin:0;">Submitted Branch Stockswap Tracker</h3>
+          <div class="bir-subnav" id="cashierSwapReqSubTabs" style="margin:0;">
+            <button type="button" class="bir-sub-btn active" data-csview="incoming">📥 Requested by My Branch</button>
+            <button type="button" class="bir-sub-btn" data-csview="outgoing">📤 Approved to Send Out</button>
+          </div>
+        </div>
+        <div id="cashierSwapRequestsList"></div>
+      </div>
     </section>
 
     <!-- TAB 10: ONLINE BIR BOOKS, OR PHOTO UPLOADS & SALES RECONCILIATION -->

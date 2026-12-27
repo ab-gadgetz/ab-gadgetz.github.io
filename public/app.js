@@ -205,10 +205,16 @@ async function refreshActiveTab() {
     if (tab === 'inventory') {
       await loadInventory();
       if (state.activeInvTool === 'restock') await loadPlanning();
+      if (state.activeInvTool === 'stockswap') {
+        await Promise.all([loadDemandIndexForSwaps(), loadStockSwapRequests(false)]);
+        renderStockSwapTool();
+      }
       if (state.activeInvTool === 'repo') {
         mountRepoPricingPanel('tool');
         await renderRepoPricingTool();
       }
+    } else if (tab === 'stockswap') {
+      await loadCashierStockSwapTab();
     } else if (tab === 'sales') {
       await loadSalesSummary();
     } else if (tab === 'cashflow') {
@@ -274,7 +280,11 @@ document.querySelectorAll('.inv-tool-btn').forEach((btn) => {
     setInvToolsMenuOpen(false);
     syncInventoryToolHeaderState();
     if (state.activeInvTool === 'restock' && !state.planning) loadPlanning();
-    if (state.activeInvTool === 'stockswap') renderStockSwapTool();
+    if (state.activeInvTool === 'stockswap') {
+      renderStockSwapTool();
+      loadDemandIndexForSwaps().then(() => { if (state.activeInvTool === 'stockswap') renderStockSwapTool(); });
+      loadStockSwapRequests(true).then(() => { if (state.activeInvTool === 'stockswap') renderStockSwapTool(); });
+    }
     if (state.activeInvTool === 'health') renderHealth();
     if (state.activeInvTool === 'repo') {
       mountRepoPricingPanel('tool');
@@ -3170,6 +3180,10 @@ async function loadInventory(forceRefresh = false) {
     renderInventory();
     if (state.activeInvTool === 'health') renderHealth();
   }
+  if (state.userRole === 'ADMIN' && !state._swapReqsBootLoaded) {
+    state._swapReqsBootLoaded = true;
+    loadStockSwapRequests(false).then(() => { renderAdminActionAlerts(); }).catch(() => {});
+  }
   renderAdminActionAlerts();
 }
 
@@ -3181,6 +3195,11 @@ function renderAdminActionAlerts() {
     return;
   }
   const pills = [];
+  // 0. Pending Cashier Monday Stockswap Requests
+  const pendingSwaps = (state.stockSwapRequests || []).filter((r) => r && r.status === 'Pending');
+  if (pendingSwaps.length > 0) {
+    pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="stockswap" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(34,197,94,0.55);color:#86efac;background:rgba(22,101,52,0.35);">🔄 ${fmtNum(pendingSwaps.length)} Pending Stockswap Request${pendingSwaps.length === 1 ? '' : 's'}</button>`);
+  }
   // 1. Deposits turning repo-eligible (Overdue or This Month)
   const deps = state.quotasData?.deposits || ghBundleCache?.allDeposits || [];
   if (deps.length && typeof evaluateDepositRepoWindow === 'function' && typeof getDepositDatesMap === 'function') {
@@ -3268,6 +3287,10 @@ function renderAdminActionAlerts() {
         switchTab('inventory');
         const restockBtn = document.querySelector('.inv-tool-btn[data-tool="restock"]');
         if (restockBtn && state.activeInvTool !== 'restock') restockBtn.click();
+      } else if (act === 'stockswap') {
+        switchTab('inventory');
+        const swBtn = document.querySelector('.inv-tool-btn[data-tool="stockswap"]');
+        if (swBtn && state.activeInvTool !== 'stockswap') swBtn.click();
       }
     });
   });
@@ -4353,90 +4376,124 @@ function renderHealth() {
     </table>`;
 }
 
-function computeStockSwapSuggestions({ typeFilter = 'Cellphones', targetBranchId = 'ALL', modeFilter = 'ZERO_ONLY' } = {}) {
-  if (!state.inventory) return [];
-  const { branches, items } = state.inventory;
-  const suggestions = [];
+const STOCKSWAP_REQUESTS_KEY = 'branch_stockswap_requests';
+const STOCKSWAP_LOCAL_KEY = 'ab_stockswap_requests_v1';
+const STOCKSWAP_BRANCH_NAMES = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
 
-  for (const item of items) {
-    if (isRepoInventoryItem(item)) continue;
-    if ((item.lifecycle_status || 'Active') !== 'Active') continue;
-    const pType = item.product_type || 'Cellphones';
-    if (typeFilter !== 'ALL' && pType !== typeFilter) continue;
+function getClientManilaDayInfo(nowInput = new Date()) {
+  if (window.ABMathCore && typeof window.ABMathCore.getManilaWeekdayInfo === 'function') {
+    return window.ABMathCore.getManilaWeekdayInfo(nowInput);
+  }
+  const isoDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+  return { isoDate, weekday: 0, weekdayName: '', weekdayShort: '', isMonday: false, weekKey: isoDate, nextMondayIso: isoDate, nextMondayLabel: isoDate };
+}
 
-    // Build branch stock list for this product
-    const branchStates = branches.map((b) => {
-      const cell = item.byBranch[b.id] || { qtyAvailable: 0 };
-      return {
-        branchId: b.id,
-        branchName: b.name,
-        avail: Number(cell.qtyAvailable) || 0,
-      };
-    });
+function getLocalStockSwapRequests() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STOCKSWAP_LOCAL_KEY) || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
 
-    // Donors: branches with surplus >= 2 (keep at least 1 in donor, or 2 if donor is Molave and has >= 3)
-    const donors = branchStates
-      .map((bs) => {
-        const keepMin = bs.branchId === 'br-molave' && bs.avail >= 3 ? 2 : 1;
-        const surplus = Math.max(0, bs.avail - keepMin);
-        return { ...bs, remainingSurplus: surplus };
-      })
-      .filter((d) => d.remainingSurplus >= 1)
-      .sort((a, b) => b.remainingSurplus - a.remainingSurplus || b.avail - a.avail);
+function setLocalStockSwapRequests(list) {
+  try {
+    localStorage.setItem(STOCKSWAP_LOCAL_KEY, JSON.stringify((list || []).slice(0, 250)));
+  } catch {}
+}
 
-    if (!donors.length) continue;
-
-    // Needy branches: 0 stock (priority 1), or 1 stock when donor has >= 3 (priority 2)
-    const needy = branchStates
-      .filter((bs) => {
-        if (targetBranchId !== 'ALL' && bs.branchId !== targetBranchId) return false;
-        if (bs.avail === 0) return true;
-        if (modeFilter === 'ALL_BALANCE' && bs.avail === 1 && donors.some((d) => d.branchId !== bs.branchId && d.avail >= 3)) {
-          return true;
-        }
-        return false;
-      })
-      .sort((a, b) => a.avail - b.avail);
-
-    for (const target of needy) {
-      const donor = donors.find((d) => d.branchId !== target.branchId && d.remainingSurplus >= 1);
-      if (!donor) continue;
-      const desired = target.avail === 0 ? 1 : 1;
-      const swapQty = Math.min(donor.remainingSurplus, desired);
-      if (swapQty <= 0) continue;
-
-      donor.remainingSurplus -= swapQty;
-      suggestions.push({
-        productId: item.id,
-        sku: item.website_codes || item.sku,
-        model: item.model || item.name,
-        brand: item.brand || '',
-        productType: pType,
-        price: Number(item.base_price) || 0,
-        fromBranchId: donor.branchId,
-        fromBranch: donor.branchName,
-        fromBefore: donor.avail,
-        fromAfter: donor.avail - swapQty,
-        toBranchId: target.branchId,
-        toBranch: target.branchName,
-        toBefore: target.avail,
-        toAfter: target.avail + swapQty,
-        swapQty,
-        priority: target.avail === 0 ? '0-STOCK FILL' : 'BALANCE',
-        reason: target.avail === 0
-          ? `0 in ${target.branchName} • ${donor.branchName} has ${donor.avail}`
-          : `Low (${target.avail}) in ${target.branchName} • ${donor.branchName} has ${donor.avail}`,
-      });
+function mergeStockSwapRequestLists(localList, remoteList) {
+  const byId = new Map();
+  const stampOf = (r) => String(r?.completedAt || r?.reviewedAt || r?.updatedAt || r?.requestedAt || '');
+  for (const r of [...(localList || []), ...(remoteList || [])]) {
+    if (!r || !r.id) continue;
+    const prev = byId.get(r.id);
+    if (!prev || stampOf(r) >= stampOf(prev)) {
+      byId.set(r.id, r);
     }
   }
+  return [...byId.values()]
+    .sort((a, b) => String(b.requestedAt || '').localeCompare(String(a.requestedAt || '')))
+    .slice(0, 250);
+}
 
-  // Sort: 0-Stock Fills first, then highest donor stock, then lowest price
-  suggestions.sort((a, b) => {
-    if (a.toBefore !== b.toBefore) return a.toBefore - b.toBefore;
-    if (b.fromBefore !== a.fromBefore) return b.fromBefore - a.fromBefore;
-    return a.price - b.price || a.model.localeCompare(b.model);
-  });
-  return suggestions;
+async function loadStockSwapRequests(force = false) {
+  const local = getLocalStockSwapRequests();
+  state.stockSwapRequests = local;
+  try {
+    if (typeof fetchWorkerState === 'function') {
+      const rem = await fetchWorkerState(STOCKSWAP_REQUESTS_KEY, force).catch(() => null);
+      if (rem && Array.isArray(rem.requests)) {
+        const merged = mergeStockSwapRequestLists(local, rem.requests);
+        setLocalStockSwapRequests(merged);
+        state.stockSwapRequests = merged;
+      }
+    }
+  } catch {}
+  syncCashierStockSwapShortcutBtn();
+  return state.stockSwapRequests || [];
+}
+
+async function updateStockSwapRequestsInCloud(mutatorFn) {
+  const local = getLocalStockSwapRequests();
+  let baseList = local;
+  try {
+    if (typeof fetchWorkerState === 'function') {
+      const rem = await fetchWorkerState(STOCKSWAP_REQUESTS_KEY, true).catch(() => null);
+      if (rem && Array.isArray(rem.requests)) {
+        baseList = mergeStockSwapRequestLists(local, rem.requests);
+      }
+    }
+  } catch {}
+  const nextList = await mutatorFn(baseList.map((r) => ({ ...r })));
+  const cleaned = (Array.isArray(nextList) ? nextList : baseList)
+    .sort((a, b) => String(b.requestedAt || '').localeCompare(String(a.requestedAt || '')))
+    .slice(0, 250);
+  setLocalStockSwapRequests(cleaned);
+  state.stockSwapRequests = cleaned;
+  if (typeof putWorkerState === 'function') {
+    await putWorkerState(STOCKSWAP_REQUESTS_KEY, { updatedAt: new Date().toISOString(), requests: cleaned }).catch(() => {});
+  }
+  syncCashierStockSwapShortcutBtn();
+  if (state.userRole === 'ADMIN') renderAdminActionAlerts();
+  return cleaned;
+}
+
+async function loadDemandIndexForSwaps() {
+  if (!state.planning?.demandByProductBranch) {
+    try {
+      const p = await api('/api/planning');
+      if (p) state.planning = p;
+    } catch {}
+  }
+  return state.planning?.demandByProductBranch || buildRestockDemandIndex().byProdBranch;
+}
+
+function getStockSwapDemandLookup() {
+  if (state.planning?.demandByProductBranch && Object.keys(state.planning.demandByProductBranch).length > 0) {
+    return state.planning.demandByProductBranch;
+  }
+  return buildRestockDemandIndex().byProdBranch;
+}
+
+function computeStockSwapSuggestions({ typeFilter = 'Cellphones', targetBranchId = 'ALL', modeFilter = 'DEMAND_AND_ZERO', enforceMonday = false } = {}) {
+  if (!state.inventory) return [];
+  const { branches, items } = state.inventory;
+  const demandByProductBranch = getStockSwapDemandLookup();
+  if (window.ABMathCore && typeof window.ABMathCore.computeDemandSafeStockSwaps === 'function') {
+    return window.ABMathCore.computeDemandSafeStockSwaps({
+      items,
+      branches,
+      demandByProductBranch,
+      targetBranchId,
+      typeFilter,
+      modeFilter,
+      existingRequests: state.stockSwapRequests || [],
+      enforceMonday,
+    });
+  }
+  return [];
 }
 
 function formatSwapModelName(s) {
@@ -4488,11 +4545,175 @@ async function copyTextToClipboard(text) {
   return ok;
 }
 
+function formatSwapBadgeHtml(reqOrPriority) {
+  const txt = String(reqOrPriority || '');
+  if (/HIGH DEMAND/i.test(txt)) return `<span class="bir-badge-warn" style="border-color:rgba(239,68,68,0.5);background:rgba(239,68,68,0.16);color:#fca5a5;">🔥 ${escBirHtml ? escBirHtml(txt) : txt}</span>`;
+  if (/SHORTAGE/i.test(txt)) return `<span class="bir-badge-info">📈 ${txt}</span>`;
+  if (/Approved/i.test(txt)) return `<span class="bir-badge-ok">✓ Approved</span>`;
+  if (/Completed/i.test(txt)) return `<span class="bir-badge-info">📦 Received</span>`;
+  if (/Declined/i.test(txt)) return `<span class="bir-badge-warn" style="border-color:rgba(239,68,68,0.45);background:rgba(239,68,68,0.14);color:#fca5a5;">✕ Declined</span>`;
+  if (/Pending/i.test(txt)) return `<span class="bir-badge-warn">⏳ Pending Owner</span>`;
+  return `<span class="bir-badge-info">${txt}</span>`;
+}
+
+function renderAdminSwapRequestsPanel() {
+  const box = document.getElementById('adminSwapRequestsPanel');
+  if (!box) return;
+  const list = state.stockSwapRequests || [];
+  const pending = list.filter((r) => r.status === 'Pending');
+  const approved = list.filter((r) => r.status === 'Approved');
+  const filterVal = state.adminSwapReqFilter || 'active';
+  const shown = list.filter((r) => {
+    if (filterVal === 'pending') return r.status === 'Pending';
+    if (filterVal === 'active') return r.status === 'Pending' || r.status === 'Approved';
+    return true;
+  });
+
+  if (!list.length) {
+    box.innerHTML = `<div class="muted small">📥 <strong>Cashier Monday Swap Queue:</strong> No stockswap requests submitted by branch cashiers yet. Cashiers can suggest &amp; submit swaps every Monday.</div>`;
+    return;
+  }
+
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <strong style="color:var(--gold-bright);">📥 Cashier Submitted Stockswap Requests</strong>
+        ${pending.length ? `<span class="bir-badge-warn">${pending.length} Pending</span>` : ''}
+        ${approved.length ? `<span class="bir-badge-ok">${approved.length} Approved</span>` : ''}
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <select id="adminSwapReqFilterSel" style="min-height:30px;padding:3px 8px;font-size:11.5px;">
+          <option value="active" ${filterVal === 'active' ? 'selected' : ''}>Pending &amp; Approved</option>
+          <option value="pending" ${filterVal === 'pending' ? 'selected' : ''}>Pending Only (${pending.length})</option>
+          <option value="all" ${filterVal === 'all' ? 'selected' : ''}>All History (${list.length})</option>
+        </select>
+        ${pending.length ? `<button type="button" id="adminApproveAllSwapsBtn" class="btn-compact" style="background:#15803d;color:#fff;border-color:#22c55e;">✓ Approve All (${pending.length})</button>` : ''}
+        ${approved.length ? `<button type="button" id="adminCopyApprovedSwapsBtn" class="secondary btn-compact">📋 Copy Approved Slips</button>` : ''}
+      </div>
+    </div>
+    ${
+      shown.length
+        ? `<div class="table-wrap" style="max-height:280px;">
+            <table style="font-size:12px;">
+              <thead>
+                <tr>
+                  <th>Week / Requested</th>
+                  <th>Model</th>
+                  <th>Transfer</th>
+                  <th>Demand &amp; Donor Safety</th>
+                  <th>Qty</th>
+                  <th>Status</th>
+                  <th>Owner Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${shown
+                  .slice(0, 60)
+                  .map(
+                    (r) => `
+                  <tr>
+                    <td>
+                      <div style="font-weight:700;">${r.requestedDate || r.weekKey || ''}</div>
+                      <div class="muted small">by ${r.requestedByBranchName || r.toBranch || ''} Cashier</div>
+                    </td>
+                    <td>
+                      <strong>${formatSwapModelName(r)}</strong>
+                      ${r.note ? `<div class="small" style="color:#fde68a;">"${String(r.note).replace(/</g, '&lt;')}"</div>` : ''}
+                    </td>
+                    <td><strong>${r.fromBranch}</strong> → <strong style="color:var(--gold-bright);">${r.toBranch}</strong></td>
+                    <td class="small muted">
+                      <div>${r.fromBranch}: ${r.fromBefore} (keeps ${r.fromProtectedFloor ?? '-'}+ · 30d sold ${r.fromSold30 ?? 0})</div>
+                      <div>${r.toBranch}: ${r.toBefore} (30d ${r.toSold30 ?? 0} · 90d ${r.toSold90 ?? 0})</div>
+                    </td>
+                    <td class="num"><strong>${r.qty} pc${r.qty > 1 ? 's' : ''}</strong></td>
+                    <td>${formatSwapBadgeHtml(r.status)}</td>
+                    <td style="white-space:nowrap;">
+                      ${
+                        r.status === 'Pending'
+                          ? `<button type="button" class="btn-compact adm-swap-act" data-act="Approved" data-id="${r.id}" style="background:#15803d;color:#fff;border-color:#22c55e;">✓ Approve</button>
+                             <button type="button" class="secondary btn-compact adm-swap-act" data-act="Declined" data-id="${r.id}" style="color:#fca5a5;">✕</button>`
+                          : r.status === 'Approved'
+                            ? `<button type="button" class="secondary btn-compact adm-swap-act" data-act="Completed" data-id="${r.id}" style="color:#bae6fd;">📦 Mark Received</button>`
+                            : `<span class="muted small">${String(r.reviewedAt || '').slice(0, 10)}</span>`
+                      }
+                    </td>
+                  </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>`
+        : `<div class="muted small">No requests in this filter view.</div>`
+    }
+  `;
+
+  box.querySelector('#adminSwapReqFilterSel')?.addEventListener('change', (e) => {
+    state.adminSwapReqFilter = e.target.value;
+    renderAdminSwapRequestsPanel();
+  });
+
+  box.querySelector('#adminApproveAllSwapsBtn')?.addEventListener('click', async () => {
+    const nowIso = new Date().toISOString();
+    await updateStockSwapRequestsInCloud((all) =>
+      all.map((r) => (r.status === 'Pending' ? { ...r, status: 'Approved', reviewedAt: nowIso, reviewedBy: 'Owner' } : r))
+    );
+    renderStockSwapTool();
+  });
+
+  box.querySelector('#adminCopyApprovedSwapsBtn')?.addEventListener('click', async () => {
+    const approvedRows = (state.stockSwapRequests || []).filter((r) => r.status === 'Approved').map((r) => ({ ...r, swapQty: r.qty }));
+    const byFrom = new Map();
+    for (const s of approvedRows) {
+      if (!byFrom.has(s.fromBranch)) byFrom.set(s.fromBranch, []);
+      byFrom.get(s.fromBranch).push(s);
+    }
+    const text = [...byFrom.entries()].map(([bn, rows]) => buildBranchSwapCopyText(bn, rows)).filter(Boolean).join('\n\n');
+    const ok = await copyTextToClipboard(text);
+    const stEl = document.getElementById('stockSwapCopyStatus');
+    if (stEl) {
+      stEl.textContent = ok ? '✓ Copied all Approved Monday stockswap transfer slips.' : 'Unable to copy automatically.';
+      stEl.style.color = ok ? 'var(--gold-bright)' : 'var(--danger)';
+    }
+  });
+
+  box.querySelectorAll('.adm-swap-act').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id;
+      const nextStatus = btn.dataset.act;
+      const nowIso = new Date().toISOString();
+      await updateStockSwapRequestsInCloud((all) =>
+        all.map((r) =>
+          r.id === id
+            ? {
+                ...r,
+                status: nextStatus,
+                reviewedAt: nowIso,
+                reviewedBy: 'Owner',
+                ...(nextStatus === 'Completed' ? { completedAt: nowIso } : {}),
+              }
+            : r
+        )
+      );
+      renderStockSwapTool();
+    });
+  });
+}
+
 function renderStockSwapTool() {
+  const dayInfo = getClientManilaDayInfo();
+  const noteEl = document.getElementById('adminSwapWindowNote');
+  if (noteEl) {
+    noteEl.className = dayInfo.isMonday ? 'bir-badge-ok' : 'bir-badge-warn';
+    noteEl.textContent = dayInfo.isMonday
+      ? `🟢 Cashier Monday Window OPEN (${dayInfo.isoDate})`
+      : `🔒 Cashier Window: Next ${dayInfo.nextMondayLabel}`;
+  }
+  renderAdminSwapRequestsPanel();
+
   const typeFilter = document.getElementById('swapTypeFilter')?.value || 'Cellphones';
   const targetBranchId = document.getElementById('swapBranchFilter')?.value || 'ALL';
-  const modeFilter = document.getElementById('swapModeFilter')?.value || 'ZERO_ONLY';
-  const list = computeStockSwapSuggestions({ typeFilter, targetBranchId, modeFilter });
+  const modeFilter = document.getElementById('swapModeFilter')?.value || 'DEMAND_AND_ZERO';
+  const list = computeStockSwapSuggestions({ typeFilter, targetBranchId, modeFilter, enforceMonday: false });
   state.lastStockSwaps = list;
 
   const branches = state.inventory?.branches || [
@@ -4554,7 +4775,7 @@ function renderStockSwapTool() {
   if (statusEl) statusEl.textContent = '';
 
   if (!list.length) {
-    listEl.innerHTML = '<div class="muted small" style="padding:10px 0;">All branches are balanced—no stock swaps needed right now.</div>';
+    listEl.innerHTML = '<div class="muted small" style="padding:10px 0;">All donor branches are protected by their current demand floors—no safe stock swaps needed right now.</div>';
     return;
   }
 
@@ -4578,8 +4799,11 @@ function renderStockSwapTool() {
           ${rows
             .map(
               (s) => `
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:5px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
-              <span style="font-size:13px;">${formatSwapModelName(s)}</span>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.06);flex-wrap:wrap;">
+              <div>
+                <div style="font-size:13px;font-weight:600;">${formatSwapModelName(s)} ${formatSwapBadgeHtml(s.priority)}</div>
+                <div class="small muted">${s.reason || ''}</div>
+              </div>
               <strong style="color:var(--gold-bright);white-space:nowrap;">${s.swapQty} ${s.swapQty === 1 ? 'pc' : 'pcs'}</strong>
             </div>`
             )
@@ -4590,7 +4814,7 @@ function renderStockSwapTool() {
     sections.push(`
       <div class="sub-panel" style="margin-top:8px;padding:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <strong style="color:var(--gold-bright);font-size:14px;">${fromBranch} Branch</strong>
+          <strong style="color:var(--gold-bright);font-size:14px;">${fromBranch} Branch (Transferring Out — Demand Protected)</strong>
           <button type="button" class="btn btn-secondary btn-compact swap-copy-btn" data-branch="${fromBranch}" title="Copy ${fromBranch} Branch stockswap">
             ${copyIconSvg} <span>Copy</span>
           </button>
@@ -4742,6 +4966,404 @@ document.getElementById('swapTypeFilter')?.addEventListener('change', renderStoc
 document.getElementById('swapBranchFilter')?.addEventListener('change', renderStockSwapTool);
 document.getElementById('swapModeFilter')?.addEventListener('change', renderStockSwapTool);
 document.getElementById('stockSwapPdfBtn')?.addEventListener('click', downloadStockSwapPdf);
+
+function syncCashierStockSwapShortcutBtn() {
+  const dayInfo = getClientManilaDayInfo();
+  const branchId = state.userBranchId || '';
+  const openCnt = (state.stockSwapRequests || []).filter(
+    (r) =>
+      r &&
+      ((r.toBranchId === branchId && (r.status === 'Pending' || r.status === 'Approved')) ||
+        (r.fromBranchId === branchId && r.status === 'Approved'))
+  ).length;
+  const quickBtn = document.getElementById('cashierQuickSwapBtn');
+  if (quickBtn) {
+    quickBtn.innerHTML = dayInfo.isMonday
+      ? `🟢 Suggest Mon Swap${openCnt ? ` (${openCnt})` : ''}`
+      : `🔒 Mon Swap${openCnt ? ` (${openCnt})` : ''}`;
+    quickBtn.style.borderColor = dayInfo.isMonday ? 'rgba(34,197,94,0.65)' : 'rgba(214,190,122,0.4)';
+    quickBtn.style.color = dayInfo.isMonday ? '#86efac' : '#dfd09b';
+  }
+  const tabBtn = document.querySelector('#cashierTabSwitch .cashier-switch-btn[data-tab="stockswap"]');
+  if (tabBtn) {
+    tabBtn.textContent = openCnt ? `🔄 Stockswap (${openCnt})` : '🔄 Stockswap';
+  }
+}
+
+async function loadCashierStockSwapTab(force = false) {
+  await Promise.all([loadInventory(force), loadDemandIndexForSwaps(), loadStockSwapRequests(force)]);
+  renderCashierStockSwapTab();
+}
+
+function renderCashierStockSwapTab() {
+  const branchId = state.userBranchId || 'br-molave';
+  const branchName = STOCKSWAP_BRANCH_NAMES[branchId] || 'Branch';
+  const dayInfo = getClientManilaDayInfo();
+
+  const subEl = document.getElementById('cashierSwapBranchSub');
+  if (subEl) {
+    subEl.textContent = `Branch: ${branchName} • Suggest and submit safe transfers from other branches using 30d/90d demand & stock on hand—available every Monday only.`;
+  }
+
+  const banner = document.getElementById('cashierSwapMondayBanner');
+  if (banner) {
+    if (dayInfo.isMonday) {
+      banner.style.borderColor = 'rgba(34,197,94,0.55)';
+      banner.style.background = 'rgba(22,101,52,0.22)';
+      banner.innerHTML = `
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="bir-badge-ok">🟢 MONDAY SWAP WINDOW OPEN</span>
+            <strong style="color:#f8fafc;">${dayInfo.weekdayName}, ${dayInfo.isoDate}</strong>
+          </div>
+          <div class="small muted" style="margin-top:4px;">Click <strong>Suggest Monday Stockswaps</strong> to find units that other branches can safely spare into <strong>${branchName}</strong> without sacrificing their own on-hand demand stock.</div>
+        </div>
+        <button type="button" id="cashierSuggestSwapsBtn" style="min-height:40px;font-weight:800;background:#15803d;color:#fff;border-color:#22c55e;">🔍 Suggest Monday Stockswaps</button>
+      `;
+    } else {
+      banner.style.borderColor = 'rgba(245,158,11,0.55)';
+      banner.style.background = 'rgba(180,83,9,0.16)';
+      banner.innerHTML = `
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="bir-badge-warn">🔒 MONDAY ONLY</span>
+            <strong style="color:#fde68a;">Today is ${dayInfo.weekdayName} (${dayInfo.isoDate})</strong>
+          </div>
+          <div class="small muted" style="margin-top:4px;">Cashier stockswap suggestions open every Monday only so branches do not swap every day. Next swap window: <strong style="color:#f8fafc;">${dayInfo.nextMondayLabel}</strong>.</div>
+        </div>
+        <button type="button" id="cashierSuggestSwapsBtn" disabled style="min-height:40px;opacity:0.55;cursor:not-allowed;" title="Available every Monday only">🔒 Monday Only (${dayInfo.nextMondayLabel})</button>
+      `;
+    }
+    banner.querySelector('#cashierSuggestSwapsBtn')?.addEventListener('click', handleCashierSuggestSwapsClick);
+  }
+
+  const sugCard = document.getElementById('cashierSwapSuggestionsCard');
+  const sugListEl = document.getElementById('cashierSwapSuggestionsList');
+  if (sugCard && sugListEl) {
+    if (!dayInfo.isMonday || !state.cashierSwapSuggestedOnce) {
+      sugCard.classList.add('hidden');
+      sugListEl.innerHTML = '';
+    } else {
+      sugCard.classList.remove('hidden');
+      const items = state.cashierSwapSuggestions || [];
+      if (!items.length) {
+        sugListEl.innerHTML = `<div class="muted small" style="padding:10px 0;">No safe stockswap suggestions into <strong>${branchName}</strong> right now (transferring branches have no extra units above their own demand floor).</div>`;
+      } else {
+        sugListEl.innerHTML = `
+          <div class="table-wrap" style="max-height:360px;">
+            <table style="font-size:12.5px;">
+              <thead>
+                <tr>
+                  <th style="width:34px;">Pick</th>
+                  <th>Model &amp; Priority</th>
+                  <th>From Donor Branch</th>
+                  <th>Into ${branchName}</th>
+                  <th>Swap Qty</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${items
+                  .map((s, idx) => {
+                    const disabledAttr = s.alreadyRequestedThisWeek ? 'disabled' : '';
+                    const checkedAttr = s.alreadyRequestedThisWeek ? '' : 'checked';
+                    return `
+                    <tr>
+                      <td>
+                        <input type="checkbox" class="cashier-swap-chk" data-idx="${idx}" ${checkedAttr} ${disabledAttr} />
+                      </td>
+                      <td>
+                        <div><strong>${formatSwapModelName(s)}</strong></div>
+                        <div style="margin-top:3px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+                          ${formatSwapBadgeHtml(s.priority)}
+                          ${s.alreadyRequestedThisWeek ? '<span class="bir-badge-ok">✓ Submitted This Mon</span>' : ''}
+                        </div>
+                      </td>
+                      <td>
+                        <div><strong>${s.fromBranch}</strong> · On hand: <strong>${s.fromBefore}</strong></div>
+                        <div class="small muted">30d sold: ${s.fromSold30} · Keeps ≥${s.fromProtectedFloor} (Surplus: ${s.fromSafeSurplus})</div>
+                      </td>
+                      <td>
+                        <div>On hand: <strong>${s.toBefore}</strong> → <strong style="color:#86efac;">${s.toAfter}</strong></div>
+                        <div class="small muted">30d sold: ${s.toSold30} · 90d sold: ${s.toSold90}</div>
+                      </td>
+                      <td style="white-space:nowrap;">
+                        <input type="number" class="cashier-swap-qty" data-idx="${idx}" min="1" max="${s.fromSafeSurplus || s.swapQty}" step="1" value="${s.swapQty}" ${disabledAttr} style="width:58px;min-height:32px;text-align:center;" />
+                        <div class="small muted" style="text-align:center;">max ${s.swapQty}</div>
+                      </td>
+                    </tr>`;
+                  })
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
+      const subBtn = document.getElementById('cashierSubmitSwapsBtn');
+      if (subBtn) subBtn.disabled = !items.some((x) => !x.alreadyRequestedThisWeek);
+    }
+  }
+
+  renderCashierSwapRequestsTracker();
+}
+
+function renderCashierSwapRequestsTracker() {
+  const listEl = document.getElementById('cashierSwapRequestsList');
+  if (!listEl) return;
+  const branchId = state.userBranchId || 'br-molave';
+  const branchName = STOCKSWAP_BRANCH_NAMES[branchId] || 'Branch';
+  const viewMode = state.cashierSwapViewMode || 'incoming';
+  document.querySelectorAll('#cashierSwapReqSubTabs .bir-sub-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.csview === viewMode);
+  });
+
+  const all = state.stockSwapRequests || [];
+  const filtered = all.filter((r) => {
+    if (!r) return false;
+    if (viewMode === 'outgoing') return r.fromBranchId === branchId && (r.status === 'Approved' || r.status === 'Completed');
+    return r.toBranchId === branchId;
+  });
+
+  if (!filtered.length) {
+    listEl.innerHTML = viewMode === 'outgoing'
+      ? `<div class="muted small" style="padding:10px 0;">No Owner-approved transfers to send out from ${branchName} yet.</div>`
+      : `<div class="muted small" style="padding:10px 0;">No stockswap requests submitted for ${branchName} yet.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = `
+    <div class="table-wrap" style="max-height:340px;">
+      <table style="font-size:12.5px;">
+        <thead>
+          <tr>
+            <th>Monday / Date</th>
+            <th>Model</th>
+            <th>${viewMode === 'outgoing' ? 'Send To Branch' : 'From Branch'}</th>
+            <th>Qty</th>
+            <th>Status</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${filtered
+            .slice(0, 60)
+            .map(
+              (r) => `
+            <tr>
+              <td>
+                <strong>${r.weekKey || r.requestedDate || ''}</strong>
+                <div class="small muted">${String(r.requestedAt || '').slice(0, 10)}</div>
+              </td>
+              <td>
+                <strong>${formatSwapModelName(r)}</strong>
+                ${r.note ? `<div class="small muted">Note: ${String(r.note).replace(/</g, '&lt;')}</div>` : ''}
+              </td>
+              <td><strong>${viewMode === 'outgoing' ? r.toBranch : r.fromBranch}</strong></td>
+              <td class="num"><strong>${r.qty} pc${r.qty > 1 ? 's' : ''}</strong></td>
+              <td>${formatSwapBadgeHtml(r.status)}</td>
+              <td style="white-space:nowrap;">
+                ${
+                  viewMode === 'incoming' && r.status === 'Approved'
+                    ? `<button type="button" class="btn-compact cashier-swap-recv-btn" data-id="${r.id}" style="background:#15803d;color:#fff;border-color:#22c55e;">✓ Mark Received</button>`
+                    : viewMode === 'outgoing' && r.status === 'Approved'
+                      ? `<button type="button" class="secondary btn-compact cashier-swap-copy-btn" data-id="${r.id}">📋 Copy Slip</button>`
+                      : `<span class="muted small">${r.completedAt ? String(r.completedAt).slice(0, 10) : (r.reviewedAt ? String(r.reviewedAt).slice(0, 10) : 'Awaiting Owner')}</span>`
+                }
+              </td>
+            </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+
+  listEl.querySelectorAll('.cashier-swap-recv-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id;
+      const nowIso = new Date().toISOString();
+      await updateStockSwapRequestsInCloud((cur) =>
+        cur.map((r) => (r.id === id ? { ...r, status: 'Completed', completedAt: nowIso, completedByBranch: branchId } : r))
+      );
+      const msgEl = document.getElementById('cashierSwapActionMsg');
+      if (msgEl) msgEl.innerHTML = `<span style="color:#86efac;">✓ Marked stockswap as Received by ${branchName}.</span>`;
+      renderCashierSwapRequestsTracker();
+    });
+  });
+
+  listEl.querySelectorAll('.cashier-swap-copy-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const req = (state.stockSwapRequests || []).find((r) => r.id === btn.dataset.id);
+      if (!req) return;
+      const txt = buildBranchSwapCopyText(branchName, [{ ...req, swapQty: req.qty }]);
+      const ok = await copyTextToClipboard(txt);
+      const msgEl = document.getElementById('cashierSwapActionMsg');
+      if (msgEl) msgEl.textContent = ok ? `✓ Copied transfer slip for ${formatSwapModelName(req)}.` : 'Unable to copy automatically.';
+    });
+  });
+}
+
+async function handleCashierSuggestSwapsClick() {
+  const dayInfo = getClientManilaDayInfo();
+  const msgEl = document.getElementById('cashierSwapActionMsg');
+  if (!dayInfo.isMonday) {
+    if (msgEl) {
+      msgEl.innerHTML = `<span style="color:#fcd34d;">🔒 Stockswap suggestions are enabled every Monday only (Next window: ${dayInfo.nextMondayLabel}).</span>`;
+    }
+    return;
+  }
+  const btn = document.getElementById('cashierSuggestSwapsBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Calculating demand & surplus...'; }
+  try {
+    if (!state.inventory?.items?.length) await loadInventory();
+    await loadDemandIndexForSwaps();
+    await loadStockSwapRequests(true);
+    const branchId = state.userBranchId || 'br-molave';
+    const typeFilter = document.getElementById('cashierSwapTypeFilter')?.value || 'Cellphones';
+    const modeFilter = document.getElementById('cashierSwapModeFilter')?.value || 'DEMAND_AND_ZERO';
+    const list = computeStockSwapSuggestions({
+      typeFilter,
+      targetBranchId: branchId,
+      modeFilter,
+      enforceMonday: true,
+    });
+    state.cashierSwapSuggestions = list;
+    state.cashierSwapSuggestedOnce = true;
+    if (msgEl) {
+      msgEl.innerHTML = list.length
+        ? `<span style="color:#86efac;">✓ Found ${list.length} safe Monday stockswap suggestion${list.length === 1 ? '' : 's'} into ${STOCKSWAP_BRANCH_NAMES[branchId] || 'your branch'}.</span>`
+        : `<span class="muted">No safe surpluses available right now from other branches.</span>`;
+    }
+    renderCashierStockSwapTab();
+  } finally {
+    if (btn && dayInfo.isMonday) { btn.disabled = false; btn.textContent = '🔍 Suggest Monday Stockswaps'; }
+  }
+}
+
+async function submitCashierStockSwapRequests() {
+  const dayInfo = getClientManilaDayInfo();
+  const msgEl = document.getElementById('cashierSwapActionMsg');
+  if (!dayInfo.isMonday) {
+    if (msgEl) msgEl.innerHTML = `<span style="color:#fcd34d;">🔒 Submissions are locked today (${dayInfo.weekdayName}) — available Monday only.</span>`;
+    return;
+  }
+  const branchId = state.userBranchId || 'br-molave';
+  const branchName = STOCKSWAP_BRANCH_NAMES[branchId] || 'Branch';
+  const checkedBoxes = [...document.querySelectorAll('#cashierSwapSuggestionsList .cashier-swap-chk:checked')];
+  if (!checkedBoxes.length) {
+    if (msgEl) msgEl.innerHTML = `<span style="color:#fcd34d;">Select at least 1 stockswap item to submit.</span>`;
+    return;
+  }
+
+  const note = String(document.getElementById('cashierSwapNoteInput')?.value || '').trim().slice(0, 160);
+  const subBtn = document.getElementById('cashierSubmitSwapsBtn');
+  if (subBtn) { subBtn.disabled = true; subBtn.textContent = 'Submitting...'; }
+  try {
+    const selectedEntries = [];
+    for (const chk of checkedBoxes) {
+      const idx = Number(chk.dataset.idx);
+      const row = state.cashierSwapSuggestions?.[idx];
+      if (!row || row.alreadyRequestedThisWeek) continue;
+      const qtyInp = document.querySelector(`#cashierSwapSuggestionsList .cashier-swap-qty[data-idx="${idx}"]`);
+      const maxSafe = Math.max(1, Number(row.fromSafeSurplus || row.swapQty) || 1);
+      const reqQty = Math.max(1, Math.min(maxSafe, Math.round(Number(qtyInp?.value) || row.swapQty || 1)));
+      selectedEntries.push({ row, reqQty });
+    }
+    if (!selectedEntries.length) {
+      if (msgEl) msgEl.innerHTML = `<span style="color:#fcd34d;">Selected items were already submitted this Monday.</span>`;
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let addedCount = 0;
+    await updateStockSwapRequestsInCloud((existing) => {
+      const openKeys = new Set(
+        existing
+          .filter((r) => (r.status === 'Pending' || r.status === 'Approved') && (!r.weekKey || r.weekKey === dayInfo.weekKey))
+          .map((r) => `${r.productId}::${r.fromBranchId}::${r.toBranchId}`)
+      );
+      const next = [...existing];
+      for (const { row, reqQty } of selectedEntries) {
+        const pk = `${row.productId}::${row.fromBranchId}::${row.toBranchId}`;
+        if (openKeys.has(pk)) continue;
+        openKeys.add(pk);
+        addedCount++;
+        const seq = String(next.length + 1).padStart(2, '0');
+        next.unshift({
+          id: `SWP-${dayInfo.isoDate.replace(/-/g, '')}-${branchId.replace('br-', '').toUpperCase()}-${seq}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+          weekKey: dayInfo.weekKey,
+          requestedDate: dayInfo.isoDate,
+          requestedAt: nowIso,
+          requestedByRole: state.userRole || 'CASHIER',
+          requestedByBranchId: branchId,
+          requestedByBranchName: branchName,
+          fromBranchId: row.fromBranchId,
+          fromBranch: row.fromBranch,
+          fromBefore: row.fromBefore,
+          fromProtectedFloor: row.fromProtectedFloor,
+          fromSold30: row.fromSold30,
+          fromSold90: row.fromSold90,
+          toBranchId: row.toBranchId,
+          toBranch: row.toBranch,
+          toBefore: row.toBefore,
+          toSold30: row.toSold30,
+          toSold90: row.toSold90,
+          productId: row.productId,
+          sku: row.sku,
+          model: row.model,
+          brand: row.brand,
+          productType: row.productType,
+          qty: reqQty,
+          maxSafeQty: row.swapQty,
+          reason: row.reason,
+          note,
+          status: 'Pending',
+          reviewedAt: '',
+          reviewedBy: '',
+        });
+      }
+      return next;
+    });
+
+    if (document.getElementById('cashierSwapNoteInput')) document.getElementById('cashierSwapNoteInput').value = '';
+    // Recompute suggestions with updated reserved quantities
+    state.cashierSwapSuggestions = computeStockSwapSuggestions({
+      typeFilter: document.getElementById('cashierSwapTypeFilter')?.value || 'Cellphones',
+      targetBranchId: branchId,
+      modeFilter: document.getElementById('cashierSwapModeFilter')?.value || 'DEMAND_AND_ZERO',
+      enforceMonday: true,
+    });
+    if (msgEl) {
+      msgEl.innerHTML = `<span style="color:#86efac;">✓ Submitted ${addedCount} Monday stockswap request${addedCount === 1 ? '' : 's'} for ${branchName} to Owner!</span>`;
+    }
+    renderCashierStockSwapTab();
+  } finally {
+    if (subBtn) { subBtn.disabled = false; subBtn.textContent = '📤 Submit Selected Stockswaps'; }
+  }
+}
+
+document.getElementById('cashierQuickSwapBtn')?.addEventListener('click', () => {
+  switchTab('stockswap');
+});
+document.getElementById('cashierSwapRefreshBtn')?.addEventListener('click', () => loadCashierStockSwapTab(true));
+document.getElementById('cashierSwapTypeFilter')?.addEventListener('change', () => {
+  if (state.cashierSwapSuggestedOnce && getClientManilaDayInfo().isMonday) handleCashierSuggestSwapsClick();
+});
+document.getElementById('cashierSwapModeFilter')?.addEventListener('change', () => {
+  if (state.cashierSwapSuggestedOnce && getClientManilaDayInfo().isMonday) handleCashierSuggestSwapsClick();
+});
+document.getElementById('cashierSwapSelectAllBtn')?.addEventListener('click', () => {
+  document.querySelectorAll('#cashierSwapSuggestionsList .cashier-swap-chk:not(:disabled)').forEach((c) => { c.checked = true; });
+});
+document.getElementById('cashierSwapClearBtn')?.addEventListener('click', () => {
+  document.querySelectorAll('#cashierSwapSuggestionsList .cashier-swap-chk').forEach((c) => { c.checked = false; });
+});
+document.getElementById('cashierSubmitSwapsBtn')?.addEventListener('click', submitCashierStockSwapRequests);
+document.querySelectorAll('#cashierSwapReqSubTabs .bir-sub-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.cashierSwapViewMode = btn.dataset.csview || 'incoming';
+    renderCashierSwapRequestsTracker();
+  });
+});
 
 const SUPPLIER_ORDER = ['AB Main Supplier', 'A&K', 'Online Purchase'];
 const BRANCH_ORDER = ['Molave', 'Tambulig', 'Bonifacio'];
@@ -22872,15 +23494,20 @@ function applyRolePermissions() {
   }
   syncInventoryToolHeaderState();
 
-  // Restrict available tabs by role (Cashiers get Inventory, Repo Units & BIR OR/Books upload)
+  // Restrict available tabs by role (Cashiers get Inventory, Repo Units, Monday Stockswap & BIR OR/Books upload)
   const allowedTabs =
     role === 'CASHIER'
-      ? ['inventory', 'repos', 'birBooks']
+      ? ['inventory', 'repos', 'stockswap', 'birBooks']
       : role === 'CI'
         ? ['quotas', 'catalogs']
         : role === 'AUDITOR'
           ? ['quotas']
           : ['inventory', 'sales', 'cashflow', 'activity', 'finance', 'birBooks', 'receivables', 'quotas', 'catalogs', 'websiteStock', 'staffPins'];
+
+  if (role === 'CASHIER' || role === 'ADMIN') {
+    syncCashierStockSwapShortcutBtn();
+    loadStockSwapRequests(false).catch(() => {});
+  }
 
   document.querySelectorAll('.tab[data-tab], .mnav-btn[data-tab], .cashier-switch-btn[data-tab]').forEach((btn) => {
     const t = btn.dataset.tab;
