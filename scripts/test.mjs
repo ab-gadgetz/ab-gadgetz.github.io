@@ -442,16 +442,43 @@ assert.equal(splitSupSheets[1].headerTitle, 'FOR SYSTEM INPUT: TAMBULIG (ONLINE)
 assert.equal(splitSupSheets[0].totalCostValue, 16800);
 assert.equal(splitSupSheets[1].totalCostValue, 8250);
 
-for (const id of ['posOpenSavedBtn', 'posNewOrderBtn', 'posSavedDrawer', 'posSaveCopyBtn', 'sysInputGroupTabs']) {
+for (const id of [
+  'posOpenSavedBtn', 'posNewOrderBtn', 'posSavedDrawer', 'posSaveCopyBtn',
+  'sysInputGroupTabs', 'sysInputAbCostBlock', 'sysInputAbBulkTabs', 'sysInputAbPickBox',
+]) {
   assert(indexHtml.includes(`id="${id}"`), `index.html missing #${id}`);
 }
 assert(
   appJs.includes('openOrderInPosModal') &&
   appJs.includes('saveInlineSupplierEdit') &&
   appJs.includes('pos_saved_orders') &&
-  appJs.includes('buildPosCartSummaryHtml'),
-  'POS supports editable supplier costs, mixed A&K/Online costing, 2-branch targeting, and Saved POS Order reloading'
+  appJs.includes('buildPosCartSummaryHtml') &&
+  appJs.includes('setSysInputAbSelectionMode') &&
+  appJs.includes('renderSystemInputAbPickTable'),
+  'POS supports editable supplier costs, mixed A&K/Online costing, 2-branch targeting, Saved POS Order reloading, and bulk/per-item AB Main preview costing'
 );
+
+// Per-item and bulk AB Main preview price substitution retains original A&K / Online costs
+const abOptItems = [
+  { displayName: 'Infinix Hot 70 4/128gb', supplier: 'A&K', qty: 8, cost: 8400, costAb: 8459, costWeb: 8459, srp: 9450, previewUseAbMain: false },
+  { displayName: 'Infinix Hot 70 4/128gb', supplier: 'Online Purchase', qty: 1, cost: 6980.76, costAb: 8459, costWeb: 8459, srp: 9450, previewUseAbMain: true },
+  { displayName: 'Vivo Y05E 4/64gb', supplier: 'Online Purchase', qty: 1, cost: 5649.21, costAb: 0, costWeb: 5799, srp: 7990, previewUseAbMain: false },
+  { displayName: 'Custom No-AB Speaker', supplier: 'A&K', qty: 2, cost: 3900, costAb: 0, costWeb: 0, srp: 5990, previewUseAbMain: true },
+];
+const partialAbSheets = mathCore.buildSystemInputSheets(abOptItems, { includeCost: true, distributionMode: 'single', targetBranchId: 'br-molave' });
+assert.equal(partialAbSheets[0].rows.length, 4, 'Per-item AB Main keeps A&K row at 8400 and switches only selected Online row to 8459');
+assert.equal(partialAbSheets[0].rows[0].cost, 8400);
+assert.equal(partialAbSheets[0].rows[1].cost, 8459);
+assert.equal(partialAbSheets[0].rows[2].cost, 5649.21, 'Unchecked Online item retains original 5649.21 cost');
+assert.equal(partialAbSheets[0].rows[3].cost, 3900, 'Item without AB/Web cost falls back safely to entered cost');
+assert.equal(abOptItems[1].cost, 6980.76, 'Original Online cost on input item object is never overwritten');
+
+const bulkAbItems = abOptItems.map((x) => ({ ...x, previewUseAbMain: true }));
+const bulkAbSheets = mathCore.buildSystemInputSheets(bulkAbItems, { includeCost: true, distributionMode: 'single', targetBranchId: 'br-molave' });
+assert.equal(bulkAbSheets[0].rows.length, 3, 'Bulk AB Main merges identical model+price+SRP rows when both switch to 8459 AB Main');
+assert.equal(bulkAbSheets[0].rows[0].pieces, 9);
+assert.equal(bulkAbSheets[0].rows[0].cost, 8459);
+assert.equal(bulkAbSheets[0].rows[1].cost, 5799, 'Web AB fallback applies when costAb is 0');
 
 // BIR OR Reconciliation, Monthly Books & PHP Non-VAT Tax Estimator tests
 const sampleSysSales = [

@@ -151,6 +151,15 @@
     return { srp, cost, costSource, costAk, costOnline, costAb, costWeb };
   }
 
+  function resolvePreviewAbMainCost(item) {
+    const actualCost = Math.max(0, Number(item?.cost ?? item?.unitCost) || 0);
+    const abMainCost = Math.max(0, Number(item?.costAb ?? item?.abMainCost ?? item?.cost_ab) || 0);
+    const webAbCost = Math.max(0, Number(item?.costWeb ?? item?.webAbCost ?? item?.cost_price) || 0);
+    const targetAbCost = abMainCost > 0 ? abMainCost : webAbCost;
+    const sourceTag = abMainCost > 0 ? 'AB Main' : (webAbCost > 0 ? 'Web AB' : 'None');
+    return { actualCost, abMainCost, webAbCost, targetAbCost, sourceTag };
+  }
+
   function distributeQtyAcrossBranches(totalQty, weightsOrIds, branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio']) {
     const total = Math.max(0, Math.round(Number(totalQty) || 0));
     const ids = Array.isArray(branchIds) && branchIds.length ? branchIds : ['br-molave', 'br-tambulig', 'br-bonifacio'];
@@ -222,7 +231,8 @@
         const qty = qtyGetter(it);
         if (qty <= 0) continue;
         const name = String(it.displayName || it.displayModel || it.model || it.name || 'Item').trim();
-        const cost = Math.max(0, Number(it.cost ?? it.unitCost) || 0);
+        const resCost = resolvePreviewAbMainCost(it);
+        const cost = it?.previewUseAbMain && resCost.targetAbCost > 0 ? resCost.targetAbCost : resCost.actualCost;
         const srp = Math.max(0, Number(it.srp ?? it.base_price) || 0);
         const rowKey = `${name.toLowerCase()}::${cost.toFixed(2)}::${srp.toFixed(2)}`;
         if (byRowKey.has(rowKey)) {
@@ -584,6 +594,7 @@
     fastManilaDateFromIso,
     suggestPosSupplierPricing,
     distributeQtyAcrossBranches,
+    resolvePreviewAbMainCost,
     buildSystemInputSheets,
     matchesPosSearchQuery,
     reconcileSalesWithOrRecords,

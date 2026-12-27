@@ -23617,6 +23617,7 @@ const sysInputPreviewState = {
   source: 'pos', // 'pos' | 'reorder'
   includeCost: true,
   splitBySupplier: false,
+  showAbPicker: false,
   distMode: 'single',
   singleBranchId: 'br-molave',
   selectedDistBranches: ['br-molave', 'br-tambulig', 'br-bonifacio'],
@@ -24863,30 +24864,69 @@ function openPosOrderModal() {
   setTimeout(() => document.getElementById('posCatalogSearch')?.focus(), 60);
 }
 
+function findInventoryMatchForSysInput(productId, displayName, itemsById, itemsByCompact) {
+  if (productId && itemsById.has(productId)) return itemsById.get(productId);
+  if (itemsByCompact && displayName) {
+    const compact = String(displayName).toLowerCase().replace(/\bplus\b/g, '+').replace(/(\d)\s*gb\b/g, '$1').replace(/[^a-z0-9+]+/g, '');
+    if (compact && itemsByCompact.has(compact)) return itemsByCompact.get(compact);
+  }
+  return null;
+}
+
+function buildSysInputInventoryLookups() {
+  const allInv = state.inventory?.items || [];
+  const itemsById = new Map();
+  const itemsByCompact = new Map();
+  for (const p of allInv) {
+    itemsById.set(p.id, p);
+    const label = String(p.model || p.name || '').toLowerCase().replace(/\bplus\b/g, '+').replace(/(\d)\s*gb\b/g, '$1').replace(/[^a-z0-9+]+/g, '');
+    if (label && !itemsByCompact.has(label)) itemsByCompact.set(label, p);
+  }
+  return { itemsById, itemsByCompact };
+}
+
+function getSysInputRowAbCostInfo(it) {
+  if (window.ABMathCore && typeof window.ABMathCore.resolvePreviewAbMainCost === 'function') {
+    return window.ABMathCore.resolvePreviewAbMainCost(it);
+  }
+  const actualCost = Math.max(0, Number(it?.cost ?? it?.unitCost) || 0);
+  const abMainCost = Math.max(0, Number(it?.costAb ?? it?.abMainCost ?? it?.cost_ab) || 0);
+  const webAbCost = Math.max(0, Number(it?.costWeb ?? it?.webAbCost ?? it?.cost_price) || 0);
+  const targetAbCost = abMainCost > 0 ? abMainCost : webAbCost;
+  const sourceTag = abMainCost > 0 ? 'AB Main' : (webAbCost > 0 ? 'Web AB' : 'None');
+  return { actualCost, abMainCost, webAbCost, targetAbCost, sourceTag };
+}
+
 function convertOrderRowsToSysInputItems(rows) {
   const map = new Map();
-  const itemsById = new Map((state.inventory?.items || []).map((p) => [p.id, p]));
+  const { itemsById, itemsByCompact } = buildSysInputInventoryLookups();
   for (const r of rows || []) {
     const qty = Math.max(0, Math.round(Number(r.qty) || 0));
     if (qty <= 0) continue;
-    const prod = itemsById.get(r.productId);
-    const displayName = String(r.displayModel || r.displayName || r.model || prod?.name || 'Item').trim();
+    const displayName = String(r.displayModel || r.displayName || r.model || 'Item').trim();
+    const prod = findInventoryMatchForSysInput(r.productId, displayName, itemsById, itemsByCompact);
+    const resolvedName = String(r.displayModel || r.displayName || r.model || prod?.name || 'Item').trim();
     const cost = Math.max(0, Number(r.unitCost ?? r.cost) || 0);
     const srp = Math.max(0, Number(r.srp ?? prod?.base_price) || 0);
     const sup = r.supplier || 'A&K';
+    const costAb = Math.max(0, Number(r.costAb ?? prod?.cost_ab) || 0);
+    const costWeb = Math.max(0, Number(r.costWeb ?? prod?.cost_price) || 0);
     const bid = POS_BRANCH_LABELS[r.branchId]
       ? r.branchId
       : Object.entries(POS_BRANCH_NAMES).find(([, nm]) => nm.toLowerCase() === String(r.branchName || '').toLowerCase())?.[0] || 'br-molave';
-    const key = `${r.productId || displayName}::${sup}::${cost.toFixed(2)}::${srp.toFixed(2)}`;
+    const key = `${r.productId || resolvedName}::${sup}::${cost.toFixed(2)}::${srp.toFixed(2)}`;
     if (!map.has(key)) {
       map.set(key, {
         uid: key,
-        productId: r.productId || '',
-        displayName,
+        productId: r.productId || prod?.id || '',
+        displayName: resolvedName,
         supplier: sup,
         qty: 0,
         branchQtys: { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 },
         cost,
+        costAb,
+        costWeb,
+        previewUseAbMain: false,
         srp,
       });
     }
@@ -24905,27 +24945,35 @@ function openSystemInputPreviewFromPos() {
     return;
   }
   syncPosEditedCostsToCatalog(validRows).catch(() => {});
+  const { itemsById, itemsByCompact } = buildSysInputInventoryLookups();
   const distinctSups = [...new Set(validRows.map((r) => r.supplier || 'A&K'))];
   sysInputPreviewState.source = 'pos';
   sysInputPreviewState.distMode = posOrderState.distMode;
   sysInputPreviewState.singleBranchId = posOrderState.singleBranchId;
   sysInputPreviewState.selectedDistBranches = [...(posOrderState.selectedDistBranches || POS_BRANCH_IDS)];
   sysInputPreviewState.splitBySupplier = false;
+  sysInputPreviewState.showAbPicker = false;
   sysInputPreviewState.supplierLabel = distinctSups.join(' + ');
-  sysInputPreviewState.items = validRows.map((r) => ({
-    uid: r.uid,
-    productId: r.productId,
-    displayName: r.displayName,
-    supplier: r.supplier || 'A&K',
-    qty: getItemTotalPieces(r),
-    branchQtys: {
-      'br-molave': Number(r.branchQtys?.['br-molave']) || 0,
-      'br-tambulig': Number(r.branchQtys?.['br-tambulig']) || 0,
-      'br-bonifacio': Number(r.branchQtys?.['br-bonifacio']) || 0,
-    },
-    cost: Number(r.cost) || 0,
-    srp: Number(r.srp) || 0,
-  }));
+  sysInputPreviewState.items = validRows.map((r) => {
+    const prod = findInventoryMatchForSysInput(r.productId, r.displayName, itemsById, itemsByCompact);
+    return {
+      uid: r.uid,
+      productId: r.productId,
+      displayName: r.displayName,
+      supplier: r.supplier || 'A&K',
+      qty: getItemTotalPieces(r),
+      branchQtys: {
+        'br-molave': Number(r.branchQtys?.['br-molave']) || 0,
+        'br-tambulig': Number(r.branchQtys?.['br-tambulig']) || 0,
+        'br-bonifacio': Number(r.branchQtys?.['br-bonifacio']) || 0,
+      },
+      cost: Number(r.cost) || 0,
+      costAb: Math.max(0, Number(r.costAb ?? prod?.cost_ab) || 0),
+      costWeb: Math.max(0, Number(r.costWeb ?? prod?.cost_price) || 0),
+      previewUseAbMain: false,
+      srp: Number(r.srp) || 0,
+    };
+  });
   renderSystemInputPreviewModal();
   document.getElementById('systemInputPreviewModal')?.classList.remove('hidden');
 }
@@ -24949,6 +24997,7 @@ function openSystemInputPreviewFromOrder(overrideOrder = null) {
   sysInputPreviewState.singleBranchId = branchArr[0] || 'br-molave';
   sysInputPreviewState.selectedDistBranches = branchArr.length >= 2 ? branchArr : [...POS_BRANCH_IDS];
   sysInputPreviewState.splitBySupplier = false;
+  sysInputPreviewState.showAbPicker = false;
   sysInputPreviewState.supplierLabel = order?.title || selected[0]?.supplier || 'Order';
   sysInputPreviewState.items = items;
   renderSystemInputPreviewModal();
@@ -25102,6 +25151,7 @@ function renderSystemInputSheetsStage() {
 
   if (subEl) {
     const supCostTotals = new Map();
+    let abMainCount = 0;
     for (const it of sysInputPreviewState.items || []) {
       const sName = it.supplier || 'A&K';
       const activeIds = sysInputPreviewState.distMode === 'single'
@@ -25110,12 +25160,16 @@ function renderSystemInputSheetsStage() {
       const q = activeIds
         ? activeIds.reduce((sum, bid) => sum + Math.max(0, Math.round(Number(it.branchQtys?.[bid]) || 0)), 0)
         : getItemTotalPieces(it);
-      if (q > 0) supCostTotals.set(sName, (supCostTotals.get(sName) || 0) + q * (Number(it.cost) || 0));
+      const info = getSysInputRowAbCostInfo(it);
+      const shownCost = it.previewUseAbMain && info.targetAbCost > 0 ? info.targetAbCost : info.actualCost;
+      if (it.previewUseAbMain && info.targetAbCost > 0 && q > 0) abMainCount++;
+      if (q > 0) supCostTotals.set(sName, (supCostTotals.get(sName) || 0) + q * shownCost);
     }
     const supText = supCostTotals.size > 1
       ? ` (${[...supCostTotals.entries()].map(([k, v]) => `${k === 'Online Purchase' ? 'Online' : k === 'AB Main Supplier' ? 'AB' : k}: ₱${fmtSheetMoney(v)}`).join(' · ')})`
       : '';
-    subEl.textContent = `${sysInputPreviewState.supplierLabel || 'Order'} • ${sheets.length} sheet(s) • ${grandPieces} pcs${sysInputPreviewState.includeCost ? ` • Cost ₱${fmtSheetMoney(grandCost)}${supText}` : ''} • SRP ₱${fmtSheetMoney(grandSrp)}`;
+    const abNote = sysInputPreviewState.includeCost && abMainCount > 0 ? ` • ${abMainCount} item(s) previewing AB Main Price` : '';
+    subEl.textContent = `${sysInputPreviewState.supplierLabel || 'Order'} • ${sheets.length} sheet(s) • ${grandPieces} pcs${sysInputPreviewState.includeCost ? ` • Cost ₱${fmtSheetMoney(grandCost)}${supText}` : ''} • SRP ₱${fmtSheetMoney(grandSrp)}${abNote}`;
   }
 
   if (!sheets.length) {
@@ -25130,6 +25184,108 @@ function renderSystemInputSheetsStage() {
   stage.querySelectorAll('.sysinput-branch-msg').forEach((btn) => {
     btn.addEventListener('click', () => shareSystemInputToMessenger(btn.dataset.bid));
   });
+}
+
+function syncSysInputAbControlsUi() {
+  const items = sysInputPreviewState.items || [];
+  const eligible = items.filter((it) => getSysInputRowAbCostInfo(it).targetAbCost > 0);
+  const selectedAb = eligible.filter((it) => Boolean(it.previewUseAbMain));
+
+  const abBlock = document.getElementById('sysInputAbCostBlock');
+  if (abBlock) abBlock.classList.toggle('hidden', !sysInputPreviewState.includeCost);
+
+  const pickBtn = document.getElementById('sysInputAbPickToggleBtn');
+  if (pickBtn) pickBtn.textContent = `Pick Items (${selectedAb.length}/${eligible.length})`;
+
+  const isAllAb = eligible.length > 0 && selectedAb.length === eligible.length;
+  const isOrigAll = selectedAb.length === 0;
+  document.querySelectorAll('#sysInputAbBulkTabs .sysinput-seg-btn').forEach((b) => {
+    const mode = b.dataset.abmode;
+    const on =
+      mode === 'original'
+        ? isOrigAll && !sysInputPreviewState.showAbPicker
+        : mode === 'all_ab'
+          ? isAllAb
+          : sysInputPreviewState.showAbPicker || (!isOrigAll && !isAllAb);
+    b.classList.toggle('active', on);
+  });
+
+  const pickBox = document.getElementById('sysInputAbPickBox');
+  if (pickBox) pickBox.classList.toggle('hidden', !sysInputPreviewState.includeCost || !sysInputPreviewState.showAbPicker);
+}
+
+function renderSystemInputAbPickTable() {
+  const wrap = document.getElementById('sysInputAbPickTableWrap');
+  if (!wrap) return;
+  const items = sysInputPreviewState.items || [];
+  wrap.innerHTML = `
+    <table class="sysinput-alloc-table">
+      <thead>
+        <tr>
+          <th style="width:36px;">AB?</th>
+          <th>Model &amp; Supplier</th>
+          <th>Orig Cost (Retained)</th>
+          <th>AB Main Cost</th>
+          <th>Shown in Sheet</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${items
+          .map((it, idx) => {
+            const info = getSysInputRowAbCostInfo(it);
+            const hasAb = info.targetAbCost > 0;
+            const useAb = Boolean(it.previewUseAbMain && hasAb);
+            const shown = useAb ? info.targetAbCost : info.actualCost;
+            const supTag = it.supplier === 'Online Purchase' ? 'Online' : it.supplier || 'A&K';
+            return `
+              <tr>
+                <td><input type="checkbox" class="sysinput-ab-row-chk" data-idx="${idx}" ${useAb ? 'checked' : ''} ${hasAb ? '' : 'disabled'} /></td>
+                <td style="text-align:left;">
+                  <strong>${escPosHtml(it.displayName)}</strong>
+                  <span class="sysinput-ab-pill" style="margin-left:4px;">${escPosHtml(supTag)}</span>
+                </td>
+                <td>₱${fmtSheetMoney(info.actualCost)}</td>
+                <td>${hasAb ? `<span style="color:#1e40af;font-weight:700;">₱${fmtSheetMoney(info.targetAbCost)}</span> <span class="muted small" style="color:#57534e;">(${escPosHtml(info.sourceTag)})</span>` : '<span class="muted small" style="color:#78716c;">No AB Main saved</span>'}</td>
+                <td><span class="sysinput-ab-pill ${useAb ? 'active' : ''}">${useAb ? `AB Main: ₱${fmtSheetMoney(shown)}` : `Orig: ₱${fmtSheetMoney(shown)}`}</span></td>
+              </tr>`;
+          })
+          .join('')}
+      </tbody>
+    </table>
+  `;
+
+  wrap.querySelectorAll('.sysinput-ab-row-chk').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      const it = sysInputPreviewState.items[Number(chk.dataset.idx)];
+      if (!it) return;
+      it.previewUseAbMain = Boolean(chk.checked);
+      syncSysInputAbControlsUi();
+      renderSystemInputAbPickTable();
+      renderSystemInputSheetsStage();
+    });
+  });
+}
+
+function setSysInputAbSelectionMode(mode) {
+  const items = sysInputPreviewState.items || [];
+  if (mode === 'all_ab') {
+    for (const it of items) {
+      it.previewUseAbMain = getSysInputRowAbCostInfo(it).targetAbCost > 0;
+    }
+    sysInputPreviewState.showAbPicker = true;
+  } else if (mode === 'online_ab') {
+    for (const it of items) {
+      const isOnline = String(it.supplier || '').toLowerCase().includes('online');
+      if (isOnline && getSysInputRowAbCostInfo(it).targetAbCost > 0) it.previewUseAbMain = true;
+    }
+    sysInputPreviewState.showAbPicker = true;
+  } else if (mode === 'original') {
+    for (const it of items) it.previewUseAbMain = false;
+    sysInputPreviewState.showAbPicker = false;
+  } else if (mode === 'pick') {
+    sysInputPreviewState.showAbPicker = !sysInputPreviewState.showAbPicker;
+  }
+  renderSystemInputPreviewModal();
 }
 
 function renderSystemInputPreviewModal() {
@@ -25157,6 +25313,8 @@ function renderSystemInputPreviewModal() {
   document.querySelectorAll('#sysInputGroupTabs .sysinput-seg-btn').forEach((b) => {
     b.classList.toggle('active', (b.dataset.supgroup === '1') === Boolean(sysInputPreviewState.splitBySupplier));
   });
+  syncSysInputAbControlsUi();
+  if (sysInputPreviewState.includeCost && sysInputPreviewState.showAbPicker) renderSystemInputAbPickTable();
   const backBtn = document.getElementById('sysInputBackToPosBtn');
   if (backBtn) backBtn.classList.toggle('hidden', sysInputPreviewState.source !== 'pos');
   const msgEl = document.getElementById('sysInputStatusMsg');
@@ -25584,6 +25742,19 @@ document.querySelectorAll('#sysInputGroupTabs .sysinput-seg-btn').forEach((btn) 
     sysInputPreviewState.splitBySupplier = btn.dataset.supgroup === '1';
     renderSystemInputPreviewModal();
   });
+});
+document.querySelectorAll('#sysInputAbBulkTabs .sysinput-seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    setSysInputAbSelectionMode(btn.dataset.abmode || 'original');
+  });
+});
+document.getElementById('sysInputAbSelectAllBtn')?.addEventListener('click', () => setSysInputAbSelectionMode('all_ab'));
+document.getElementById('sysInputAbSelectOnlineBtn')?.addEventListener('click', () => setSysInputAbSelectionMode('online_ab'));
+document.getElementById('sysInputAbClearAllBtn')?.addEventListener('click', () => {
+  for (const it of sysInputPreviewState.items || []) it.previewUseAbMain = false;
+  syncSysInputAbControlsUi();
+  renderSystemInputAbPickTable();
+  renderSystemInputSheetsStage();
 });
 document.querySelectorAll('#sysInputDistTabs .sysinput-seg-btn').forEach((btn) => {
   btn.addEventListener('click', () => {

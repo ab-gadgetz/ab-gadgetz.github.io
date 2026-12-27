@@ -3172,6 +3172,30 @@
             <button type="button" class="sysinput-seg-btn" data-supgroup="1">Separate A&amp;K / Online</button>
           </div>
         </div>
+
+        <div class="sysinput-ctrl-block" id="sysInputAbCostBlock">
+          <span class="sysinput-ctrl-title">Preview Cost (Retains Orig. Cost)</span>
+          <div class="sysinput-seg" id="sysInputAbBulkTabs">
+            <button type="button" class="sysinput-seg-btn active" data-abmode="original">Original (A&amp;K / Online)</button>
+            <button type="button" class="sysinput-seg-btn" data-abmode="all_ab">All → AB Main Price</button>
+            <button type="button" class="sysinput-seg-btn" data-abmode="pick" id="sysInputAbPickToggleBtn">Pick Items (0)</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="sysInputAbPickBox" class="sysinput-alloc-box sysinput-no-print hidden">
+        <div class="sysinput-alloc-head">
+          <div>
+            <strong>Show AB Main Supplier Cost in Preview &amp; Sent Picture</strong>
+            <span class="muted small" style="margin-left:6px;color:#57534e;">(Retains original A&amp;K / Online costs in POS &amp; Saved Orders)</span>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="sysinput-mini-btn" id="sysInputAbSelectAllBtn">Select All AB Main</button>
+            <button type="button" class="sysinput-mini-btn" id="sysInputAbSelectOnlineBtn">Online Only → AB Main</button>
+            <button type="button" class="sysinput-mini-btn" id="sysInputAbClearAllBtn">Reset All Original</button>
+          </div>
+        </div>
+        <div id="sysInputAbPickTableWrap" class="sysinput-alloc-table-wrap"></div>
       </div>
 
       <div id="sysInputAllocBox" class="sysinput-alloc-box sysinput-no-print hidden">
