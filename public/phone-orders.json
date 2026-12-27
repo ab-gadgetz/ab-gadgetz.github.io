@@ -1,5 +1,5 @@
 {
- "updatedAt": "2026-12-27T02:33:19.681Z",
+ "updatedAt": "2026-12-27T02:33:24.327Z",
  "orders": [
   {
    "id": "PO-PH-20261227-01",
@@ -397,7 +397,7 @@
      "abDeliveryNo": "",
      "abReportedQty": null,
      "isExtraItem": false,
-     "previewUseAbMain": false,
+     "previewUseAbMain": true,
      "previewSrp": null
     },
     {
@@ -428,7 +428,7 @@
      "abReportedQty": null,
      "isExtraItem": false,
      "previewUseAbMain": true,
-     "previewSrp": null
+     "previewSrp": 12590
     }
    ],
    "requestedUnits": 36,
@@ -441,7 +441,7 @@
    "qtyVariance": -36,
    "costVariance": -332051.5,
    "createdAt": "2026-12-27T02:01:45.036Z",
-   "updatedAt": "2026-12-27T02:33:18.180Z",
+   "updatedAt": "2026-12-27T02:33:22.821Z",
    "previewFormat": {
     "v": 1,
     "includeCost": true,
@@ -455,16 +455,24 @@
     ],
     "showAbPicker": true,
     "itemOverrides": {
-     "prd-8::online purchase": {
+     "prd-15::online purchase": {
       "useAbMain": true,
       "previewSrp": null
      },
-     "name::realme c100i 4/128gb::online purchase": {
+     "name::oppo a6x 4/64gb::online purchase": {
       "useAbMain": true,
       "previewSrp": null
+     },
+     "prd-8::online purchase": {
+      "useAbMain": true,
+      "previewSrp": 12590
+     },
+     "name::realme c100i 4/128gb::online purchase": {
+      "useAbMain": true,
+      "previewSrp": 12590
      }
     },
-    "savedAt": "2026-12-27T02:33:18.180Z"
+    "savedAt": "2026-12-27T02:33:22.821Z"
    }
   }
  ]
