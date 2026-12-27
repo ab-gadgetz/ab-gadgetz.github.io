@@ -1342,6 +1342,17 @@ assert.equal(unchangedLive.deliveriesChanged, false);
 // Strict-mode parse/run check of math-core.js + Cash Flow concurrency/negative-adjustment guards
 new Function('"use strict";\n' + fs.readFileSync(path.join(rootDir, 'public/math-core.js'), 'utf8'))();
 assert(
+  indexHtml.includes('id="cashierSwapPrintModal"') &&
+  indexHtml.includes('id="cashierSwapPrintSheet"') &&
+  indexHtml.includes('id="cashierSwapPrintAllBtn"') &&
+  !indexHtml.includes('Transferring branch keeps its full 30-day demand buffer') &&
+  appJs.includes('openCashierSwapPrintPreview') &&
+  appJs.includes('cashier-branch-copy-btn') &&
+  appJs.includes('cashier-branch-print-btn') &&
+  appJs.includes('printing-swap-slip'),
+  'Cashier Stockswap removes verbose details and includes per-branch Copy + Print Preview'
+);
+assert(
   indexHtml.includes('id="cfPrevDayBtn"') &&
   indexHtml.includes('id="cfNextDayBtn"') &&
   appJs.includes('shiftCfDay') &&

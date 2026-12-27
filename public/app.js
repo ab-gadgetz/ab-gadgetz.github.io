@@ -5439,6 +5439,66 @@ async function loadCashierStockSwapTab(force = false) {
   renderCashierStockSwapTab();
 }
 
+function getCashierSelectedSwapRows(fromBranchFilter = '') {
+  const items = state.cashierSwapSuggestions || [];
+  const rows = [];
+  items.forEach((s, idx) => {
+    if (fromBranchFilter && s.fromBranch !== fromBranchFilter) return;
+    const chk = document.querySelector(`#cashierSwapSuggestionsList .cashier-swap-chk[data-idx="${idx}"]`);
+    if (chk && !chk.checked) return;
+    const qtyInp = document.querySelector(`#cashierSwapSuggestionsList .cashier-swap-qty[data-idx="${idx}"]`);
+    const maxSafe = Math.max(1, Number(s.fromSafeSurplus || s.swapQty) || 1);
+    const qty = Math.max(1, Math.min(maxSafe, Math.round(Number(qtyInp?.value) || s.swapQty || 1)));
+    rows.push({ ...s, swapQty: qty });
+  });
+  return rows;
+}
+
+function buildSwapsCopyBlocks(swaps) {
+  const ordered = [];
+  const seen = new Set();
+  for (const name of [...BRANCH_ORDER, ...(swaps || []).map((s) => s.fromBranch)]) {
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const text = buildBranchSwapCopyText(name, swaps);
+    if (text) ordered.push({ fromBranch: name, text });
+  }
+  return ordered;
+}
+
+function openCashierSwapPrintPreview(swaps, titleLabel = 'Stockswap Print Preview') {
+  const blocks = buildSwapsCopyBlocks(swaps);
+  const msgEl = document.getElementById('cashierSwapActionMsg');
+  if (!blocks.length) {
+    if (msgEl) msgEl.innerHTML = `<span style="color:#fcd34d;">Select at least 1 item to preview.</span>`;
+    return;
+  }
+  const modal = document.getElementById('cashierSwapPrintModal');
+  const titleEl = document.getElementById('cashierSwapPrintTitle');
+  const sheetEl = document.getElementById('cashierSwapPrintSheet');
+  if (!modal || !sheetEl) return;
+  const esc = (v) => (typeof escBirHtml === 'function' ? escBirHtml(v) : String(v || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'));
+  state._cashierPrintPlainText = blocks.map((b) => b.text).join('\n\n---\n\n');
+  if (titleEl) titleEl.textContent = `🖨️ ${titleLabel}`;
+  sheetEl.innerHTML = blocks.map((b) => `<div class="swap-print-block">${esc(b.text)}</div>`).join('');
+  const copyBtn = document.getElementById('cashierSwapPrintCopyBtn');
+  if (copyBtn) copyBtn.textContent = '📋 Copy';
+  modal.classList.remove('hidden');
+}
+
+function execCashierSwapPrint() {
+  document.body.classList.add('printing-swap-slip');
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    document.body.classList.remove('printing-swap-slip');
+  };
+  window.addEventListener('afterprint', cleanup, { once: true });
+  setTimeout(cleanup, 1500);
+  window.print();
+}
+
 function renderCashierStockSwapTab() {
   const branchId = state.userBranchId || 'br-molave';
   const branchName = STOCKSWAP_BRANCH_NAMES[branchId] || 'Branch';
@@ -5446,7 +5506,7 @@ function renderCashierStockSwapTab() {
 
   const subEl = document.getElementById('cashierSwapBranchSub');
   if (subEl) {
-    subEl.textContent = `${branchName} Branch • Suggest safe transfers & match against live Web AB Stockswaps.`;
+    subEl.textContent = `${branchName} Branch`;
   }
 
   const banner = document.getElementById('cashierSwapMondayBanner');
@@ -5475,6 +5535,8 @@ function renderCashierStockSwapTab() {
     banner.querySelector('#cashierSuggestSwapsBtn')?.addEventListener('click', handleCashierSuggestSwapsClick);
   }
 
+  const copyIconSvg = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
+
   const sugCard = document.getElementById('cashierSwapSuggestionsCard');
   const sugListEl = document.getElementById('cashierSwapSuggestionsList');
   if (sugCard && sugListEl) {
@@ -5485,56 +5547,78 @@ function renderCashierStockSwapTab() {
       sugCard.classList.remove('hidden');
       const items = state.cashierSwapSuggestions || [];
       if (!items.length) {
-        sugListEl.innerHTML = `<div class="muted small" style="padding:10px 0;">No safe stockswap suggestions into <strong>${branchName}</strong> right now (transferring branches have no extra units above their own demand floor).</div>`;
+        sugListEl.innerHTML = `<div class="muted small" style="padding:10px 0;">No stockswaps available.</div>`;
       } else {
-        sugListEl.innerHTML = `
-          <div class="table-wrap" style="max-height:360px;">
-            <table style="font-size:12.5px;">
-              <thead>
-                <tr>
-                  <th style="width:34px;">Pick</th>
-                  <th>Model &amp; Priority</th>
-                  <th>From Donor Branch</th>
-                  <th>Into ${branchName}</th>
-                  <th>Swap Qty</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${items
-                  .map((s, idx) => {
+        const byFrom = new Map();
+        items.forEach((s, idx) => {
+          if (!byFrom.has(s.fromBranch)) byFrom.set(s.fromBranch, []);
+          byFrom.get(s.fromBranch).push({ s, idx });
+        });
+        const sections = [];
+        for (const [fromBranch, entries] of byFrom.entries()) {
+          sections.push(`
+            <div class="sub-panel" style="margin-top:8px;padding:12px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong style="color:var(--gold-bright);font-size:14px;">${fromBranch} Branch</strong>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                  <button type="button" class="btn btn-secondary btn-compact cashier-branch-copy-btn" data-branch="${fromBranch}" title="Copy ${fromBranch} Branch stockswap">
+                    ${copyIconSvg} <span>Copy</span>
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-compact cashier-branch-print-btn" data-branch="${fromBranch}" title="Print Preview ${fromBranch} Branch stockswap">
+                    🖨️ Print Preview
+                  </button>
+                </div>
+              </div>
+              <div style="margin-top:8px;">
+                <div style="font-weight:700;font-size:13px;color:var(--text);margin-bottom:4px;">Stockswap to ${branchName}:</div>
+                ${entries
+                  .map(({ s, idx }) => {
                     const disabledAttr = s.alreadyRequestedThisWeek ? 'disabled' : '';
                     const checkedAttr = s.alreadyRequestedThisWeek ? '' : 'checked';
                     return `
-                    <tr>
-                      <td>
-                        <input type="checkbox" class="cashier-swap-chk" data-idx="${idx}" ${checkedAttr} ${disabledAttr} />
-                      </td>
-                      <td>
-                        <div><strong>${formatSwapModelName(s)}</strong></div>
-                        <div style="margin-top:3px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
-                          ${formatSwapBadgeHtml(s.priority)}
-                          ${s.alreadyRequestedThisWeek ? '<span class="bir-badge-ok">✓ Submitted This Mon</span>' : ''}
-                        </div>
-                      </td>
-                      <td>
-                        <div><strong>${s.fromBranch}</strong> · On hand: <strong>${s.fromBefore}</strong></div>
-                        <div class="small muted">30d sold: ${s.fromSold30} · Keeps ≥${s.fromProtectedFloor} (Surplus: ${s.fromSafeSurplus})</div>
-                      </td>
-                      <td>
-                        <div>On hand: <strong>${s.toBefore}</strong> → <strong style="color:#86efac;">${s.toAfter}</strong></div>
-                        <div class="small muted">30d sold: ${s.toSold30} · 90d sold: ${s.toSold90}</div>
-                      </td>
-                      <td style="white-space:nowrap;">
-                        <input type="number" class="cashier-swap-qty" data-idx="${idx}" min="1" max="${s.fromSafeSurplus || s.swapQty}" step="1" value="${s.swapQty}" ${disabledAttr} style="width:58px;min-height:32px;text-align:center;" />
-                        <div class="small muted" style="text-align:center;">max ${s.swapQty}</div>
-                      </td>
-                    </tr>`;
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.06);flex-wrap:wrap;">
+                      <label style="display:flex;align-items:center;gap:8px;margin:0;cursor:pointer;font-size:13px;font-weight:600;color:var(--text);text-transform:none;letter-spacing:0;">
+                        <input type="checkbox" class="cashier-swap-chk" data-idx="${idx}" ${checkedAttr} ${disabledAttr} style="width:auto;min-height:0;" />
+                        <span>${formatSwapModelName(s)}</span>
+                        ${s.alreadyRequestedThisWeek ? '<span class="bir-badge-ok">✓ Submitted</span>' : ''}
+                      </label>
+                      <div style="display:flex;align-items:center;gap:5px;white-space:nowrap;">
+                        <input type="number" class="cashier-swap-qty" data-idx="${idx}" min="1" max="${s.fromSafeSurplus || s.swapQty}" step="1" value="${s.swapQty}" ${disabledAttr} style="width:56px;min-height:32px;text-align:center;" />
+                        <span class="small muted">pcs</span>
+                      </div>
+                    </div>`;
                   })
                   .join('')}
-              </tbody>
-            </table>
-          </div>
-        `;
+              </div>
+            </div>
+          `);
+        }
+        sugListEl.innerHTML = sections.join('');
+
+        sugListEl.querySelectorAll('.cashier-branch-copy-btn').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const fromBranch = btn.dataset.branch;
+            const text = buildBranchSwapCopyText(fromBranch, getCashierSelectedSwapRows(fromBranch));
+            const msgEl = document.getElementById('cashierSwapActionMsg');
+            if (!text) {
+              if (msgEl) msgEl.innerHTML = `<span style="color:#fcd34d;">Select at least 1 item from ${fromBranch} Branch to copy.</span>`;
+              return;
+            }
+            const ok = await copyTextToClipboard(text);
+            if (msgEl) {
+              msgEl.innerHTML = ok
+                ? `<span style="color:var(--gold-bright);">Copied ${fromBranch} Branch swaps.</span>`
+                : `<span style="color:var(--danger);">Unable to copy automatically.</span>`;
+            }
+          });
+        });
+
+        sugListEl.querySelectorAll('.cashier-branch-print-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const fromBranch = btn.dataset.branch;
+            openCashierSwapPrintPreview(getCashierSelectedSwapRows(fromBranch), `${fromBranch} Branch Stockswap`);
+          });
+        });
       }
       const subBtn = document.getElementById('cashierSubmitSwapsBtn');
       if (subBtn) subBtn.disabled = !items.some((x) => !x.alreadyRequestedThisWeek);
@@ -5681,12 +5765,12 @@ async function handleCashierSuggestSwapsClick() {
     state.cashierSwapSuggestedOnce = true;
     if (msgEl) {
       msgEl.innerHTML = list.length
-        ? `<span style="color:#86efac;">✓ Found ${list.length} safe Monday stockswap suggestion${list.length === 1 ? '' : 's'} into ${STOCKSWAP_BRANCH_NAMES[branchId] || 'your branch'}.</span>`
-        : `<span class="muted">No safe surpluses available right now from other branches.</span>`;
+        ? `<span style="color:#86efac;">✓ ${list.length} item${list.length === 1 ? '' : 's'} ready.</span>`
+        : `<span class="muted">No stockswaps available.</span>`;
     }
     renderCashierStockSwapTab();
   } finally {
-    if (btn && dayInfo.isMonday) { btn.disabled = false; btn.textContent = '🔍 Suggest Monday Stockswaps'; }
+    if (btn && dayInfo.isMonday) { btn.disabled = false; btn.textContent = '🔍 Suggest Stockswaps'; }
   }
 }
 
@@ -5801,6 +5885,36 @@ document.getElementById('cashierSwapTypeFilter')?.addEventListener('change', () 
 });
 document.getElementById('cashierSwapModeFilter')?.addEventListener('change', () => {
   if (state.cashierSwapSuggestedOnce && getClientManilaDayInfo().isMonday) handleCashierSuggestSwapsClick();
+});
+document.getElementById('cashierSwapPrintAllBtn')?.addEventListener('click', () => {
+  openCashierSwapPrintPreview(getCashierSelectedSwapRows(''), 'Stockswap Print Preview');
+});
+document.getElementById('cashierReqPrintBtn')?.addEventListener('click', () => {
+  const branchId = state.userBranchId || 'br-molave';
+  const viewMode = state.cashierSwapViewMode || 'incoming';
+  const rec = getReconciledStockSwapsState();
+  const rows = (rec.requests || [])
+    .filter((r) => {
+      if (!r) return false;
+      if (viewMode === 'outgoing') return r.fromBranchId === branchId && (r.status === 'Approved' || r.status === 'Completed');
+      return r.toBranchId === branchId;
+    })
+    .map((r) => ({ ...r, swapQty: r.qty }));
+  openCashierSwapPrintPreview(rows, viewMode === 'outgoing' ? 'Approved Outgoing Stockswaps' : 'Requested Stockswaps');
+});
+document.getElementById('cashierSwapPrintCopyBtn')?.addEventListener('click', async () => {
+  const txt = state._cashierPrintPlainText || '';
+  if (!txt) return;
+  const ok = await copyTextToClipboard(txt);
+  const btn = document.getElementById('cashierSwapPrintCopyBtn');
+  if (btn) btn.textContent = ok ? '✓ Copied' : 'Copy Failed';
+});
+document.getElementById('cashierSwapPrintExecBtn')?.addEventListener('click', execCashierSwapPrint);
+document.getElementById('cashierSwapPrintCloseBtn')?.addEventListener('click', () => {
+  document.getElementById('cashierSwapPrintModal')?.classList.add('hidden');
+});
+document.getElementById('cashierSwapPrintModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'cashierSwapPrintModal') e.currentTarget.classList.add('hidden');
 });
 document.getElementById('cashierSwapSelectAllBtn')?.addEventListener('click', () => {
   document.querySelectorAll('#cashierSwapSuggestionsList .cashier-swap-chk:not(:disabled)').forEach((c) => { c.checked = true; });

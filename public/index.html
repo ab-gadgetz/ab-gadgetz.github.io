@@ -2128,7 +2128,7 @@
       <div class="bir-header-row">
         <div>
           <h2 style="margin:0;">🔄 Branch Stockswaps</h2>
-          <p class="muted small" id="cashierSwapBranchSub" style="margin:4px 0 0;">Suggest safe stockswaps &amp; match against live Web AB Stockswaps.</p>
+          <p class="muted small" id="cashierSwapBranchSub" style="margin:4px 0 0;"></p>
         </div>
         <div class="bir-controls-bar">
           <div class="field-group">
@@ -2155,17 +2155,17 @@
       <div id="cashierSwapSuggestionsCard" class="sub-panel hidden" style="margin-top:12px;padding:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
           <div>
-            <h3 style="margin:0;">Demand-Safe Swap Suggestions Into Your Branch</h3>
-            <p class="muted small" style="margin:2px 0 0;">Transferring branch keeps its full 30-day demand buffer + floor stock—no donor branch stock is sacrificed.</p>
+            <h3 style="margin:0;">Stockswap Suggestions</h3>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button type="button" id="cashierSwapPrintAllBtn" class="secondary btn-compact" title="Print Preview">🖨️ Print Preview</button>
             <button type="button" id="cashierSwapSelectAllBtn" class="secondary btn-compact">☑ Select All</button>
             <button type="button" id="cashierSwapClearBtn" class="secondary btn-compact">Clear</button>
           </div>
         </div>
         <div id="cashierSwapSuggestionsList"></div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--border-soft);">
-          <input type="text" id="cashierSwapNoteInput" placeholder="Optional note for Owner / sending branch (e.g. Customer waiting)" style="flex:1;min-width:210px;" />
+          <input type="text" id="cashierSwapNoteInput" placeholder="Optional note" style="flex:1;min-width:210px;" />
           <button type="button" id="cashierSubmitSwapsBtn" style="min-height:40px;font-weight:800;">📤 Submit Selected Stockswaps</button>
         </div>
       </div>
@@ -2178,9 +2178,12 @@
             <h3 style="margin:0;">Submitted Stockswaps &amp; Web AB Match</h3>
             <span id="cashierWebSwapMatchSummary"></span>
           </div>
-          <div class="bir-subnav" id="cashierSwapReqSubTabs" style="margin:0;">
-            <button type="button" class="bir-sub-btn active" data-csview="incoming">📥 Requested by My Branch</button>
-            <button type="button" class="bir-sub-btn" data-csview="outgoing">📤 Approved to Send Out</button>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <button type="button" id="cashierReqPrintBtn" class="secondary btn-compact" title="Print Preview">🖨️ Print Preview</button>
+            <div class="bir-subnav" id="cashierSwapReqSubTabs" style="margin:0;">
+              <button type="button" class="bir-sub-btn active" data-csview="incoming">📥 Requested by My Branch</button>
+              <button type="button" class="bir-sub-btn" data-csview="outgoing">📤 Approved to Send Out</button>
+            </div>
           </div>
         </div>
         <div id="cashierSwapRequestsList"></div>
@@ -3479,6 +3482,21 @@
         <button type="button" id="webSwapModalCloseBtn" class="secondary">✕ Close</button>
       </div>
       <div id="webSwapModalBody" style="margin-top:10px;max-height:72dvh;overflow:auto;"></div>
+    </div>
+  </div>
+
+  <!-- CASHIER STOCKSWAP PRINT PREVIEW MODAL -->
+  <div id="cashierSwapPrintModal" class="pos-modal hidden" role="dialog" aria-modal="true" aria-labelledby="cashierSwapPrintTitle">
+    <div class="pos-modal-sheet" style="max-width:560px;">
+      <div class="pos-modal-head">
+        <h3 id="cashierSwapPrintTitle" style="margin:0;color:var(--gold-bright);">🖨️ Print Preview</h3>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" id="cashierSwapPrintCopyBtn" class="secondary btn-compact">📋 Copy</button>
+          <button type="button" id="cashierSwapPrintExecBtn" class="gold-btn btn-compact">🖨️ Print</button>
+          <button type="button" id="cashierSwapPrintCloseBtn" class="secondary btn-compact">✕ Close</button>
+        </div>
+      </div>
+      <div id="cashierSwapPrintSheet" class="swap-print-sheet" style="margin-top:10px;"></div>
     </div>
   </div>
 

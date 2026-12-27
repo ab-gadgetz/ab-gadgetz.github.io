@@ -4529,3 +4529,60 @@ body.has-compare-bar {
   border-color: rgba(214, 190, 122, 0.55);
   color: #f3e2a2;
 }
+.swap-print-sheet {
+  background: #ffffff;
+  color: #111827;
+  padding: 22px 24px;
+  border-radius: 8px;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  max-height: 70dvh;
+  overflow: auto;
+}
+.swap-print-block {
+  padding-bottom: 14px;
+  margin-bottom: 14px;
+  border-bottom: 1px dashed #cbd5e1;
+}
+.swap-print-block:last-child {
+  padding-bottom: 0;
+  margin-bottom: 0;
+  border-bottom: none;
+}
+@media print {
+  body.printing-swap-slip {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  body.printing-swap-slip > *:not(#cashierSwapPrintModal) {
+    display: none !important;
+  }
+  body.printing-swap-slip #cashierSwapPrintModal {
+    display: block !important;
+    position: static !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+  }
+  body.printing-swap-slip #cashierSwapPrintModal .pos-modal-sheet {
+    max-width: 100% !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+  body.printing-swap-slip #cashierSwapPrintModal .pos-modal-head {
+    display: none !important;
+  }
+  body.printing-swap-slip #cashierSwapPrintSheet {
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 16px !important;
+    border-radius: 0 !important;
+    color: #000000 !important;
+  }
+}
