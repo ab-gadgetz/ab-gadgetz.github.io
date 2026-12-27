@@ -1,5 +1,5 @@
 {
- "updatedAt": "2026-12-27T02:33:17.354Z",
+ "updatedAt": "2026-12-27T02:33:19.681Z",
  "orders": [
   {
    "id": "PO-PH-20261227-01",
@@ -427,7 +427,7 @@
      "abDeliveryNo": "",
      "abReportedQty": null,
      "isExtraItem": false,
-     "previewUseAbMain": false,
+     "previewUseAbMain": true,
      "previewSrp": null
     }
    ],
@@ -441,7 +441,7 @@
    "qtyVariance": -36,
    "costVariance": -332051.5,
    "createdAt": "2026-12-27T02:01:45.036Z",
-   "updatedAt": "2026-12-27T02:33:15.851Z",
+   "updatedAt": "2026-12-27T02:33:18.180Z",
    "previewFormat": {
     "v": 1,
     "includeCost": true,
@@ -454,8 +454,17 @@
      "br-bonifacio"
     ],
     "showAbPicker": true,
-    "itemOverrides": {},
-    "savedAt": "2026-12-27T02:33:15.851Z"
+    "itemOverrides": {
+     "prd-8::online purchase": {
+      "useAbMain": true,
+      "previewSrp": null
+     },
+     "name::realme c100i 4/128gb::online purchase": {
+      "useAbMain": true,
+      "previewSrp": null
+     }
+    },
+    "savedAt": "2026-12-27T02:33:18.180Z"
    }
   }
  ]
