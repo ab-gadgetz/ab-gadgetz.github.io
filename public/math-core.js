@@ -310,6 +310,116 @@
     return sheets;
   }
 
+  function getSysInputOverrideKeys(it) {
+    const supKey = String(it?.supplier || 'A&K').trim().toLowerCase() || 'a&k';
+    const pid = String(it?.productId || '').trim();
+    const nameNorm = String(it?.displayName || it?.displayModel || it?.model || it?.name || '').trim().toLowerCase();
+    return {
+      idKey: pid ? `${pid}::${supKey}` : '',
+      nameKey: nameNorm ? `name::${nameNorm}::${supKey}` : '',
+    };
+  }
+
+  function captureSysInputPreviewFormat(previewState) {
+    if (!previewState || typeof previewState !== 'object') return null;
+    const validBranches = ['br-molave', 'br-tambulig', 'br-bonifacio'];
+    const rawSelected = Array.isArray(previewState.selectedDistBranches)
+      ? previewState.selectedDistBranches.filter((b) => validBranches.includes(b))
+      : [];
+    const selectedDistBranches = rawSelected.length ? [...new Set(rawSelected)] : [...validBranches];
+    const singleBranchId = validBranches.includes(previewState.singleBranchId)
+      ? previewState.singleBranchId
+      : 'br-molave';
+
+    const itemOverrides = {};
+    for (const it of previewState.items || []) {
+      const { idKey, nameKey } = getSysInputOverrideKeys(it);
+      const origSrp = Math.max(0, Number(it?.srp ?? it?.base_price) || 0);
+      const rawCustomSrp = it?.previewSrp != null ? Math.max(0, Number(it.previewSrp) || 0) : 0;
+      const customSrp = rawCustomSrp > 0 && Math.abs(rawCustomSrp - origSrp) > 0.005
+        ? Math.round(rawCustomSrp * 100) / 100
+        : null;
+      const resCost = resolvePreviewAbMainCost(it);
+      const useAbMain = Boolean(it?.previewUseAbMain) && resCost.targetAbCost > 0;
+      if (!useAbMain && customSrp === null) continue;
+      const entry = { useAbMain, previewSrp: customSrp };
+      if (idKey) itemOverrides[idKey] = entry;
+      if (nameKey) itemOverrides[nameKey] = entry;
+    }
+
+    return {
+      v: 1,
+      includeCost: previewState.includeCost !== false,
+      splitBySupplier: Boolean(previewState.splitBySupplier),
+      distMode: previewState.distMode === 'distributed' ? 'distributed' : 'single',
+      singleBranchId,
+      selectedDistBranches,
+      showAbPicker: Boolean(previewState.showAbPicker) || Object.keys(itemOverrides).length > 0,
+      itemOverrides,
+      savedAt: new Date().toISOString(),
+    };
+  }
+
+  function applySysInputPreviewFormat(previewState, savedFormat) {
+    if (!previewState || !Array.isArray(previewState.items)) {
+      return { applied: false, abMainCount: 0, srpOverrideCount: 0 };
+    }
+    const validBranches = ['br-molave', 'br-tambulig', 'br-bonifacio'];
+    const hasFmt = Boolean(savedFormat && typeof savedFormat === 'object');
+    if (hasFmt) {
+      if (typeof savedFormat.includeCost === 'boolean') previewState.includeCost = savedFormat.includeCost;
+      if (typeof savedFormat.splitBySupplier === 'boolean') previewState.splitBySupplier = savedFormat.splitBySupplier;
+      if (savedFormat.distMode === 'single' || savedFormat.distMode === 'distributed') {
+        previewState.distMode = savedFormat.distMode;
+      }
+      if (validBranches.includes(savedFormat.singleBranchId)) {
+        previewState.singleBranchId = savedFormat.singleBranchId;
+      }
+      if (Array.isArray(savedFormat.selectedDistBranches)) {
+        const cleaned = [...new Set(savedFormat.selectedDistBranches.filter((b) => validBranches.includes(b)))];
+        if (cleaned.length) previewState.selectedDistBranches = cleaned;
+      }
+    }
+
+    const hasOverrideMap = Boolean(hasFmt && savedFormat.itemOverrides && typeof savedFormat.itemOverrides === 'object');
+    let abMainCount = 0;
+    let srpOverrideCount = 0;
+
+    for (const it of previewState.items) {
+      const { idKey, nameKey } = getSysInputOverrideKeys(it);
+      const resCost = resolvePreviewAbMainCost(it);
+      const origSrp = Math.max(0, Number(it?.srp ?? it?.base_price) || 0);
+      let rawUseAb = Boolean(it?.previewUseAbMain);
+      let rawCustomSrp = it?.previewSrp != null ? Math.max(0, Number(it.previewSrp) || 0) : 0;
+
+      if (hasOverrideMap) {
+        const ovr = (idKey && savedFormat.itemOverrides[idKey]) || (nameKey && savedFormat.itemOverrides[nameKey]) || null;
+        rawUseAb = Boolean(ovr?.useAbMain);
+        rawCustomSrp = ovr?.previewSrp != null ? Math.max(0, Number(ovr.previewSrp) || 0) : 0;
+      }
+
+      it.previewUseAbMain = rawUseAb && resCost.targetAbCost > 0;
+      it.previewSrp = rawCustomSrp > 0 && Math.abs(rawCustomSrp - origSrp) > 0.005
+        ? Math.round(rawCustomSrp * 100) / 100
+        : null;
+
+      if (it.previewUseAbMain) abMainCount++;
+      if (it.previewSrp != null) srpOverrideCount++;
+    }
+
+    if (hasFmt && typeof savedFormat.showAbPicker === 'boolean') {
+      previewState.showAbPicker = savedFormat.showAbPicker || abMainCount > 0 || srpOverrideCount > 0;
+    } else if (abMainCount > 0 || srpOverrideCount > 0) {
+      previewState.showAbPicker = true;
+    }
+
+    return {
+      applied: hasFmt || abMainCount > 0 || srpOverrideCount > 0,
+      abMainCount,
+      srpOverrideCount,
+    };
+  }
+
   function normalizePosSearchCompact(s) {
     return String(s || '')
       .toLowerCase()
@@ -748,6 +858,8 @@
     distributeQtyAcrossBranches,
     resolvePreviewAbMainCost,
     buildSystemInputSheets,
+    captureSysInputPreviewFormat,
+    applySysInputPreviewFormat,
     matchesPosSearchQuery,
     reconcileSalesWithOrRecords,
     calcTrainGraduatedTax,

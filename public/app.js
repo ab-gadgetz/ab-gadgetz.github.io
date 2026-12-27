@@ -5765,6 +5765,7 @@ async function loadSavedPurchaseOrders() {
         } catch {
           parsedItems = [];
         }
+        const fmtStore = typeof loadSysInputFormatStore === 'function' ? loadSysInputFormatStore() : {};
         const seededObj = {
           id: s.id,
           title: s.title,
@@ -5774,6 +5775,7 @@ async function loadSavedPurchaseOrders() {
           expectedDate: s.expected_date || s.expectedDate || '',
           abDeliveryRefs: s.ab_delivery_refs || s.abDeliveryRefs || '',
           items: parsedItems,
+          previewFormat: s.previewFormat || fmtStore[s.id] || undefined,
           createdAt: s.created_at || s.createdAt || new Date().toISOString(),
           updatedAt: s.updated_at || s.updatedAt || new Date().toISOString(),
         };
@@ -5782,8 +5784,12 @@ async function loadSavedPurchaseOrders() {
           added = true;
         } else {
           const idx = byLocalId.get(s.id);
+          const preservedFmt = local[idx]?.previewFormat || seededObj.previewFormat;
           if (String(seededObj.updatedAt) > String(local[idx]?.updatedAt || '')) {
-            local[idx] = seededObj;
+            local[idx] = preservedFmt ? { ...seededObj, previewFormat: preservedFmt } : seededObj;
+            added = true;
+          } else if (!local[idx]?.previewFormat && preservedFmt) {
+            local[idx] = { ...local[idx], previewFormat: preservedFmt };
             added = true;
           }
         }
@@ -5799,6 +5805,7 @@ async function loadSavedPurchaseOrders() {
     state.savedOrders = local
       .map((o) => ({ ...o, ...computeOrderSummaryMetrics(o.items, o.status) }))
       .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+    if (typeof scheduleRemotePosSavedOrdersMerge === 'function') scheduleRemotePosSavedOrdersMerge();
     return state.savedOrders;
   }
   try {
@@ -23707,6 +23714,7 @@ const POS_BRANCH_NAMES = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br
 const POS_BRANCH_LABELS = { 'br-molave': 'MOLAVE', 'br-tambulig': 'TAMBULIG', 'br-bonifacio': 'BONIFACIO' };
 const POS_DRAFT_STORAGE_KEY = 'ab_pos_order_draft_v1';
 const POS_CUSTOM_HIST_KEY = 'ab_pos_custom_items_v1';
+const SYSINPUT_FORMAT_STORAGE_KEY = 'ab_sysinput_format_v1';
 
 const posOrderState = {
   supplier: 'A&K',
@@ -23715,6 +23723,7 @@ const posOrderState = {
   selectedDistBranches: ['br-molave', 'br-tambulig', 'br-bonifacio'],
   orderTitle: '',
   activeOrderId: null,
+  previewFormat: null,
   search: '',
   productType: 'ALL', // 'ALL' | 'Cellphones' | 'Accessories'
   brand: '',
@@ -23726,6 +23735,7 @@ const posOrderState = {
 
 const sysInputPreviewState = {
   source: 'pos', // 'pos' | 'reorder'
+  orderId: '',
   includeCost: true,
   splitBySupplier: false,
   showAbPicker: false,
@@ -23733,6 +23743,7 @@ const sysInputPreviewState = {
   singleBranchId: 'br-molave',
   selectedDistBranches: ['br-molave', 'br-tambulig', 'br-bonifacio'],
   supplierLabel: 'A&K',
+  restoredStatusHtml: '',
   items: [],
 };
 
@@ -23779,6 +23790,195 @@ function saveCustomPosHistoryEntry(entry) {
   } catch {}
 }
 
+function loadSysInputFormatStore() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SYSINPUT_FORMAT_STORAGE_KEY) || '{}');
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function getSavedFormatForOrder(orderId) {
+  const id = String(orderId || '').trim();
+  if (!id) return null;
+  const fromLocalOrd = getLocalSavedOrders().find((o) => o?.id === id)?.previewFormat;
+  if (fromLocalOrd && typeof fromLocalOrd === 'object') return fromLocalOrd;
+  const fromStateOrd = (state.savedOrders || []).find((o) => o?.id === id)?.previewFormat;
+  if (fromStateOrd && typeof fromStateOrd === 'object') return fromStateOrd;
+  const store = loadSysInputFormatStore();
+  return store[id] && typeof store[id] === 'object' ? store[id] : null;
+}
+
+function saveSysInputFormatEntry(key, fmt) {
+  const k = String(key || '').trim();
+  if (!k || !fmt || typeof fmt !== 'object') return;
+  try {
+    const store = loadSysInputFormatStore();
+    store[k] = fmt;
+    const keys = Object.keys(store);
+    if (keys.length > 80) {
+      keys
+        .sort((a, b) => String(store[b]?.savedAt || '').localeCompare(String(store[a]?.savedAt || '')))
+        .slice(80)
+        .forEach((oldKey) => { delete store[oldKey]; });
+    }
+    localStorage.setItem(SYSINPUT_FORMAT_STORAGE_KEY, JSON.stringify(store));
+  } catch {}
+}
+
+let remotePosOrdersMergedOnce = false;
+function scheduleRemotePosSavedOrdersMerge() {
+  if (!IS_STATIC_GH || remotePosOrdersMergedOnce || typeof fetchWorkerState !== 'function') return;
+  remotePosOrdersMergedOnce = true;
+  fetchWorkerState('pos_saved_orders', false)
+    .then((rem) => {
+      const remOrders = Array.isArray(rem?.orders) ? rem.orders : [];
+      if (!remOrders.length) return;
+      const local = getLocalSavedOrders();
+      const byId = new Map(local.map((o) => [o.id, o]));
+      let changed = false;
+      for (const r of remOrders) {
+        if (!r?.id) continue;
+        const cur = byId.get(r.id);
+        const remTs = String(r.updatedAt || '');
+        const curTs = String(cur?.updatedAt || '');
+        if (!cur || remTs > curTs || (!cur.previewFormat && r.previewFormat)) {
+          byId.set(r.id, !cur || remTs > curTs ? r : { ...cur, previewFormat: r.previewFormat });
+          changed = true;
+        }
+        if (r.previewFormat) saveSysInputFormatEntry(r.id, r.previewFormat);
+      }
+      if (!changed) return;
+      const merged = [...byId.values()].sort((a, b) =>
+        String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+      );
+      try {
+        localStorage.setItem('ab_purchase_orders_v1', JSON.stringify(merged));
+      } catch {}
+      state.savedOrders = merged.map((o) => ({ ...o, ...computeOrderSummaryMetrics(o.items, o.status) }));
+      if (typeof renderSavedOrdersPanel === 'function') renderSavedOrdersPanel();
+    })
+    .catch(() => {});
+}
+
+let sysInputCloudSyncTimer = null;
+function flushSysInputCloudSync() {
+  if (sysInputCloudSyncTimer) {
+    clearTimeout(sysInputCloudSyncTimer);
+    sysInputCloudSyncTimer = null;
+  }
+  if (!IS_STATIC_GH) return;
+  const targetOrderId = String(sysInputPreviewState.orderId || (sysInputPreviewState.source === 'pos' ? posOrderState.activeOrderId : '') || '').trim();
+  if (!targetOrderId || targetOrderId.startsWith('PO-AB-')) return;
+  syncPosSavedOrdersToCloud(getLocalSavedOrders()).catch(() => {});
+}
+
+function applySysInputRowOverridesToRows(targetRows, overrideItems) {
+  if (!Array.isArray(targetRows) || !Array.isArray(overrideItems)) return;
+  const byPidSup = new Map();
+  const byNameSup = new Map();
+  for (const it of overrideItems) {
+    const sup = String(it?.supplier || 'A&K').trim().toLowerCase();
+    const pid = String(it?.productId || '').trim();
+    const nm = String(it?.displayName || it?.displayModel || it?.model || '').trim().toLowerCase();
+    const ovr = {
+      previewUseAbMain: Boolean(it?.previewUseAbMain),
+      previewSrp: it?.previewSrp != null && Number(it.previewSrp) > 0 ? Number(it.previewSrp) : null,
+    };
+    if (pid) byPidSup.set(`${pid}::${sup}`, ovr);
+    if (nm) byNameSup.set(`${nm}::${sup}`, ovr);
+  }
+  for (const r of targetRows) {
+    const sup = String(r?.supplier || 'A&K').trim().toLowerCase();
+    const pid = String(r?.productId || '').trim();
+    const nm = String(r?.displayModel || r?.displayName || r?.model || '').trim().toLowerCase();
+    const ovr = (pid && byPidSup.get(`${pid}::${sup}`)) || (nm && byNameSup.get(`${nm}::${sup}`));
+    if (!ovr) continue;
+    // Preview overrides only: NEVER modify r.cost / r.unitCost / r.requestedCost / r.srp / r.webSrp
+    r.previewUseAbMain = ovr.previewUseAbMain;
+    r.previewSrp = ovr.previewSrp;
+  }
+}
+
+function persistSysInputPreviewFormat({ silentStatus = false, immediateCloud = false } = {}) {
+  const fmt = window.ABMathCore?.captureSysInputPreviewFormat?.(sysInputPreviewState);
+  if (!fmt) return null;
+  sysInputPreviewState.restoredStatusHtml = '';
+  const targetOrderId = String(
+    sysInputPreviewState.orderId || (sysInputPreviewState.source === 'pos' ? posOrderState.activeOrderId : '') || ''
+  ).trim();
+
+  if (targetOrderId) saveSysInputFormatEntry(targetOrderId, fmt);
+
+  if (sysInputPreviewState.source === 'pos' || (targetOrderId && targetOrderId === posOrderState.activeOrderId)) {
+    posOrderState.previewFormat = fmt;
+    applySysInputRowOverridesToRows(posOrderState.cart, sysInputPreviewState.items);
+    persistPosDraft();
+  }
+
+  if (targetOrderId) {
+    const isAbSeeded = targetOrderId.startsWith('PO-AB-');
+    const nowIso = new Date().toISOString();
+    const all = getLocalSavedOrders();
+    const idx = all.findIndex((o) => o?.id === targetOrderId);
+    if (idx >= 0) {
+      const updatedOrd = { ...all[idx], previewFormat: fmt };
+      if (!isAbSeeded) updatedOrd.updatedAt = nowIso;
+      if (Array.isArray(updatedOrd.items)) {
+        updatedOrd.items = updatedOrd.items.map((row) => ({ ...row }));
+        applySysInputRowOverridesToRows(updatedOrd.items, sysInputPreviewState.items);
+      }
+      all[idx] = updatedOrd;
+      setLocalSavedOrders(all);
+    }
+    const sIdx = (state.savedOrders || []).findIndex((o) => o?.id === targetOrderId);
+    if (sIdx >= 0) {
+      const updatedSt = { ...state.savedOrders[sIdx], previewFormat: fmt };
+      if (!isAbSeeded) updatedSt.updatedAt = nowIso;
+      if (Array.isArray(updatedSt.items)) {
+        updatedSt.items = updatedSt.items.map((row) => ({ ...row }));
+        applySysInputRowOverridesToRows(updatedSt.items, sysInputPreviewState.items);
+      }
+      state.savedOrders[sIdx] = updatedSt;
+    }
+    if (!isAbSeeded && IS_STATIC_GH) {
+      if (immediateCloud) {
+        flushSysInputCloudSync();
+      } else {
+        clearTimeout(sysInputCloudSyncTimer);
+        sysInputCloudSyncTimer = setTimeout(() => {
+          sysInputCloudSyncTimer = null;
+          syncPosSavedOrdersToCloud(getLocalSavedOrders()).catch(() => {});
+        }, 700);
+      }
+    }
+  }
+
+  const msgEl = document.getElementById('sysInputStatusMsg');
+  if (msgEl && !silentStatus) {
+    const abCnt = (sysInputPreviewState.items || []).filter((x) => Boolean(x.previewUseAbMain)).length;
+    const srpCnt = (sysInputPreviewState.items || []).filter((x) => x.previewSrp != null).length;
+    const detail = abCnt || srpCnt
+      ? ` (${abCnt} AB Main · ${srpCnt} SRP edited)`
+      : '';
+    msgEl.innerHTML = `<span style="color:#15803d;font-weight:700;">✓ Preview format saved${escPosHtml(detail)}</span> <span class="muted small">(original A&amp;K/Online costs &amp; Web AB SRP retained)</span>`;
+  }
+  return fmt;
+}
+
+function syncPosBranchChangeIntoPreviewFormat() {
+  if (!posOrderState.previewFormat || typeof posOrderState.previewFormat !== 'object') return;
+  posOrderState.previewFormat = {
+    ...posOrderState.previewFormat,
+    distMode: posOrderState.distMode === 'distributed' ? 'distributed' : 'single',
+    singleBranchId: posOrderState.singleBranchId || 'br-molave',
+    selectedDistBranches: Array.isArray(posOrderState.selectedDistBranches) && posOrderState.selectedDistBranches.length
+      ? [...posOrderState.selectedDistBranches]
+      : [...POS_BRANCH_IDS],
+  };
+}
+
 function persistPosDraft() {
   try {
     localStorage.setItem(
@@ -23790,6 +23990,7 @@ function persistPosDraft() {
         selectedDistBranches: posOrderState.selectedDistBranches,
         orderTitle: posOrderState.orderTitle,
         activeOrderId: posOrderState.activeOrderId,
+        previewFormat: posOrderState.previewFormat || null,
         cart: posOrderState.cart,
       })
     );
@@ -23811,6 +24012,7 @@ function restorePosDraftOnce() {
     }
     if (typeof raw.orderTitle === 'string') posOrderState.orderTitle = raw.orderTitle;
     if (typeof raw.activeOrderId === 'string' && raw.activeOrderId) posOrderState.activeOrderId = raw.activeOrderId;
+    if (raw.previewFormat && typeof raw.previewFormat === 'object') posOrderState.previewFormat = raw.previewFormat;
     if (Array.isArray(raw.cart)) {
       posOrderState.cart = raw.cart.filter((x) => x && x.displayName).map((x) => ({
         ...x,
@@ -24774,12 +24976,14 @@ function openOrderInPosModal(order, { asClone = false } = {}) {
         branchQtys: { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 },
         cost,
         costSource: cost > 0 ? 'Saved Order' : pricing.costSource,
-        costAk: sup === 'A&K' && cost > 0 ? cost : pricing.costAk,
-        costOnline: sup === 'Online Purchase' && cost > 0 ? cost : pricing.costOnline,
-        costAb: sup === 'AB Main Supplier' && cost > 0 ? cost : pricing.costAb,
-        costWeb: pricing.costWeb,
+        costAk: Number(r.costAk) > 0 ? Number(r.costAk) : (sup === 'A&K' && cost > 0 ? cost : pricing.costAk),
+        costOnline: Number(r.costOnline) > 0 ? Number(r.costOnline) : (sup === 'Online Purchase' && cost > 0 ? cost : pricing.costOnline),
+        costAb: Number(r.costAb) > 0 ? Number(r.costAb) : (sup === 'AB Main Supplier' && cost > 0 ? cost : pricing.costAb),
+        costWeb: Number(r.costWeb) > 0 ? Number(r.costWeb) : pricing.costWeb,
         srp: srp || pricing.srp,
-        webSrp: pricing.srp || srp,
+        webSrp: Math.max(0, Number(r.webSrp ?? pricing.srp ?? srp) || 0),
+        previewUseAbMain: Boolean(r.previewUseAbMain),
+        previewSrp: r.previewSrp != null && Number(r.previewSrp) > 0 ? Number(r.previewSrp) : null,
       });
     }
     const entry = rowMap.get(k);
@@ -24788,9 +24992,11 @@ function openOrderInPosModal(order, { asClone = false } = {}) {
   }
 
   const branchArr = POS_BRANCH_IDS.filter((b) => seenBranches.has(b));
+  const savedFmt = order.previewFormat || getSavedFormatForOrder(order.id);
   posOrderState._restored = true;
   posOrderState.cart = [...rowMap.values()];
   posOrderState.activeOrderId = asClone ? null : order.id;
+  posOrderState.previewFormat = savedFmt && typeof savedFmt === 'object' ? JSON.parse(JSON.stringify(savedFmt)) : null;
   posOrderState.distMode = branchArr.length > 1 ? 'distributed' : 'single';
   posOrderState.singleBranchId = branchArr[0] || 'br-molave';
   posOrderState.selectedDistBranches = branchArr.length >= 2 ? branchArr : [...POS_BRANCH_IDS];
@@ -24859,6 +25065,13 @@ async function savePosCartAsPendingOrder({ asCopy = false } = {}) {
           requestedCost: lineCost,
           unitCost: lineCost,
           srp: Number(r.srp) || 0,
+          costAk: Number(r.costAk) || 0,
+          costOnline: Number(r.costOnline) || 0,
+          costAb: Number(r.costAb) || 0,
+          costWeb: Number(r.costWeb) || 0,
+          webSrp: Math.max(0, Number(r.webSrp ?? r.srp) || 0),
+          previewUseAbMain: Boolean(r.previewUseAbMain),
+          previewSrp: r.previewSrp != null && Number(r.previewSrp) > 0 ? Number(r.previewSrp) : null,
           approved: true,
           receivedQty: null,
           receivedCost: lineCost,
@@ -24910,6 +25123,7 @@ async function savePosCartAsPendingOrder({ asCopy = false } = {}) {
         expectedDate: existingIdx >= 0 ? (all[existingIdx].expectedDate || '') : '',
         abDeliveryRefs: existingIdx >= 0 ? (all[existingIdx].abDeliveryRefs || '') : '',
         items: itemsPayload,
+        previewFormat: posOrderState.previewFormat || (existingIdx >= 0 ? all[existingIdx].previewFormat : null) || null,
         ...computeOrderSummaryMetrics(itemsPayload, 'Sent to Supplier'),
         createdAt: existingIdx >= 0 ? (all[existingIdx].createdAt || now) : now,
         updatedAt: now,
@@ -24922,14 +25136,14 @@ async function savePosCartAsPendingOrder({ asCopy = false } = {}) {
     } else if (isUpdating) {
       const res = await api(`/api/purchase-orders/${encodeURIComponent(posOrderState.activeOrderId)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ title, status: 'Sent to Supplier', notes: `${branchLabelNote} (${supNoteText})`, items: itemsPayload }),
+        body: JSON.stringify({ title, status: 'Sent to Supplier', notes: `${branchLabelNote} (${supNoteText})`, items: itemsPayload, previewFormat: posOrderState.previewFormat || null }),
       });
       savedOrder = res?.order || null;
       await loadSavedPurchaseOrders();
     } else {
       const res = await api('/api/purchase-orders', {
         method: 'POST',
-        body: JSON.stringify({ title, status: 'Sent to Supplier', supplierFilter: supFilter, notes: `${branchLabelNote} (${supNoteText})`, items: itemsPayload }),
+        body: JSON.stringify({ title, status: 'Sent to Supplier', supplierFilter: supFilter, notes: `${branchLabelNote} (${supNoteText})`, items: itemsPayload, previewFormat: posOrderState.previewFormat || null }),
       });
       savedOrder = res?.order || null;
       await loadSavedPurchaseOrders();
@@ -24937,6 +25151,7 @@ async function savePosCartAsPendingOrder({ asCopy = false } = {}) {
 
     if (savedOrder) {
       posOrderState.activeOrderId = savedOrder.id;
+      if (posOrderState.previewFormat) saveSysInputFormatEntry(savedOrder.id, posOrderState.previewFormat);
       persistPosDraft();
       updatePosEditingBannerUi();
       renderSavedOrdersPanel();
@@ -25027,6 +25242,8 @@ function convertOrderRowsToSysInputItems(rows) {
       : Object.entries(POS_BRANCH_NAMES).find(([, nm]) => nm.toLowerCase() === String(r.branchName || '').toLowerCase())?.[0] || 'br-molave';
     const key = `${r.productId || resolvedName}::${sup}::${cost.toFixed(2)}::${srp.toFixed(2)}`;
     if (!map.has(key)) {
+      const webSrp = Math.max(0, Number(prod?.base_price ?? r.webSrp ?? srp) || 0);
+      const rawCustomSrp = r.previewSrp != null ? Math.max(0, Number(r.previewSrp) || 0) : 0;
       map.set(key, {
         uid: key,
         productId: r.productId || prod?.id || '',
@@ -25037,10 +25254,10 @@ function convertOrderRowsToSysInputItems(rows) {
         cost,
         costAb,
         costWeb,
-        previewUseAbMain: false,
+        previewUseAbMain: Boolean(r.previewUseAbMain),
         srp,
-        webSrp: Math.max(0, Number(prod?.base_price ?? r.webSrp ?? srp) || 0),
-        previewSrp: null,
+        webSrp,
+        previewSrp: rawCustomSrp > 0 && Math.abs(rawCustomSrp - srp) > 0.005 ? rawCustomSrp : null,
       });
     }
     const entry = map.get(key);
@@ -25048,6 +25265,15 @@ function convertOrderRowsToSysInputItems(rows) {
     entry.qty = getItemTotalPieces(entry);
   }
   return [...map.values()];
+}
+
+function formatRestoredSysInputBanner(resFmt) {
+  if (!resFmt || !resFmt.applied) return '';
+  const parts = [];
+  if (resFmt.abMainCount > 0) parts.push(`${resFmt.abMainCount} AB Main`);
+  if (resFmt.srpOverrideCount > 0) parts.push(`${resFmt.srpOverrideCount} SRP edited`);
+  const detail = parts.length ? ` (${parts.join(' · ')})` : '';
+  return `<span style="color:#1d4ed8;font-weight:700;">✓ Restored last saved format${escPosHtml(detail)}</span> <span class="muted small">(original A&amp;K/Online costs &amp; Web AB SRP retained)</span>`;
 }
 
 function openSystemInputPreviewFromPos() {
@@ -25060,7 +25286,10 @@ function openSystemInputPreviewFromPos() {
   syncPosEditedCostsToCatalog(validRows).catch(() => {});
   const { itemsById, itemsByCompact } = buildSysInputInventoryLookups();
   const distinctSups = [...new Set(validRows.map((r) => r.supplier || 'A&K'))];
+  const activeId = String(posOrderState.activeOrderId || '').trim();
   sysInputPreviewState.source = 'pos';
+  sysInputPreviewState.orderId = activeId;
+  sysInputPreviewState.includeCost = true;
   sysInputPreviewState.distMode = posOrderState.distMode;
   sysInputPreviewState.singleBranchId = posOrderState.singleBranchId;
   sysInputPreviewState.selectedDistBranches = [...(posOrderState.selectedDistBranches || POS_BRANCH_IDS)];
@@ -25069,6 +25298,8 @@ function openSystemInputPreviewFromPos() {
   sysInputPreviewState.supplierLabel = distinctSups.join(' + ');
   sysInputPreviewState.items = validRows.map((r) => {
     const prod = findInventoryMatchForSysInput(r.productId, r.displayName, itemsById, itemsByCompact);
+    const srp = Number(r.srp) || 0;
+    const rawCustomSrp = r.previewSrp != null ? Math.max(0, Number(r.previewSrp) || 0) : 0;
     return {
       uid: r.uid,
       productId: r.productId,
@@ -25083,12 +25314,15 @@ function openSystemInputPreviewFromPos() {
       cost: Number(r.cost) || 0,
       costAb: Math.max(0, Number(r.costAb ?? prod?.cost_ab) || 0),
       costWeb: Math.max(0, Number(r.costWeb ?? prod?.cost_price) || 0),
-      previewUseAbMain: false,
-      srp: Number(r.srp) || 0,
-      webSrp: Math.max(0, Number(prod?.base_price ?? r.webSrp ?? r.srp) || 0),
-      previewSrp: null,
+      previewUseAbMain: Boolean(r.previewUseAbMain),
+      srp,
+      webSrp: Math.max(0, Number(prod?.base_price ?? r.webSrp ?? srp) || 0),
+      previewSrp: rawCustomSrp > 0 && Math.abs(rawCustomSrp - srp) > 0.005 ? rawCustomSrp : null,
     };
   });
+  const savedFmt = posOrderState.previewFormat || (activeId ? getSavedFormatForOrder(activeId) : null);
+  const resFmt = window.ABMathCore?.applySysInputPreviewFormat?.(sysInputPreviewState, savedFmt);
+  sysInputPreviewState.restoredStatusHtml = formatRestoredSysInputBanner(resFmt);
   renderSystemInputPreviewModal();
   document.getElementById('systemInputPreviewModal')?.classList.remove('hidden');
 }
@@ -25099,6 +25333,8 @@ function openSystemInputPreviewFromOrder(overrideOrder = null) {
     alert('No selected units to preview.');
     return;
   }
+  const oid = String(order?.id || '').trim();
+  const freshestOrder = (oid && (getLocalSavedOrders().find((x) => x?.id === oid) || (state.savedOrders || []).find((x) => x?.id === oid))) || order;
   const items = convertOrderRowsToSysInputItems(selected);
   const activeBranches = new Set();
   for (const it of items) {
@@ -25108,13 +25344,18 @@ function openSystemInputPreviewFromOrder(overrideOrder = null) {
   }
   const branchArr = POS_BRANCH_IDS.filter((bid) => activeBranches.has(bid));
   sysInputPreviewState.source = 'reorder';
+  sysInputPreviewState.orderId = oid;
+  sysInputPreviewState.includeCost = true;
   sysInputPreviewState.distMode = branchArr.length > 1 ? 'distributed' : 'single';
   sysInputPreviewState.singleBranchId = branchArr[0] || 'br-molave';
   sysInputPreviewState.selectedDistBranches = branchArr.length >= 2 ? branchArr : [...POS_BRANCH_IDS];
   sysInputPreviewState.splitBySupplier = false;
   sysInputPreviewState.showAbPicker = false;
-  sysInputPreviewState.supplierLabel = order?.title || selected[0]?.supplier || 'Order';
+  sysInputPreviewState.supplierLabel = freshestOrder?.title || selected[0]?.supplier || 'Order';
   sysInputPreviewState.items = items;
+  const savedFmt = freshestOrder?.previewFormat || (oid ? getSavedFormatForOrder(oid) : null);
+  const resFmt = window.ABMathCore?.applySysInputPreviewFormat?.(sysInputPreviewState, savedFmt);
+  sysInputPreviewState.restoredStatusHtml = formatRestoredSysInputBanner(resFmt);
   renderSystemInputPreviewModal();
   document.getElementById('systemInputPreviewModal')?.classList.remove('hidden');
 }
@@ -25423,6 +25664,7 @@ function renderSystemInputAbPickTable() {
       syncSysInputAbControlsUi();
       renderSystemInputAbPickTable();
       renderSystemInputSheetsStage();
+      persistSysInputPreviewFormat();
     });
   });
 
@@ -25441,6 +25683,7 @@ function renderSystemInputAbPickTable() {
     }
     syncSysInputAbControlsUi();
     renderSystemInputSheetsStage();
+    persistSysInputPreviewFormat();
   };
 
   wrap.querySelectorAll('.sysinput-srp-inp').forEach((inp) => {
@@ -25488,6 +25731,7 @@ function setSysInputAbSelectionMode(mode) {
     sysInputPreviewState.showAbPicker = !sysInputPreviewState.showAbPicker;
   }
   renderSystemInputPreviewModal();
+  persistSysInputPreviewFormat();
 }
 
 function renderSystemInputPreviewModal() {
@@ -25520,7 +25764,7 @@ function renderSystemInputPreviewModal() {
   const backBtn = document.getElementById('sysInputBackToPosBtn');
   if (backBtn) backBtn.classList.toggle('hidden', sysInputPreviewState.source !== 'pos');
   const msgEl = document.getElementById('sysInputStatusMsg');
-  if (msgEl) msgEl.innerHTML = '';
+  if (msgEl) msgEl.innerHTML = sysInputPreviewState.restoredStatusHtml || '';
 
   if (sysInputPreviewState.distMode === 'distributed') renderSystemInputAllocTable();
   renderSystemInputSheetsStage();
@@ -25686,6 +25930,7 @@ function buildSystemInputCopyText(sheets) {
 }
 
 async function downloadSystemInputPng(branchFilterId = '') {
+  flushSysInputCloudSync();
   const sheets = getComputedSystemInputSheets(branchFilterId);
   const msgEl = document.getElementById('sysInputStatusMsg');
   if (!sheets.length) return;
@@ -25705,6 +25950,7 @@ async function downloadSystemInputPng(branchFilterId = '') {
 }
 
 async function shareSystemInputToMessenger(branchFilterId = '') {
+  flushSysInputCloudSync();
   const sheets = getComputedSystemInputSheets(branchFilterId);
   const msgEl = document.getElementById('sysInputStatusMsg');
   if (!sheets.length) return;
@@ -25787,6 +26033,7 @@ document.getElementById('posNewOrderBtn')?.addEventListener('click', () => {
   if (posOrderState.cart.length > 0 && !posOrderState.activeOrderId && !confirm('Start a new blank POS order (clears current unsaved cart)?')) return;
   posOrderState.cart = [];
   posOrderState.activeOrderId = null;
+  posOrderState.previewFormat = null;
   posOrderState.orderTitle = '';
   posOrderState.editingCostUid = null;
   const titleEl = document.getElementById('posOrderTitleInput');
@@ -25813,6 +26060,7 @@ document.querySelectorAll('#posDistModeTabs .pos-pill').forEach((btn) => {
         }
       }
     }
+    syncPosBranchChangeIntoPreviewFormat();
     persistPosDraft();
     renderPosCartList();
   });
@@ -25827,6 +26075,7 @@ document.querySelectorAll('.pos-dist-br-chk').forEach((chk) => {
     }
     posOrderState.selectedDistBranches = checked;
     applySplitModeToItems(posOrderState.cart, 'demand', checked);
+    syncPosBranchChangeIntoPreviewFormat();
     persistPosDraft();
     renderPosCartList();
   });
@@ -25838,6 +26087,7 @@ document.querySelectorAll('.pos-pair-btn').forEach((btn) => {
     if (!list.length) return;
     posOrderState.selectedDistBranches = list;
     applySplitModeToItems(posOrderState.cart, 'demand', list);
+    syncPosBranchChangeIntoPreviewFormat();
     persistPosDraft();
     renderPosCartList();
   });
@@ -25853,6 +26103,7 @@ document.getElementById('posSingleBranchSel')?.addEventListener('change', (e) =>
       r.qty = tot;
     }
   }
+  syncPosBranchChangeIntoPreviewFormat();
   persistPosDraft();
   renderPosCartList();
 });
@@ -25909,6 +26160,7 @@ document.getElementById('posClearCartBtn')?.addEventListener('click', () => {
   if (!confirm('Clear all items from the POS cart?')) return;
   posOrderState.cart = [];
   posOrderState.activeOrderId = null;
+  posOrderState.previewFormat = null;
   posOrderState.editingCostUid = null;
   persistPosDraft();
   renderPosCatalogList();
@@ -25923,12 +26175,17 @@ document.getElementById('reorderSystemInputBtn')?.addEventListener('click', () =
   openSystemInputPreviewFromOrder(null);
 });
 document.getElementById('closeSysInputBtn')?.addEventListener('click', () => {
+  flushSysInputCloudSync();
   document.getElementById('systemInputPreviewModal')?.classList.add('hidden');
 });
 document.getElementById('systemInputPreviewModal')?.addEventListener('click', (e) => {
-  if (e.target.id === 'systemInputPreviewModal') e.currentTarget.classList.add('hidden');
+  if (e.target.id === 'systemInputPreviewModal') {
+    flushSysInputCloudSync();
+    e.currentTarget.classList.add('hidden');
+  }
 });
 document.getElementById('sysInputBackToPosBtn')?.addEventListener('click', () => {
+  flushSysInputCloudSync();
   document.getElementById('systemInputPreviewModal')?.classList.add('hidden');
   openPosOrderModal();
 });
@@ -25937,12 +26194,14 @@ document.querySelectorAll('#sysInputCostTabs .sysinput-seg-btn').forEach((btn) =
   btn.addEventListener('click', () => {
     sysInputPreviewState.includeCost = btn.dataset.cost === '1';
     renderSystemInputPreviewModal();
+    persistSysInputPreviewFormat();
   });
 });
 document.querySelectorAll('#sysInputGroupTabs .sysinput-seg-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     sysInputPreviewState.splitBySupplier = btn.dataset.supgroup === '1';
     renderSystemInputPreviewModal();
+    persistSysInputPreviewFormat();
   });
 });
 document.querySelectorAll('#sysInputAbBulkTabs .sysinput-seg-btn').forEach((btn) => {
@@ -25957,22 +26216,26 @@ document.getElementById('sysInputAbClearAllBtn')?.addEventListener('click', () =
   syncSysInputAbControlsUi();
   renderSystemInputAbPickTable();
   renderSystemInputSheetsStage();
+  persistSysInputPreviewFormat();
 });
 document.getElementById('sysInputAbResetSrpBtn')?.addEventListener('click', () => {
   for (const it of sysInputPreviewState.items || []) it.previewSrp = null;
   syncSysInputAbControlsUi();
   renderSystemInputAbPickTable();
   renderSystemInputSheetsStage();
+  persistSysInputPreviewFormat();
 });
 document.querySelectorAll('#sysInputDistTabs .sysinput-seg-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     sysInputPreviewState.distMode = btn.dataset.dist === 'distributed' ? 'distributed' : 'single';
     renderSystemInputPreviewModal();
+    persistSysInputPreviewFormat();
   });
 });
 document.getElementById('sysInputSingleBranchSel')?.addEventListener('change', (e) => {
   sysInputPreviewState.singleBranchId = e.target.value || 'br-molave';
   renderSystemInputSheetsStage();
+  persistSysInputPreviewFormat();
 });
 document.querySelectorAll('.sysinput-br-chk').forEach((chk) => {
   chk.addEventListener('change', () => {
@@ -25986,6 +26249,7 @@ document.querySelectorAll('.sysinput-br-chk').forEach((chk) => {
     applySplitModeToItems(sysInputPreviewState.items, 'demand', checked);
     syncSysInputBackToPosIfNeeded();
     renderSystemInputPreviewModal();
+    persistSysInputPreviewFormat();
   });
 });
 document.querySelectorAll('#sysInputAllocBox [data-branch-set]').forEach((btn) => {
@@ -25997,6 +26261,7 @@ document.querySelectorAll('#sysInputAllocBox [data-branch-set]').forEach((btn) =
     applySplitModeToItems(sysInputPreviewState.items, 'demand', list);
     syncSysInputBackToPosIfNeeded();
     renderSystemInputPreviewModal();
+    persistSysInputPreviewFormat();
   });
 });
 document.querySelectorAll('#sysInputAllocBox [data-split]').forEach((btn) => {
@@ -26005,6 +26270,7 @@ document.querySelectorAll('#sysInputAllocBox [data-split]').forEach((btn) => {
     applySplitModeToItems(sysInputPreviewState.items, btn.dataset.split, allowed);
     syncSysInputBackToPosIfNeeded();
     renderSystemInputPreviewModal();
+    persistSysInputPreviewFormat();
   });
 });
 

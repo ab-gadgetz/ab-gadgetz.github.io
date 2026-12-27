@@ -618,5 +618,133 @@ if (fs.existsSync(workerJsPath)) {
   );
 }
 
+// POS System Input Preview Format Save & Restore + Original Cost/SRP Retention tests
+const prevFmtState = {
+  includeCost: true,
+  splitBySupplier: true,
+  distMode: 'single',
+  singleBranchId: 'br-tambulig',
+  selectedDistBranches: ['br-tambulig', 'br-bonifacio'],
+  showAbPicker: true,
+  items: [
+    {
+      productId: 'p-hot70',
+      displayName: 'Infinix Hot 70 4/128gb',
+      supplier: 'A&K',
+      qty: 8,
+      branchQtys: { 'br-molave': 0, 'br-tambulig': 8, 'br-bonifacio': 0 },
+      cost: 8400,
+      costAb: 8459,
+      costWeb: 8459,
+      srp: 9450,
+      webSrp: 9450,
+      previewUseAbMain: false,
+      previewSrp: null,
+    },
+    {
+      productId: 'p-hot70',
+      displayName: 'Infinix Hot 70 4/128gb',
+      supplier: 'Online Purchase',
+      qty: 1,
+      branchQtys: { 'br-molave': 0, 'br-tambulig': 1, 'br-bonifacio': 0 },
+      cost: 6980.76,
+      costAb: 8459,
+      costWeb: 8459,
+      srp: 9450,
+      webSrp: 9450,
+      previewUseAbMain: true,
+      previewSrp: 10490,
+    },
+    {
+      productId: 'p-c100i',
+      displayName: 'Realme C100i 4/128gb',
+      supplier: 'Online Purchase',
+      qty: 1,
+      branchQtys: { 'br-molave': 0, 'br-tambulig': 1, 'br-bonifacio': 0 },
+      cost: 6614.01,
+      costAb: 10919,
+      costWeb: 9990,
+      srp: 9990,
+      webSrp: 9990,
+      previewUseAbMain: true,
+      previewSrp: 12590,
+    },
+  ],
+};
+const capturedFmt = mathCore.captureSysInputPreviewFormat(prevFmtState);
+assert(capturedFmt && capturedFmt.singleBranchId === 'br-tambulig', 'Captures branch selector TAMBULIG');
+assert.equal(capturedFmt.splitBySupplier, true);
+assert(
+  capturedFmt.itemOverrides['p-hot70::online purchase']?.useAbMain === true &&
+  capturedFmt.itemOverrides['p-hot70::online purchase']?.previewSrp === 10490 &&
+  !capturedFmt.itemOverrides['p-hot70::a&k'],
+  'Saves Online Purchase override independently from A&K row with same productId'
+);
+
+const restoredState = {
+  includeCost: false,
+  splitBySupplier: false,
+  distMode: 'distributed',
+  singleBranchId: 'br-molave',
+  selectedDistBranches: ['br-molave'],
+  showAbPicker: false,
+  items: prevFmtState.items.map((x) => ({
+    ...x,
+    previewUseAbMain: false,
+    previewSrp: null,
+  })),
+};
+const applyRes = mathCore.applySysInputPreviewFormat(restoredState, capturedFmt);
+assert.equal(applyRes.applied, true);
+assert.equal(applyRes.abMainCount, 2);
+assert.equal(applyRes.srpOverrideCount, 2);
+assert.equal(restoredState.includeCost, true);
+assert.equal(restoredState.splitBySupplier, true);
+assert.equal(restoredState.distMode, 'single');
+assert.equal(restoredState.singleBranchId, 'br-tambulig');
+assert.equal(restoredState.items[0].previewUseAbMain, false, 'A&K row remains original');
+assert.equal(restoredState.items[0].cost, 8400, 'Original A&K cost retained untouched');
+assert.equal(restoredState.items[1].previewUseAbMain, true, 'Online row restores AB Main check');
+assert.equal(restoredState.items[1].cost, 6980.76, 'Original Online cost retained untouched');
+assert.equal(restoredState.items[1].srp, 9450, 'Original Web AB SRP retained untouched');
+assert.equal(restoredState.items[1].previewSrp, 10490, 'Custom Preview SRP restored');
+assert.equal(restoredState.items[2].previewSrp, 12590, 'Second Custom Preview SRP restored');
+
+const restoredSheets = mathCore.buildSystemInputSheets(restoredState.items, {
+  includeCost: restoredState.includeCost,
+  distributionMode: restoredState.distMode,
+  targetBranchId: restoredState.singleBranchId,
+  splitBySupplier: restoredState.splitBySupplier,
+});
+assert.equal(restoredSheets.length, 2, 'Restores Separate A&K / Online sheets for TAMBULIG');
+assert.equal(restoredSheets[0].headerTitle, 'FOR SYSTEM INPUT: TAMBULIG (A&K)');
+assert.equal(restoredSheets[0].rows[0].cost, 8400);
+assert.equal(restoredSheets[1].headerTitle, 'FOR SYSTEM INPUT: TAMBULIG (ONLINE)');
+assert.equal(restoredSheets[1].rows[0].cost, 8459);
+assert.equal(restoredSheets[1].rows[0].srp, 10490);
+assert.equal(restoredSheets[1].rows[1].srp, 12590);
+
+restoredState.items[1].previewSrp = null;
+restoredState.items[1].previewUseAbMain = false;
+const clearedFmt = mathCore.captureSysInputPreviewFormat(restoredState);
+const reAppliedAfterClear = {
+  ...restoredState,
+  items: restoredState.items.map((x) => ({ ...x, previewUseAbMain: true, previewSrp: 99999 })),
+};
+mathCore.applySysInputPreviewFormat(reAppliedAfterClear, clearedFmt);
+assert.equal(reAppliedAfterClear.items[1].previewUseAbMain, false, 'Cleared AB flag stays cleared on reopen');
+assert.equal(reAppliedAfterClear.items[1].previewSrp, null, 'Cleared Preview SRP stays Web SRP on reopen');
+
+assert(
+  appJs.includes('SYSINPUT_FORMAT_STORAGE_KEY') &&
+  appJs.includes('persistSysInputPreviewFormat') &&
+  appJs.includes('getSavedFormatForOrder') &&
+  appJs.includes('flushSysInputCloudSync') &&
+  appJs.includes('scheduleRemotePosSavedOrdersMerge') &&
+  appJs.includes('captureSysInputPreviewFormat') &&
+  appJs.includes('applySysInputPreviewFormat'),
+  'app.js wires preview format save/restore and Cloudflare D1 sync while retaining original cost & SRP'
+);
+
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');
