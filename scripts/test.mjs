@@ -308,10 +308,10 @@ assert.equal(groupedCards[0].damagedCnt, 1);
 assert.equal(groupedCards[0].possibleIncomeCash, 10700, 'Damaged unit excluded from Possible Income if Sold');
 
 assert(
-  buildMjs.includes('560 * 86400000') &&
+  buildMjs.includes('760 * 86400000') &&
   appJs.includes("balance: li.balance ?? (Number(li.amount) || 0), status: li.status || 'active'") &&
   appJs.includes('const exactHit = _estCostIndex.find((p) => p.k1 === target || p.k2 === target)'),
-  'Receivables enrichment covers 560 days, same-day Worker contracts include fallback balance, and cost lookup prefers exact matches'
+  'Receivables enrichment covers 760 days, same-day Worker contracts include fallback balance, and cost lookup prefers exact matches'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
