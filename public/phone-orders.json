@@ -1,5 +1,5 @@
 {
- "updatedAt": "2026-12-27T02:33:24.327Z",
+ "updatedAt": "2026-12-27T02:33:27.037Z",
  "orders": [
   {
    "id": "PO-PH-20261227-01",
@@ -398,7 +398,7 @@
      "abReportedQty": null,
      "isExtraItem": false,
      "previewUseAbMain": true,
-     "previewSrp": null
+     "previewSrp": 10490
     },
     {
      "key": "prd-8::br-molave::online",
@@ -441,7 +441,7 @@
    "qtyVariance": -36,
    "costVariance": -332051.5,
    "createdAt": "2026-12-27T02:01:45.036Z",
-   "updatedAt": "2026-12-27T02:33:22.821Z",
+   "updatedAt": "2026-12-27T02:33:25.532Z",
    "previewFormat": {
     "v": 1,
     "includeCost": true,
@@ -457,11 +457,11 @@
     "itemOverrides": {
      "prd-15::online purchase": {
       "useAbMain": true,
-      "previewSrp": null
+      "previewSrp": 10490
      },
      "name::oppo a6x 4/64gb::online purchase": {
       "useAbMain": true,
-      "previewSrp": null
+      "previewSrp": 10490
      },
      "prd-8::online purchase": {
       "useAbMain": true,
@@ -472,7 +472,7 @@
       "previewSrp": 12590
      }
     },
-    "savedAt": "2026-12-27T02:33:22.821Z"
+    "savedAt": "2026-12-27T02:33:25.532Z"
    }
   }
  ]
