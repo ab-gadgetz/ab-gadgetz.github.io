@@ -233,7 +233,9 @@
         const name = String(it.displayName || it.displayModel || it.model || it.name || 'Item').trim();
         const resCost = resolvePreviewAbMainCost(it);
         const cost = it?.previewUseAbMain && resCost.targetAbCost > 0 ? resCost.targetAbCost : resCost.actualCost;
-        const srp = Math.max(0, Number(it.srp ?? it.base_price) || 0);
+        const origSrp = Math.max(0, Number(it.srp ?? it.base_price) || 0);
+        const customSrp = it?.previewSrp != null ? Math.max(0, Number(it.previewSrp) || 0) : 0;
+        const srp = customSrp > 0 ? customSrp : origSrp;
         const rowKey = `${name.toLowerCase()}::${cost.toFixed(2)}::${srp.toFixed(2)}`;
         if (byRowKey.has(rowKey)) {
           byRowKey.get(rowKey).pieces += qty;
@@ -583,6 +585,156 @@
     };
   }
 
+  const SMART_EXPENSE_RULES = [
+    { category: 'Store Rent', pattern: /\bRENT\b|\bRENTAL\b/ },
+    { category: 'Govt & Insurance Benefits', pattern: /\bSSS\b|\bPHILHEALTH\b|\bPAG[- ]?IBIG\b|\bPAGIBIG\b|\bGOODLIFE\b|\bINSURANCE\b/ },
+    { category: 'Staff Loans & Cash Advances', pattern: /\bCASH\s*ADV|\bC\s*[/.]?\s*A\b|\bCA\s+FUND|\bLOAN\b/ },
+    { category: 'Fuel, Motorcycle & Field Ops', pattern: /\bGAS\b|\bFUEL\b|\bGASOLINE\b|\bDIESEL\b|\bVULC|\bVULGATE\b|\bCHANGE\s*OIL|\bWASHING\s*MOTOR|\bMOTOR\b|\bTIRE\b/ },
+    { category: 'Permits, Licenses & Taxes', pattern: /\bNTC\b|\bBIR\b|\bPERMIT\b|\bMAYOR|\bDTI\b|\bLICENSE\b|\bTAX\b|\bCLEARANCE\b/ },
+    { category: 'Utilities (Power, Wifi & Water Bill)', pattern: /\bELECTRIC|\bZAMSURECO|\bZANECO|\bMORELCO|\bWIFI\b|\bPLDT\b|\bGLOBE\b|\bCONVERGE|\bINTERNET\b|\bWATER\s*BILL|\bLOAD\b/ },
+    { category: 'Repairs, Maintenance & Upkeep', pattern: /\bMAINT|\bAIRCON|\bREPAIR|\bBATTERY\b|\bCLEANING\b|\bDECOR|\bMATERIALS\b|\bBOLT\b|\bLABOR\b/ },
+    { category: 'Payroll, Wages & Incentives', pattern: /\bSALARY\b|\bPAYROLL\b|\bPAYSLIP\b|\bWAGE\b|\bINCENTIVE|\bCOMMISSION\b/ },
+    { category: 'Staff Meals & Pantry', pattern: /\bLUNCH\b|\bSNACK|\bMEAL|\bTUBIG\b|\bWATER\b|\bCOKE\b|\bCOFFEE\b|\bFOOD\b/ },
+    { category: 'Office, Store & Cleaning Supplies', pattern: /\bSUPPL|\bXEROX\b|\bPHOTOCOPY|\bPRINT\b|\bBALLPEN\b|\bBOND\b|\bPAPER\b|\bTAPE\b|\bBULSITA|\bTRASH\b|\bDOWNY\b|\bZONROX\b|\bSURF\b|\bSHAMPOO\b|\bSUNSILK\b|\bALCOHOL\b|\bPOWDER\b|\bSPRAY\b/ },
+    { category: 'Marketing, Freight & Banking', pattern: /\bGCASH\b|\bSWIPE\b|\bBANK\b|\bFREIGHT|\bLBC\b|\bJ&T|\bSHIPPING|\bUMBRELLA|\bDONATION|\bFUN\s*RUN|\bPROMO|\bTARP|\bADS\b/ },
+  ];
+
+  function classifySmartExpenseCategory(expense) {
+    const rawType = String(expense?.expense_type || 'General').trim() || 'General';
+    const part = String(expense?.particular || '').trim();
+    const upperType = rawType.toUpperCase();
+    const combined = `${upperType} ${part.toUpperCase()}`
+      .replace(/&#0*39;/g, "'")
+      .replace(/&amp;/gi, '&')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (upperType === 'RENT BILL') return 'Store Rent';
+    if (upperType === 'CASH ADVANCE') return 'Staff Loans & Cash Advances';
+    if (upperType === 'GAS') return 'Fuel, Motorcycle & Field Ops';
+    if (upperType === 'SALARY' || upperType === 'INCENTIVES') return 'Payroll, Wages & Incentives';
+    if (upperType === 'ELECTRIC BILL' || upperType === 'WIFI BILL' || upperType === 'WATER BILL') {
+      return 'Utilities (Power, Wifi & Water Bill)';
+    }
+    if (upperType === 'LUNCH/ SNACK ALLOWANCE') return 'Staff Meals & Pantry';
+    if (upperType === 'OFFICE SUPPLIES') return 'Office, Store & Cleaning Supplies';
+    if (upperType === 'MAINTENANCE') return 'Repairs, Maintenance & Upkeep';
+    if (upperType === 'GCASH/ SWIPE') return 'Marketing, Freight & Banking';
+
+    for (const rule of SMART_EXPENSE_RULES) {
+      if (rule.pattern.test(combined)) return rule.category;
+    }
+    return upperType === 'OTHER EXPENSES' ? 'Other Unclassified Expenses' : rawType;
+  }
+
+  function makeLegacyExpenseReceiptKey(e) {
+    const d = String(e?.expense_date || '').slice(0, 10);
+    const t = String(e?.expense_type || '').trim();
+    const a = Number(e?.amount) || 0;
+    return `exp::${e?.branch_id || ''}::${d}::${t}::${a}`;
+  }
+
+  function makeExpenseReceiptKey(e) {
+    const d = String(e?.expense_date || '').slice(0, 10);
+    const t = String(e?.expense_type || '').trim();
+    const a = (Number(e?.amount) || 0).toFixed(2);
+    const p = String(e?.particular || '').trim().toUpperCase().slice(0, 40);
+    return `exp::${e?.branch_id || ''}::${d}::${t}::${a}::${p}`;
+  }
+
+  function buildExpenseReceiptLookup(disbursements) {
+    const byKey = new Map();
+    const byFallback = new Map();
+    const list = Array.isArray(disbursements) ? disbursements : [];
+    for (const d of list) {
+      if (d?.expKey) {
+        byKey.set(String(d.expKey), d);
+      }
+      const fk = `${d?.branchId || ''}::${String(d?.date || '').slice(0, 10)}::${(Number(d?.amount) || 0).toFixed(2)}`;
+      if (!byFallback.has(fk)) byFallback.set(fk, d);
+    }
+    return { byKey, byFallback, all: list };
+  }
+
+  function matchExpenseReceipt(expense, lookup) {
+    if (!expense || !lookup) return null;
+    const exactKey = makeExpenseReceiptKey(expense);
+    if (lookup.byKey?.has(exactKey)) return lookup.byKey.get(exactKey);
+    const legacyKey = makeLegacyExpenseReceiptKey(expense);
+    if (lookup.byKey?.has(legacyKey)) return lookup.byKey.get(legacyKey);
+    const fk = `${expense.branch_id || ''}::${String(expense.expense_date || '').slice(0, 10)}::${(Number(expense.amount) || 0).toFixed(2)}`;
+    return lookup.byFallback?.get(fk) || null;
+  }
+
+  function aggregateSmartExpenses(curRows, prevRows, opts = {}) {
+    const mode = opts.groupMode === 'raw' ? 'raw' : 'smart';
+    const lookup = opts.receiptLookup || null;
+    const map = new Map();
+
+    const getCat = (e) => (mode === 'smart'
+      ? classifySmartExpenseCategory(e)
+      : (String(e?.expense_type || 'General').trim() || 'General'));
+
+    const ensure = (cat) => {
+      if (!map.has(cat)) {
+        map.set(cat, {
+          category: cat,
+          expenseType: cat,
+          'br-molave': 0,
+          'br-tambulig': 0,
+          'br-bonifacio': 0,
+          total: 0,
+          prev: 0,
+          count: 0,
+          receiptedCount: 0,
+          receiptedAmount: 0,
+          tinReadyCount: 0,
+          rawTypes: new Map(),
+        });
+      }
+      return map.get(cat);
+    };
+
+    for (const e of curRows || []) {
+      const cat = getCat(e);
+      const row = ensure(cat);
+      const amt = Number(e?.amount) || 0;
+      if (row[e?.branch_id] != null) row[e.branch_id] += amt;
+      row.total += amt;
+      row.count += 1;
+      const rawT = String(e?.expense_type || 'General').trim() || 'General';
+      row.rawTypes.set(rawT, (row.rawTypes.get(rawT) || 0) + amt);
+      if (lookup) {
+        const rec = matchExpenseReceipt(e, lookup);
+        if (rec) {
+          const hasPhoto = Boolean(rec.photoImgId || rec.photoRef);
+          const hasTin = Boolean(String(rec.supplierTin || '').trim());
+          if (hasPhoto) {
+            row.receiptedCount += 1;
+            row.receiptedAmount += amt;
+          }
+          if (hasPhoto && hasTin) row.tinReadyCount += 1;
+        }
+      }
+    }
+
+    for (const e of prevRows || []) {
+      const row = ensure(getCat(e));
+      row.prev += Number(e?.amount) || 0;
+    }
+
+    return Array.from(map.values())
+      .filter((r) => r.total > 0 || r.prev > 0)
+      .map((r) => ({
+        ...r,
+        topRawTypes: [...r.rawTypes.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 3)
+          .map(([k]) => k),
+      }))
+      .sort((a, b) => b.total - a.total);
+  }
+
   return {
     roundToNearest50,
     suggestedDownPayment,
@@ -600,5 +752,11 @@
     reconcileSalesWithOrRecords,
     calcTrainGraduatedTax,
     computePhpNonVatTaxComparison,
+    classifySmartExpenseCategory,
+    makeExpenseReceiptKey,
+    makeLegacyExpenseReceiptKey,
+    buildExpenseReceiptLookup,
+    matchExpenseReceipt,
+    aggregateSmartExpenses,
   };
 });

@@ -11733,6 +11733,7 @@ async function loadFinance(forceRefresh = false) {
     await Promise.all([
       loadSalesSummary(true),
       syncFinancialCloudStores(true).catch(() => {}),
+      ensureBirBooksLoadedForRange(branchId, start, end, true).catch(() => {}),
       (!state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve()),
       (!state.receivables ? loadReceivables().catch(() => {}) : Promise.resolve()),
     ]);
@@ -11740,6 +11741,7 @@ async function loadFinance(forceRefresh = false) {
     syncFinancialCloudStores(false).catch(() => {});
     await Promise.all([
       loadSalesSummary(false),
+      ensureBirBooksLoadedForRange(branchId, start, end, false).catch(() => {}),
       (!state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve()),
       (!state.receivables ? loadReceivables().catch(() => {}) : Promise.resolve()),
     ]);
@@ -11876,59 +11878,20 @@ async function loadFinance(forceRefresh = false) {
     })
     .join('');
 
-  // Upgraded Expenses by Category × Branch + Prior Period MoM Variance
-  const expCatMap = new Map();
-  const ensureCat = (cat) => {
-    const k = String(cat || 'General').trim() || 'General';
-    if (!expCatMap.has(k)) {
-      expCatMap.set(k, { expenseType: k, 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, total: 0, prev: 0 });
-    }
-    return expCatMap.get(k);
-  };
-  for (const e of expRowsCur) {
-    const row = ensureCat(e.expense_type);
-    const amt = Number(e.amount) || 0;
-    if (row[e.branch_id] != null) row[e.branch_id] += amt;
-    row.total += amt;
-  }
-  for (const e of expRowsPrev) {
-    const row = ensureCat(e.expense_type);
-    row.prev += Number(e.amount) || 0;
-  }
-  const expMatrix = Array.from(expCatMap.values())
-    .filter((r) => r.total > 0 || r.prev > 0)
-    .sort((a, b) => b.total - a.total);
-  state.finExpenseMatrix = { rows: expMatrix, prevRange };
+  // Smart Expense Category Aggregation + Receipt Coverage
+  const groupMode = state.finExpGroupMode || 'smart';
+  const receiptLookup = getBirExpenseReceiptLookupForRange(branchId, start, end);
+  state.finReceiptLookup = receiptLookup;
+  state.finExpRowsCur = expRowsCur;
+  state.finExpRowsPrev = expRowsPrev;
+  state.finLastGpBase = Math.max(1, Number(activeCol.totalGrossContrib) || 0);
+  state.finLastBranchId = branchId;
 
-  const gpBase = Math.max(1, Number(activeCol.totalGrossContrib) || 0);
-  const expTbody = document.querySelector('#financeExpenseTypeTable tbody');
-  if (expTbody) {
-    expTbody.innerHTML = expMatrix.length
-      ? expMatrix
-          .map((e) => {
-            const diff = e.total - e.prev;
-            const pctChange = e.prev > 0 ? (diff / e.prev) * 100 : (e.total > 0 ? 100 : 0);
-            const isSpike = (e.prev > 0 && diff / e.prev >= 0.25 && diff >= 500) || (e.prev === 0 && e.total >= 1500);
-            const gpPct = activeCol.totalGrossContrib > 0 ? `${((e.total / gpBase) * 100).toFixed(1)}% GP` : '';
-            const varHtml = isSpike
-              ? `<span style="color:#fca5a5;font-weight:700;">▲ +${e.prev > 0 ? `${pctChange.toFixed(0)}%` : fmtCurrency(diff)} Spike</span>`
-              : e.prev > 0
-                ? `<span style="color:${diff <= 0 ? 'var(--green)' : '#cbd5e1'};">${diff >= 0 ? '+' : '−'}${Math.abs(pctChange).toFixed(0)}%</span>`
-                : '<span class="muted">New</span>';
-            return `
-              <tr class="sales-drill-cell" data-drill-kind="expense_category" data-drill-branch="${branchId || 'ALL'}" data-drill-label="Expense: ${e.expenseType.replace(/"/g, '&quot;')}" data-drill-mode="${e.expenseType.replace(/"/g, '&quot;')}" style="cursor:pointer;" title="Click to view itemized ${e.expenseType} vouchers">
-                <td><strong style="text-decoration:underline dotted;">${e.expenseType}</strong></td>
-                <td>${fmtCurrency(e['br-molave'])}</td>
-                <td>${fmtCurrency(e['br-tambulig'])}</td>
-                <td>${fmtCurrency(e['br-bonifacio'])}</td>
-                <td style="color:var(--danger);"><strong>${fmtCurrency(e.total)}</strong></td>
-                <td class="muted">${fmtCurrency(e.prev)}</td>
-                <td>${varHtml}${gpPct ? `<div class="small muted">${gpPct}</div>` : ''}</td>
-              </tr>`;
-          })
-          .join('')
-      : '<tr><td colspan="7" class="muted">No expenses synced for this date range yet.</td></tr>';
-  }
+  const expMatrix = window.ABMathCore?.aggregateSmartExpenses
+    ? window.ABMathCore.aggregateSmartExpenses(expRowsCur, expRowsPrev, { groupMode, receiptLookup })
+    : [];
+  state.finExpenseMatrix = { rows: expMatrix, prevRange, groupMode };
+  renderFinanceExpensePanels();
 
   document.querySelector('#financePaymentsTable tbody').innerHTML = payRowsCur.length
     ? payRowsCur
@@ -11944,20 +11907,140 @@ async function loadFinance(forceRefresh = false) {
           </tr>`)
         .join('')
     : '<tr><td colspan="6" class="muted">No payments synced yet (click Sync Now).</td></tr>';
+}
 
-  document.querySelector('#financeExpensesTable tbody').innerHTML = expRowsCur.length
-    ? expRowsCur
-        .slice(0, 80)
-        .map((e) => `
-          <tr>
-            <td>${e.expense_date}</td>
-            <td>${e.branch_name || ''}</td>
-            <td>${e.expense_type || ''}</td>
-            <td>${e.particular || ''}</td>
-            <td style="color:var(--danger);"><strong>${fmtCurrency(e.amount)}</strong></td>
-          </tr>`)
-        .join('')
-    : '<tr><td colspan="5" class="muted">No expenses synced yet (click Sync Now).</td></tr>';
+function renderExpenseReceiptActionHtml(expense, lookup) {
+  const rec = window.ABMathCore?.matchExpenseReceipt ? window.ABMathCore.matchExpenseReceipt(expense, lookup) : null;
+  const smartCat = window.ABMathCore?.classifySmartExpenseCategory
+    ? window.ABMathCore.classifySmartExpenseCategory(expense)
+    : (expense.expense_type || 'General');
+  const expKey = window.ABMathCore?.makeExpenseReceiptKey
+    ? window.ABMathCore.makeExpenseReceiptKey(expense)
+    : `exp::${expense.branch_id}::${expense.expense_date}::${expense.expense_type}::${expense.amount}`;
+
+  if (rec) {
+    const hasPhoto = Boolean(rec.photoImgId || rec.photoRef);
+    const hasTin = Boolean(String(rec.supplierTin || '').trim());
+    const viewBtn = hasPhoto
+      ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(rec.photoRef)}" data-img-id="${escBirHtml(rec.photoImgId)}" data-title="${escBirHtml(smartCat)} (${escBirHtml(rec.docNo || expense.expense_date)})">🖼️ Receipt</button>`
+      : `<span class="bir-badge-warn">No Photo</span>`;
+    const tinTag = hasTin ? `<span class="bir-badge-ok">TIN✓</span>` : `<span class="bir-badge-warn">No TIN</span>`;
+    const editBtn = `<button type="button" class="secondary" style="padding:2px 6px;min-height:0;font-size:10.5px;" data-bir-edit-disb="${escBirHtml(rec.id)}" data-branch="${escBirHtml(rec.branchId)}" data-month="${escBirHtml(rec.month)}" title="Edit / Replace Receipt">✏️</button>`;
+    return `<div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">${viewBtn}${tinTag}${editBtn}</div>`;
+  }
+
+  return `<button type="button" class="gold-btn" style="padding:3px 8px;min-height:0;font-size:11px;white-space:nowrap;"
+    data-bir-attach-exp="1"
+    data-exp-key="${escBirHtml(expKey)}"
+    data-date="${escBirHtml(expense.expense_date)}"
+    data-branch="${escBirHtml(expense.branch_id)}"
+    data-category="${escBirHtml(smartCat)}"
+    data-party="${escBirHtml(expense.particular || expense.expense_type || '')}"
+    data-amount="${escBirHtml(expense.amount)}">📸 Upload</button>`;
+}
+
+function renderFinanceExpensePanels() {
+  const expRowsCur = state.finExpRowsCur || [];
+  const expRowsPrev = state.finExpRowsPrev || [];
+  const groupMode = state.finExpGroupMode || 'smart';
+  const lookup = state.finReceiptLookup || { byKey: new Map(), byFallback: new Map(), all: [] };
+  const branchId = state.finLastBranchId || '';
+  const gpBase = Math.max(1, Number(state.finLastGpBase) || 1);
+
+  const expMatrix = window.ABMathCore?.aggregateSmartExpenses
+    ? window.ABMathCore.aggregateSmartExpenses(expRowsCur, expRowsPrev, { groupMode, receiptLookup: lookup })
+    : [];
+  if (state.finExpenseMatrix) {
+    state.finExpenseMatrix.rows = expMatrix;
+    state.finExpenseMatrix.groupMode = groupMode;
+  }
+
+  const totalVouchers = expRowsCur.length;
+  const totalReceipted = expMatrix.reduce((s, r) => s + (r.receiptedCount || 0), 0);
+  const totalRecAmt = expMatrix.reduce((s, r) => s + (r.receiptedAmount || 0), 0);
+  const badgeEl = document.getElementById('finExpReceiptBadge');
+  if (badgeEl) {
+    badgeEl.innerHTML = `Click any row to inspect &amp; upload receipts • <strong>${totalReceipted}/${totalVouchers}</strong> receipts attached (${fmtCurrency(totalRecAmt)})`;
+  }
+
+  const expTbody = document.querySelector('#financeExpenseTypeTable tbody');
+  if (expTbody) {
+    expTbody.innerHTML = expMatrix.length
+      ? expMatrix
+          .map((e) => {
+            const diff = e.total - e.prev;
+            const pctChange = e.prev > 0 ? (diff / e.prev) * 100 : (e.total > 0 ? 100 : 0);
+            const isSpike = (e.prev > 0 && diff / e.prev >= 0.25 && diff >= 500) || (e.prev === 0 && e.total >= 1500);
+            const gpPct = gpBase > 1 ? `${((e.total / gpBase) * 100).toFixed(1)}% GP` : '';
+            const varHtml = isSpike
+              ? `<span style="color:#fca5a5;font-weight:700;">▲ +${e.prev > 0 ? `${pctChange.toFixed(0)}%` : fmtCurrency(diff)} Spike</span>`
+              : e.prev > 0
+                ? `<span style="color:${diff <= 0 ? 'var(--green)' : '#cbd5e1'};">${diff >= 0 ? '+' : '−'}${Math.abs(pctChange).toFixed(0)}%</span>`
+                : '<span class="muted">New</span>';
+            const recBadge = e.count > 0
+              ? (e.receiptedCount === e.count
+                  ? `<span class="bir-badge-ok">${e.receiptedCount}/${e.count} ✓</span>`
+                  : `<span class="${e.receiptedCount > 0 ? 'bir-badge-info' : 'bir-badge-warn'}">${e.receiptedCount}/${e.count}</span>`)
+              : '<span class="muted small">—</span>';
+            const subRaw = groupMode === 'smart' && e.topRawTypes?.length
+              ? `<div class="small muted">${e.count} items · ${escBirHtml(e.topRawTypes.join(', '))}</div>`
+              : `<div class="small muted">${e.count} voucher(s)</div>`;
+            return `
+              <tr class="sales-drill-cell" data-drill-kind="expense_category" data-drill-branch="${branchId || 'ALL'}" data-drill-label="Expense: ${escBirHtml(e.expenseType)}" data-drill-mode="${escBirHtml(e.expenseType)}" style="cursor:pointer;" title="Click to view itemized ${escBirHtml(e.expenseType)} vouchers & upload receipts">
+                <td><strong style="text-decoration:underline dotted;">${escBirHtml(e.expenseType)}</strong>${subRaw}</td>
+                <td>${fmtCurrency(e['br-molave'])}</td>
+                <td>${fmtCurrency(e['br-tambulig'])}</td>
+                <td>${fmtCurrency(e['br-bonifacio'])}</td>
+                <td style="color:var(--danger);"><strong>${fmtCurrency(e.total)}</strong></td>
+                <td>${recBadge}</td>
+                <td class="muted">${fmtCurrency(e.prev)}</td>
+                <td>${varHtml}${gpPct ? `<div class="small muted">${gpPct}</div>` : ''}</td>
+              </tr>`;
+          })
+          .join('')
+      : '<tr><td colspan="8" class="muted">No expenses synced for this date range yet.</td></tr>';
+  }
+
+  const filterMode = document.getElementById('finExpFilterSelect')?.value || 'all';
+  const searchQ = String(document.getElementById('finExpSearchInput')?.value || '').trim().toLowerCase();
+  const filteredExps = expRowsCur.filter((e) => {
+    const smartCat = window.ABMathCore?.classifySmartExpenseCategory ? window.ABMathCore.classifySmartExpenseCategory(e) : (e.expense_type || '');
+    if (searchQ) {
+      const hay = `${e.expense_type || ''} ${smartCat} ${e.particular || ''} ${e.branch_name || ''}`.toLowerCase();
+      if (!hay.includes(searchQ)) return false;
+    }
+    if (filterMode === 'missing_receipt' || filterMode === 'has_receipt') {
+      const rec = window.ABMathCore?.matchExpenseReceipt ? window.ABMathCore.matchExpenseReceipt(e, lookup) : null;
+      const hasPhoto = Boolean(rec && (rec.photoImgId || rec.photoRef));
+      if (filterMode === 'missing_receipt' && hasPhoto) return false;
+      if (filterMode === 'has_receipt' && !hasPhoto) return false;
+    }
+    return true;
+  });
+
+  const recExpTbody = document.querySelector('#financeExpensesTable tbody');
+  if (recExpTbody) {
+    recExpTbody.innerHTML = filteredExps.length
+      ? filteredExps
+          .slice(0, 100)
+          .map((e) => {
+            const smartCat = window.ABMathCore?.classifySmartExpenseCategory ? window.ABMathCore.classifySmartExpenseCategory(e) : (e.expense_type || '');
+            const catHtml = smartCat !== (e.expense_type || '')
+              ? `<span class="bir-badge-info">${escBirHtml(smartCat)}</span><div class="small muted">${escBirHtml(e.expense_type || '')}</div>`
+              : `<strong>${escBirHtml(smartCat)}</strong>`;
+            return `
+              <tr>
+                <td>${escBirHtml(e.expense_date)}</td>
+                <td>${escBirHtml(e.branch_name || '')}</td>
+                <td>${catHtml}</td>
+                <td>${escBirHtml(e.particular || '')}</td>
+                <td style="color:var(--danger);"><strong>${fmtCurrency(e.amount)}</strong></td>
+                <td>${renderExpenseReceiptActionHtml(e, lookup)}</td>
+              </tr>`;
+          })
+          .join('')
+      : '<tr><td colspan="6" class="muted">No expenses match the selected filter/search.</td></tr>';
+  }
 }
 
 async function loadReceivables(forceRefresh = false) {
@@ -20676,6 +20759,7 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
   const modal = document.getElementById('salesDrilldownModal');
   if (kind !== 'fpd_list' && kind !== 'repo_loss' && (!sd || !modal)) return;
   if (!modal) return;
+  state._lastSalesDrillArgs = { kind, branchId, label, periodFilter, modeOverride, sdOverride };
   const bNames = { 'br-bonifacio': 'Bonifacio', 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', ALL: 'All Branches' };
   const branchLabel = bNames[branchId] || branchId;
   const matchBranch = (bid) => branchId === 'ALL' || bid === branchId;
@@ -20832,19 +20916,21 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
     formulaEl.innerHTML = `<strong>Accrual Formula:</strong> Proportional overlap across active non-canceled term days: <code>((Monthly × Term − Principal) ÷ Term) × (Overlap Days ÷ 30)</code> = <strong>${fmtCurrency(sAcc)}</strong>.`;
   } else if (kind === 'expenses') {
     const exps = (sd.finance?.recentExpenses || []).filter((e) => matchBranch(e.branch_id));
+    const lookup = state.finReceiptLookup || getBirExpenseReceiptLookupForRange(branchId === 'ALL' ? '' : branchId, sd.start, sd.end);
     let sAmt = 0;
-    thead.innerHTML = '<tr><th>Date</th><th>Branch</th><th>Expense Type</th><th>Particular</th><th>Amount</th></tr>';
+    thead.innerHTML = '<tr><th>Date</th><th>Branch</th><th>Smart Category / Raw</th><th>Particular</th><th>Amount</th><th>Receipt</th></tr>';
     tbody.innerHTML =
       (exps.length
         ? exps
             .map((e) => {
               const a = Number(e.amount) || 0;
               sAmt += a;
-              return `<tr><td>${e.expense_date}</td><td>${e.branch_name || bNames[e.branch_id] || ''}</td><td>${e.expense_type}</td><td>${e.particular || ''}</td><td style="color:var(--danger);"><strong>${fmtCurrency(a)}</strong></td></tr>`;
+              const smartCat = window.ABMathCore?.classifySmartExpenseCategory ? window.ABMathCore.classifySmartExpenseCategory(e) : e.expense_type;
+              return `<tr><td>${escBirHtml(e.expense_date)}</td><td>${escBirHtml(e.branch_name || bNames[e.branch_id] || '')}</td><td><strong>${escBirHtml(smartCat)}</strong><div class="small muted">${escBirHtml(e.expense_type)}</div></td><td>${escBirHtml(e.particular || '')}</td><td style="color:var(--danger);"><strong>${fmtCurrency(a)}</strong></td><td>${renderExpenseReceiptActionHtml(e, lookup)}</td></tr>`;
             })
             .join('')
-        : '<tr><td colspan="5" class="muted">No expenses synced in this date range.</td></tr>') +
-      `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="4">TOTAL (${exps.length} entries)</td><td style="color:var(--danger);">${fmtCurrency(sAmt)}</td></tr>`;
+        : '<tr><td colspan="6" class="muted">No expenses synced in this date range.</td></tr>') +
+      `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="4">TOTAL (${exps.length} entries)</td><td style="color:var(--danger);">${fmtCurrency(sAmt)}</td><td></td></tr>`;
     formulaEl.innerHTML = `<strong>Formula:</strong> Sum of branch operating expenses synced from AB Web for ${sd.start} → ${sd.end} = <strong>${fmtCurrency(sAmt)}</strong> (deducted once in Consolidated P&L).`;
   } else if (kind === 'opening_allowance') {
     const pds = (sd.receivables?.pastDues || []).filter((pd) => matchBranch(pd.branch_id));
@@ -20928,23 +21014,33 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
     formulaEl.innerHTML = `<strong>Formula:</strong> True Cash-Basis Financing Income = AB Web Interest (<code>${fmtCurrency(sInt)}</code>) + Penalties (<code>${fmtCurrency(sPen)}</code>) − Hidden 2.5% Rebate Principal Loss (<code>${fmtCurrency(sPrinLoss)}</code>) = <strong>${fmtCurrency(sFin)}</strong>.`;
   } else if (kind === 'expense_category') {
     const cat = String(modeOverride || '').trim();
-    const exps = (sd.finance?.recentExpenses || []).filter(
-      (e) => matchBranch(e.branch_id) && (!cat || (String(e.expense_type || 'General').trim() || 'General') === cat)
-    );
+    const isSmart = state.finExpGroupMode !== 'raw';
+    const exps = (sd.finance?.recentExpenses || []).filter((e) => {
+      if (!matchBranch(e.branch_id)) return false;
+      if (!cat) return true;
+      const eCat = isSmart && window.ABMathCore?.classifySmartExpenseCategory
+        ? window.ABMathCore.classifySmartExpenseCategory(e)
+        : (String(e.expense_type || 'General').trim() || 'General');
+      return eCat === cat;
+    });
+    const lookup = state.finReceiptLookup || getBirExpenseReceiptLookupForRange(branchId === 'ALL' ? '' : branchId, sd.start, sd.end);
     let sAmt = 0;
-    thead.innerHTML = '<tr><th>Date</th><th>Branch</th><th>Category</th><th>Particular / Note</th><th>Amount</th></tr>';
+    let rCount = 0;
+    thead.innerHTML = '<tr><th>Date</th><th>Branch</th><th>Raw Web AB Type</th><th>Particular / Note</th><th>Amount</th><th>Receipt</th></tr>';
     tbody.innerHTML =
       (exps.length
         ? exps
             .map((e) => {
               const a = Number(e.amount) || 0;
               sAmt += a;
-              return `<tr><td>${e.expense_date}</td><td>${e.branch_name || bNames[e.branch_id] || ''}</td><td>${e.expense_type || ''}</td><td>${e.particular || ''}</td><td style="color:var(--danger);"><strong>${fmtCurrency(a)}</strong></td></tr>`;
+              const rec = window.ABMathCore?.matchExpenseReceipt ? window.ABMathCore.matchExpenseReceipt(e, lookup) : null;
+              if (rec && (rec.photoImgId || rec.photoRef)) rCount++;
+              return `<tr><td>${escBirHtml(e.expense_date)}</td><td>${escBirHtml(e.branch_name || bNames[e.branch_id] || '')}</td><td>${escBirHtml(e.expense_type || '')}</td><td>${escBirHtml(e.particular || '')}</td><td style="color:var(--danger);"><strong>${fmtCurrency(a)}</strong></td><td>${renderExpenseReceiptActionHtml(e, lookup)}</td></tr>`;
             })
             .join('')
-        : '<tr><td colspan="5" class="muted">No vouchers found for this expense category.</td></tr>') +
-      `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="4">TOTAL (${exps.length} vouchers)</td><td style="color:var(--danger);">${fmtCurrency(sAmt)}</td></tr>`;
-    formulaEl.innerHTML = `<strong>Category Audit:</strong> All <strong>${cat || 'General'}</strong> expense vouchers (${exps.length}) for ${sd.start} → ${sd.end} totaling <strong>${fmtCurrency(sAmt)}</strong>.`;
+        : '<tr><td colspan="6" class="muted">No vouchers found for this expense category.</td></tr>') +
+      `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="4">TOTAL (${exps.length} vouchers • ${rCount} receipts)</td><td style="color:var(--danger);">${fmtCurrency(sAmt)}</td><td></td></tr>`;
+    formulaEl.innerHTML = `<strong>Category Audit (${isSmart ? 'Smart Group' : 'Raw Web AB'}):</strong> All <strong>${escBirHtml(cat || 'General')}</strong> expense vouchers (${exps.length}) for ${sd.start} → ${sd.end} totaling <strong>${fmtCurrency(sAmt)}</strong> (${rCount}/${exps.length} have receipts uploaded).`;
   } else if (kind === 'fpd_list') {
     const health = state.lastRecHealth || (state.receivables ? computeReceivablesHealthMetrics(state.receivables) : null);
     const accts = (health?.fpdAccounts || []).filter((a) => matchBranch(a.branch_id)).sort((a, b) => b.days_due - a.days_due);
@@ -21504,6 +21600,21 @@ setInterval(() => {
 }, 30000);
 document.getElementById('refreshFinanceBtn').addEventListener('click', loadFinance);
 document.getElementById('finBranchFilter')?.addEventListener('change', loadFinance);
+document.querySelectorAll('#finExpGroupModeTabs .pos-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.finExpGroupMode = btn.dataset.expgrp === 'raw' ? 'raw' : 'smart';
+    document.querySelectorAll('#finExpGroupModeTabs .pos-pill').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+    });
+    renderFinanceExpensePanels();
+  });
+});
+document.getElementById('finExpFilterSelect')?.addEventListener('change', renderFinanceExpensePanels);
+document.getElementById('finExpSearchInput')?.addEventListener('input', renderFinanceExpensePanels);
+document.getElementById('finAddExpReceiptBtn')?.addEventListener('click', () => {
+  const bVal = document.getElementById('finBranchFilter')?.value || document.getElementById('globalBranch')?.value || 'br-molave';
+  openBirEntryModal({ kind: 'disb', date: todayStr, branchId: bVal, category: 'Repairs & Misc' });
+});
 document.getElementById('refreshActivityBtn').addEventListener('click', loadActivity);
 function shiftActivityDates(deltaDays) {
   const startEl = document.getElementById('actStart');
@@ -24928,6 +25039,8 @@ function convertOrderRowsToSysInputItems(rows) {
         costWeb,
         previewUseAbMain: false,
         srp,
+        webSrp: Math.max(0, Number(prod?.base_price ?? r.webSrp ?? srp) || 0),
+        previewSrp: null,
       });
     }
     const entry = map.get(key);
@@ -24972,6 +25085,8 @@ function openSystemInputPreviewFromPos() {
       costWeb: Math.max(0, Number(r.costWeb ?? prod?.cost_price) || 0),
       previewUseAbMain: false,
       srp: Number(r.srp) || 0,
+      webSrp: Math.max(0, Number(prod?.base_price ?? r.webSrp ?? r.srp) || 0),
+      previewSrp: null,
     };
   });
   renderSystemInputPreviewModal();
@@ -25152,6 +25267,7 @@ function renderSystemInputSheetsStage() {
   if (subEl) {
     const supCostTotals = new Map();
     let abMainCount = 0;
+    let srpEditCount = 0;
     for (const it of sysInputPreviewState.items || []) {
       const sName = it.supplier || 'A&K';
       const activeIds = sysInputPreviewState.distMode === 'single'
@@ -25162,14 +25278,18 @@ function renderSystemInputSheetsStage() {
         : getItemTotalPieces(it);
       const info = getSysInputRowAbCostInfo(it);
       const shownCost = it.previewUseAbMain && info.targetAbCost > 0 ? info.targetAbCost : info.actualCost;
+      const origSrp = Math.max(0, Number(it.srp) || 0);
+      const hasSrpEdit = it.previewSrp != null && Number(it.previewSrp) > 0 && Math.abs(Number(it.previewSrp) - origSrp) > 0.005;
       if (it.previewUseAbMain && info.targetAbCost > 0 && q > 0) abMainCount++;
+      if (hasSrpEdit && q > 0) srpEditCount++;
       if (q > 0) supCostTotals.set(sName, (supCostTotals.get(sName) || 0) + q * shownCost);
     }
     const supText = supCostTotals.size > 1
       ? ` (${[...supCostTotals.entries()].map(([k, v]) => `${k === 'Online Purchase' ? 'Online' : k === 'AB Main Supplier' ? 'AB' : k}: ₱${fmtSheetMoney(v)}`).join(' · ')})`
       : '';
-    const abNote = sysInputPreviewState.includeCost && abMainCount > 0 ? ` • ${abMainCount} item(s) previewing AB Main Price` : '';
-    subEl.textContent = `${sysInputPreviewState.supplierLabel || 'Order'} • ${sheets.length} sheet(s) • ${grandPieces} pcs${sysInputPreviewState.includeCost ? ` • Cost ₱${fmtSheetMoney(grandCost)}${supText}` : ''} • SRP ₱${fmtSheetMoney(grandSrp)}${abNote}`;
+    const abNote = sysInputPreviewState.includeCost && abMainCount > 0 ? ` • ${abMainCount} AB Main` : '';
+    const srpNote = srpEditCount > 0 ? ` • ${srpEditCount} SRP edited (Web SRP retained)` : '';
+    subEl.textContent = `${sysInputPreviewState.supplierLabel || 'Order'} • ${sheets.length} sheet(s) • ${grandPieces} pcs${sysInputPreviewState.includeCost ? ` • Cost ₱${fmtSheetMoney(grandCost)}${supText}` : ''} • SRP ₱${fmtSheetMoney(grandSrp)}${abNote}${srpNote}`;
   }
 
   if (!sheets.length) {
@@ -25190,63 +25310,104 @@ function syncSysInputAbControlsUi() {
   const items = sysInputPreviewState.items || [];
   const eligible = items.filter((it) => getSysInputRowAbCostInfo(it).targetAbCost > 0);
   const selectedAb = eligible.filter((it) => Boolean(it.previewUseAbMain));
+  const srpEdited = items.filter((it) => it.previewSrp != null && Number(it.previewSrp) > 0 && Math.abs(Number(it.previewSrp) - (Number(it.srp) || 0)) > 0.005);
+  const includeCost = Boolean(sysInputPreviewState.includeCost);
 
   const abBlock = document.getElementById('sysInputAbCostBlock');
-  if (abBlock) abBlock.classList.toggle('hidden', !sysInputPreviewState.includeCost);
+  if (abBlock) abBlock.classList.remove('hidden');
+
+  document.querySelectorAll('#sysInputAbBulkTabs .sysinput-seg-btn').forEach((b) => {
+    const mode = b.dataset.abmode;
+    if (!includeCost && (mode === 'original' || mode === 'all_ab')) {
+      b.classList.add('hidden');
+    } else {
+      b.classList.remove('hidden');
+    }
+  });
+  ['sysInputAbSelectAllBtn', 'sysInputAbSelectOnlineBtn', 'sysInputAbClearAllBtn'].forEach((id) => {
+    document.getElementById(id)?.classList.toggle('hidden', !includeCost);
+  });
 
   const pickBtn = document.getElementById('sysInputAbPickToggleBtn');
-  if (pickBtn) pickBtn.textContent = `Pick Items (${selectedAb.length}/${eligible.length})`;
+  if (pickBtn) {
+    pickBtn.textContent = includeCost
+      ? `Pick Cost & SRP (${selectedAb.length}${srpEdited.length ? ` · ${srpEdited.length} SRP` : ''})`
+      : `Edit Preview SRP (${srpEdited.length})`;
+  }
 
-  const isAllAb = eligible.length > 0 && selectedAb.length === eligible.length;
+  const isAllAb = includeCost && eligible.length > 0 && selectedAb.length === eligible.length;
   const isOrigAll = selectedAb.length === 0;
   document.querySelectorAll('#sysInputAbBulkTabs .sysinput-seg-btn').forEach((b) => {
     const mode = b.dataset.abmode;
-    const on =
-      mode === 'original'
-        ? isOrigAll && !sysInputPreviewState.showAbPicker
+    const on = !includeCost
+      ? mode === 'pick' && (sysInputPreviewState.showAbPicker || srpEdited.length > 0)
+      : mode === 'original'
+        ? isOrigAll && srpEdited.length === 0 && !sysInputPreviewState.showAbPicker
         : mode === 'all_ab'
           ? isAllAb
-          : sysInputPreviewState.showAbPicker || (!isOrigAll && !isAllAb);
+          : sysInputPreviewState.showAbPicker || (!isOrigAll && !isAllAb) || srpEdited.length > 0;
     b.classList.toggle('active', on);
   });
 
   const pickBox = document.getElementById('sysInputAbPickBox');
-  if (pickBox) pickBox.classList.toggle('hidden', !sysInputPreviewState.includeCost || !sysInputPreviewState.showAbPicker);
+  if (pickBox) pickBox.classList.toggle('hidden', !sysInputPreviewState.showAbPicker);
+}
+
+function buildSysInputAbRowBadgeAndMeta(it, includeCost) {
+  const info = getSysInputRowAbCostInfo(it);
+  const hasAb = info.targetAbCost > 0;
+  const useAb = Boolean(it.previewUseAbMain && hasAb);
+  const shownCost = useAb ? info.targetAbCost : info.actualCost;
+  const origSrp = Math.max(0, Number(it.srp) || 0);
+  const webSrp = Math.max(0, Number(it.webSrp) || origSrp);
+  const shownSrp = it.previewSrp != null && Number(it.previewSrp) > 0 ? Number(it.previewSrp) : origSrp;
+  const isSrpChanged = Math.abs(shownSrp - webSrp) > 0.005;
+  const costExceedsSrp = includeCost && shownCost > 0 && shownSrp > 0 && shownCost > shownSrp;
+  const metaHtml = `Web SRP: ₱${fmtSheetMoney(webSrp)}${isSrpChanged ? ' <span style="color:#1d4ed8;font-weight:700;">(Retained)</span>' : ''}${costExceedsSrp ? ' <span style="color:#dc2626;font-weight:700;">⚠ Cost&gt;SRP</span>' : ''}`;
+  const isModified = useAb || isSrpChanged;
+  const shownLabel = includeCost
+    ? `${useAb ? 'AB Main' : 'Orig'}: ₱${fmtSheetMoney(shownCost)} · SRP ₱${fmtSheetMoney(shownSrp)}`
+    : `SRP: ₱${fmtSheetMoney(shownSrp)}${isSrpChanged ? ' (Edited)' : ''}`;
+  return { info, hasAb, useAb, shownSrp, isSrpChanged, isModified, metaHtml, shownLabel };
 }
 
 function renderSystemInputAbPickTable() {
   const wrap = document.getElementById('sysInputAbPickTableWrap');
   if (!wrap) return;
   const items = sysInputPreviewState.items || [];
+  const includeCost = Boolean(sysInputPreviewState.includeCost);
   wrap.innerHTML = `
     <table class="sysinput-alloc-table">
       <thead>
         <tr>
-          <th style="width:36px;">AB?</th>
+          ${includeCost ? '<th style="width:34px;">AB?</th>' : ''}
           <th>Model &amp; Supplier</th>
-          <th>Orig Cost (Retained)</th>
-          <th>AB Main Cost</th>
+          ${includeCost ? '<th>Orig Cost</th><th>AB Main Cost</th>' : ''}
+          <th>Preview SRP (Retains Web SRP)</th>
           <th>Shown in Sheet</th>
         </tr>
       </thead>
       <tbody>
         ${items
           .map((it, idx) => {
-            const info = getSysInputRowAbCostInfo(it);
-            const hasAb = info.targetAbCost > 0;
-            const useAb = Boolean(it.previewUseAbMain && hasAb);
-            const shown = useAb ? info.targetAbCost : info.actualCost;
+            const st = buildSysInputAbRowBadgeAndMeta(it, includeCost);
             const supTag = it.supplier === 'Online Purchase' ? 'Online' : it.supplier || 'A&K';
             return `
-              <tr>
-                <td><input type="checkbox" class="sysinput-ab-row-chk" data-idx="${idx}" ${useAb ? 'checked' : ''} ${hasAb ? '' : 'disabled'} /></td>
+              <tr data-abpick-row="${idx}">
+                ${includeCost ? `<td><input type="checkbox" class="sysinput-ab-row-chk" data-idx="${idx}" ${st.useAb ? 'checked' : ''} ${st.hasAb ? '' : 'disabled'} /></td>` : ''}
                 <td style="text-align:left;">
                   <strong>${escPosHtml(it.displayName)}</strong>
                   <span class="sysinput-ab-pill" style="margin-left:4px;">${escPosHtml(supTag)}</span>
                 </td>
-                <td>₱${fmtSheetMoney(info.actualCost)}</td>
-                <td>${hasAb ? `<span style="color:#1e40af;font-weight:700;">₱${fmtSheetMoney(info.targetAbCost)}</span> <span class="muted small" style="color:#57534e;">(${escPosHtml(info.sourceTag)})</span>` : '<span class="muted small" style="color:#78716c;">No AB Main saved</span>'}</td>
-                <td><span class="sysinput-ab-pill ${useAb ? 'active' : ''}">${useAb ? `AB Main: ₱${fmtSheetMoney(shown)}` : `Orig: ₱${fmtSheetMoney(shown)}`}</span></td>
+                ${includeCost ? `<td>₱${fmtSheetMoney(st.info.actualCost)}</td><td>${st.hasAb ? `<span style="color:#1e40af;font-weight:700;">₱${fmtSheetMoney(st.info.targetAbCost)}</span> <span class="muted small" style="color:#57534e;">(${escPosHtml(st.info.sourceTag)})</span>` : '<span class="muted small" style="color:#78716c;">No AB Main saved</span>'}</td>` : ''}
+                <td>
+                  <div style="display:flex;align-items:center;justify-content:center;gap:4px;">
+                    <input type="number" min="0" step="1" class="sysinput-srp-inp" data-idx="${idx}" value="${st.shownSrp}" style="width:86px;" />
+                    <button type="button" class="sysinput-mini-btn sysinput-reset-row-srp ${st.isSrpChanged ? '' : 'hidden'}" data-idx="${idx}" title="Restore Web AB SRP" style="padding:2px 6px;min-height:24px;">↺</button>
+                  </div>
+                  <div class="sysinput-srp-meta small" style="color:#57534e;margin-top:2px;">${st.metaHtml}</div>
+                </td>
+                <td><span class="sysinput-ab-pill sysinput-row-shown ${st.isModified ? 'active' : ''}">${st.shownLabel}</span></td>
               </tr>`;
           })
           .join('')}
@@ -25262,6 +25423,47 @@ function renderSystemInputAbPickTable() {
       syncSysInputAbControlsUi();
       renderSystemInputAbPickTable();
       renderSystemInputSheetsStage();
+    });
+  });
+
+  const refreshRowSrpUi = (idx, it) => {
+    const tr = wrap.querySelector(`tr[data-abpick-row="${idx}"]`);
+    if (!tr) return;
+    const st = buildSysInputAbRowBadgeAndMeta(it, includeCost);
+    const metaEl = tr.querySelector('.sysinput-srp-meta');
+    if (metaEl) metaEl.innerHTML = st.metaHtml;
+    const resetBtn = tr.querySelector('.sysinput-reset-row-srp');
+    if (resetBtn) resetBtn.classList.toggle('hidden', !st.isSrpChanged);
+    const shownEl = tr.querySelector('.sysinput-row-shown');
+    if (shownEl) {
+      shownEl.textContent = st.shownLabel;
+      shownEl.classList.toggle('active', st.isModified);
+    }
+    syncSysInputAbControlsUi();
+    renderSystemInputSheetsStage();
+  };
+
+  wrap.querySelectorAll('.sysinput-srp-inp').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const idx = Number(inp.dataset.idx);
+      const it = sysInputPreviewState.items[idx];
+      if (!it) return;
+      const val = Math.max(0, Number(inp.value) || 0);
+      const origSrp = Math.max(0, Number(it.srp) || 0);
+      it.previewSrp = val > 0 && Math.abs(val - origSrp) > 0.005 ? val : null;
+      refreshRowSrpUi(idx, it);
+    });
+  });
+
+  wrap.querySelectorAll('.sysinput-reset-row-srp').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.idx);
+      const it = sysInputPreviewState.items[idx];
+      if (!it) return;
+      it.previewSrp = null;
+      const inp = wrap.querySelector(`.sysinput-srp-inp[data-idx="${idx}"]`);
+      if (inp) inp.value = String(Math.max(0, Number(it.srp) || 0));
+      refreshRowSrpUi(idx, it);
     });
   });
 }
@@ -25314,7 +25516,7 @@ function renderSystemInputPreviewModal() {
     b.classList.toggle('active', (b.dataset.supgroup === '1') === Boolean(sysInputPreviewState.splitBySupplier));
   });
   syncSysInputAbControlsUi();
-  if (sysInputPreviewState.includeCost && sysInputPreviewState.showAbPicker) renderSystemInputAbPickTable();
+  if (sysInputPreviewState.showAbPicker) renderSystemInputAbPickTable();
   const backBtn = document.getElementById('sysInputBackToPosBtn');
   if (backBtn) backBtn.classList.toggle('hidden', sysInputPreviewState.source !== 'pos');
   const msgEl = document.getElementById('sysInputStatusMsg');
@@ -25752,6 +25954,12 @@ document.getElementById('sysInputAbSelectAllBtn')?.addEventListener('click', () 
 document.getElementById('sysInputAbSelectOnlineBtn')?.addEventListener('click', () => setSysInputAbSelectionMode('online_ab'));
 document.getElementById('sysInputAbClearAllBtn')?.addEventListener('click', () => {
   for (const it of sysInputPreviewState.items || []) it.previewUseAbMain = false;
+  syncSysInputAbControlsUi();
+  renderSystemInputAbPickTable();
+  renderSystemInputSheetsStage();
+});
+document.getElementById('sysInputAbResetSrpBtn')?.addEventListener('click', () => {
+  for (const it of sysInputPreviewState.items || []) it.previewSrp = null;
   syncSysInputAbControlsUi();
   renderSystemInputAbPickTable();
   renderSystemInputSheetsStage();
@@ -26437,33 +26645,87 @@ function renderBirOrQueueTable() {
   }
 }
 
+function getMonthsBetweenDates(startStr, endStr) {
+  const s = String(startStr || todayStr).slice(0, 7);
+  const e = String(endStr || startStr || todayStr).slice(0, 7);
+  const [sy, sm] = s.split('-').map((x) => parseInt(x, 10));
+  const [ey, em] = e.split('-').map((x) => parseInt(x, 10));
+  if (!Number.isFinite(sy) || !Number.isFinite(sm) || !Number.isFinite(ey) || !Number.isFinite(em)) {
+    return [todayStr.slice(0, 7)];
+  }
+  const months = [];
+  let y = sy;
+  let m = sm;
+  for (let i = 0; i < 24; i++) {
+    months.push(`${y}-${String(m).padStart(2, '0')}`);
+    if (y > ey || (y === ey && m >= em)) break;
+    m += 1;
+    if (m > 12) { m = 1; y += 1; }
+  }
+  return months;
+}
+
+async function ensureBirBooksLoadedForRange(branchId, startStr, endStr, force = false) {
+  const branches = branchId ? [branchId] : [...BIR_BRANCH_IDS];
+  const months = getMonthsBetweenDates(startStr, endStr);
+  const pairs = [];
+  for (const bid of branches) {
+    for (const ym of months) pairs.push([bid, ym]);
+  }
+  return Promise.all(pairs.map(([bid, ym]) => fetchBirBookDoc(bid, ym, force)));
+}
+
+function getBirExpenseReceiptLookupForRange(branchId, startStr, endStr) {
+  const branches = branchId ? [branchId] : [...BIR_BRANCH_IDS];
+  const months = getMonthsBetweenDates(startStr, endStr);
+  const disbList = [];
+  for (const bid of branches) {
+    for (const ym of months) {
+      const doc = birBooksState.loadedBooks.get(birBookKey(bid, ym));
+      if (doc?.disbursements?.length) {
+        for (const d of doc.disbursements) disbList.push({ ...d, branchId: d.branchId || bid, month: d.month || ym });
+      }
+    }
+  }
+  return window.ABMathCore?.buildExpenseReceiptLookup
+    ? window.ABMathCore.buildExpenseReceiptLookup(disbList)
+    : { byKey: new Map(), byFallback: new Map(), all: disbList };
+}
+
 function renderBirDisbTable(range) {
   const tbody = document.querySelector('#birDisbTable tbody');
   const sumEl = document.getElementById('birDisbSummaryLine');
   if (!tbody) return;
   const logged = [...(birBooksState.lastDisbursements || [])];
   const syncedExps = birBooksState.lastSyncedExpenses || [];
+  const filterMode = document.getElementById('birDisbFilterSelect')?.value || 'all';
+  const lookup = window.ABMathCore?.buildExpenseReceiptLookup
+    ? window.ABMathCore.buildExpenseReceiptLookup(logged)
+    : { byKey: new Map(), byFallback: new Map(), all: logged };
 
-  const linkedExpKeys = new Set(logged.map((d) => d.expKey).filter(Boolean));
   const pendingSyncRows = syncedExps.filter((e) => {
-    const ek = `exp::${e.branch_id}::${e.expense_date}::${e.expense_type}::${e.amount}`;
-    return !linkedExpKeys.has(ek);
+    const match = window.ABMathCore?.matchExpenseReceipt ? window.ABMathCore.matchExpenseReceipt(e, lookup) : null;
+    return !match;
   });
 
   const tinPhotoTotal = logged.filter((d) => String(d.supplierTin || '').trim() && (d.photoImgId || d.photoRef)).reduce((s, d) => s + (Number(d.amount) || 0), 0);
   const loggedTotal = logged.reduce((s, d) => s + (Number(d.amount) || 0), 0);
+  const unreceiptedAmt = pendingSyncRows.reduce((s, e) => s + (Number(e.amount) || 0), 0);
   if (sumEl) {
-    sumEl.innerHTML = `Logged Disbursements: <strong>${fmtCurrency(loggedTotal)}</strong> (${logged.length} entries) • Itemized-Ready w/ Supplier TIN &amp; Receipt Photo: <strong style="color:var(--green);">${fmtCurrency(tinPhotoTotal)}</strong> • Unreceipted Web AB Expenses needing photo/TIN: <strong>${pendingSyncRows.length}</strong>`;
+    sumEl.innerHTML = `Uploaded Receipts: <strong>${fmtCurrency(loggedTotal)}</strong> (${logged.length} vouchers) • Itemized-Ready w/ Supplier TIN &amp; Photo: <strong style="color:var(--green);">${fmtCurrency(tinPhotoTotal)}</strong> • ⚠ Web AB Expenses Needing Receipt Upload: <strong style="color:#fbbf24;">${pendingSyncRows.length} (${fmtCurrency(unreceiptedAmt)})</strong>`;
   }
 
+  const showLogged = filterMode !== 'missing' ? logged : [];
+  const showPending = filterMode !== 'uploaded' ? pendingSyncRows : [];
+
   const rowsHtml = [
-    ...logged.map((d) => {
+    ...showLogged.map((d) => {
       const brName = BIR_BRANCH_NAMES[d.branchId] || d.branchId;
       const hasTin = Boolean(String(d.supplierTin || '').trim());
       const hasPhoto = Boolean(d.photoImgId || d.photoRef);
       const badge = hasTin && hasPhoto
         ? '<span class="bir-badge-ok">✓ TIN + Photo Ready</span>'
-        : `<span class="bir-badge-warn">⚠ ${!hasTin ? 'Missing TIN' : 'Missing Photo'}</span>`;
+        : `<span class="bir-badge-warn">⚠ ${!hasPhoto ? 'No Photo' : 'Missing TIN'}</span>`;
       return `
         <tr>
           <td>${escBirHtml(d.date)}</td>
@@ -26486,15 +26748,16 @@ function renderBirDisbTable(range) {
           </td>
         </tr>`;
     }),
-    ...pendingSyncRows.slice(0, 120).map((e) => {
-      const ek = `exp::${e.branch_id}::${e.expense_date}::${e.expense_type}::${e.amount}`;
+    ...showPending.slice(0, 140).map((e) => {
+      const ek = window.ABMathCore?.makeExpenseReceiptKey ? window.ABMathCore.makeExpenseReceiptKey(e) : `exp::${e.branch_id}::${e.expense_date}::${e.expense_type}::${e.amount}`;
+      const smartCat = window.ABMathCore?.classifySmartExpenseCategory ? window.ABMathCore.classifySmartExpenseCategory(e) : (e.expense_type || 'General');
       const brName = BIR_BRANCH_NAMES[e.branch_id] || e.branch_id;
       return `
-        <tr style="opacity:0.86;">
+        <tr style="opacity:0.9;">
           <td>${escBirHtml(e.expense_date)}</td>
           <td>${escBirHtml(brName)}</td>
-          <td><span class="bir-badge-info">WEB AB EXP</span> ${escBirHtml(e.expense_type)}</td>
-          <td class="muted small">No SI/OR #</td>
+          <td><span class="bir-badge-info">${escBirHtml(smartCat)}</span><div class="small muted">${escBirHtml(e.expense_type)}</div></td>
+          <td class="muted small">Pending Upload</td>
           <td class="small">${escBirHtml(e.particular || e.expense_type)}</td>
           <td class="num">${fmtCurrency(e.amount)}</td>
           <td><span class="bir-badge-warn">⚠ Needs Receipt &amp; TIN</span></td>
@@ -26504,7 +26767,7 @@ function renderBirDisbTable(range) {
               data-exp-key="${escBirHtml(ek)}"
               data-date="${escBirHtml(e.expense_date)}"
               data-branch="${escBirHtml(e.branch_id)}"
-              data-category="${escBirHtml(e.expense_type)}"
+              data-category="${escBirHtml(smartCat)}"
               data-party="${escBirHtml(e.particular || e.expense_type)}"
               data-amount="${escBirHtml(e.amount)}">📸 Attach Receipt</button>
           </td>
@@ -26739,7 +27002,12 @@ function openBirEntryModal(opts = {}) {
   }
 
   document.getElementById('birEntryDisbFields')?.classList.toggle('hidden', !isDisb);
-  document.getElementById('birEntryDocNoLabel').childNodes[0].textContent = isDisb ? 'Supplier SI / OR Number * ' : 'OR / SI Number * ';
+  document.getElementById('birEntryDocNoLabel').childNodes[0].textContent = isDisb ? 'Supplier SI / OR # (optional) ' : 'OR / SI Number * ';
+  const docInp = document.getElementById('birEntryDocNo');
+  if (docInp) {
+    docInp.required = !isDisb;
+    docInp.placeholder = isDisb ? 'e.g. SI-1234 (or leave blank)' : 'e.g. OR-000142';
+  }
   document.getElementById('birEntryPartyLabel').childNodes[0].textContent = isDisb ? 'Supplier / Payee Name * ' : 'Customer / Item Description ';
 
   document.getElementById('birEntryDate').value = opts.date || todayStr;
@@ -26802,6 +27070,7 @@ function initBirBooksBindings() {
   document.getElementById('birRefreshBtn')?.addEventListener('click', () => loadBirBooksTab(true));
   document.getElementById('birOrQueueFilter')?.addEventListener('change', renderBirOrQueueTable);
   document.getElementById('birOrSourceFilter')?.addEventListener('change', renderBirOrQueueTable);
+  document.getElementById('birDisbFilterSelect')?.addEventListener('change', () => renderBirDisbTable(getBirPeriodRange()));
 
   document.getElementById('birAddStandaloneOrBtn')?.addEventListener('click', () => {
     openBirEntryModal({ kind: 'or', date: todayStr });
@@ -26846,11 +27115,16 @@ function initBirBooksBindings() {
     const date = document.getElementById('birEntryDate').value || todayStr;
     const ym = date.slice(0, 7);
     const branchId = document.getElementById('birEntryBranch').value || 'br-molave';
-    const docNo = document.getElementById('birEntryDocNo').value.trim();
+    const docNoRaw = document.getElementById('birEntryDocNo').value.trim();
+    if (kind === 'or' && !docNoRaw) {
+      alert('Enter the Official Receipt / Sales Invoice number.');
+      document.getElementById('birEntryDocNo')?.focus();
+      return;
+    }
+    const docNo = docNoRaw || 'VOUCHER';
     const amount = Number(document.getElementById('birEntryAmount').value) || 0;
     const party = document.getElementById('birEntryParty').value.trim();
     const file = document.getElementById('birEntryPhotoFile').files?.[0] || null;
-    if (!docNo) return;
 
     if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '⏳ Uploading...'; }
     try {
@@ -26913,7 +27187,18 @@ function initBirBooksBindings() {
 
       await saveBirBookDoc(book);
       document.getElementById('birEntryModal')?.classList.add('hidden');
-      await loadBirBooksTab(false);
+      if (state.activeTab === 'birBooks') await loadBirBooksTab(false);
+      if (state.activeTab === 'finance') await loadFinance(false);
+      const drillModal = document.getElementById('salesDrilldownModal');
+      if (drillModal && !drillModal.classList.contains('hidden') && state._lastSalesDrillArgs) {
+        const dArgs = state._lastSalesDrillArgs;
+        state.finReceiptLookup = getBirExpenseReceiptLookupForRange(
+          document.getElementById('finBranchFilter')?.value ?? (document.getElementById('globalBranch')?.value || ''),
+          document.getElementById('finStart')?.value || monthStartStr,
+          document.getElementById('finEnd')?.value || todayStr
+        );
+        openSalesDrilldown(dArgs.kind, dArgs.branchId, dArgs.label, dArgs.periodFilter, dArgs.modeOverride, dArgs.sdOverride);
+      }
     } catch (err) {
       alert(`Could not save BIR record: ${err.message}`);
     } finally {
@@ -26993,26 +27278,10 @@ function initBirBooksBindings() {
     }
   });
 
-  document.getElementById('tab-birBooks')?.addEventListener('click', async (e) => {
+  document.addEventListener('click', async (e) => {
     const viewBtn = e.target.closest('[data-bir-view-photo]');
     if (viewBtn) {
       await openBirPhotoViewer(viewBtn.dataset.photoRef, viewBtn.dataset.imgId, viewBtn.dataset.title);
-      return;
-    }
-
-    const attachSaleBtn = e.target.closest('[data-bir-attach-sale]');
-    if (attachSaleBtn) {
-      openBirEntryModal({
-        kind: 'or',
-        saleKey: attachSaleBtn.dataset.saleKey,
-        refNo: attachSaleBtn.dataset.refNo,
-        sourceType: attachSaleBtn.dataset.sourceType,
-        date: attachSaleBtn.dataset.date,
-        branchId: attachSaleBtn.dataset.branch,
-        amount: Number(attachSaleBtn.dataset.amount) || 0,
-        party: attachSaleBtn.dataset.label,
-        linkedLabel: `${attachSaleBtn.dataset.date} • ${attachSaleBtn.dataset.label} (${fmtCurrency(Number(attachSaleBtn.dataset.amount) || 0)})`,
-      });
       return;
     }
 
@@ -27027,6 +27296,32 @@ function initBirBooksBindings() {
         party: attachExpBtn.dataset.party,
         amount: Number(attachExpBtn.dataset.amount) || 0,
         linkedLabel: `Web AB Expense • ${attachExpBtn.dataset.category} (${fmtCurrency(Number(attachExpBtn.dataset.amount) || 0)})`,
+      });
+      return;
+    }
+
+    const editDisbBtn = e.target.closest('[data-bir-edit-disb]');
+    if (editDisbBtn) {
+      const book = await fetchBirBookDoc(editDisbBtn.dataset.branch, editDisbBtn.dataset.month, false);
+      const d = book?.disbursements?.find((x) => x.id === editDisbBtn.dataset.birEditDisb);
+      if (d) openBirEntryModal({ ...d, kind: 'disb', party: d.supplierName || '', saleKey: d.expKey || '' });
+      return;
+    }
+  });
+
+  document.getElementById('tab-birBooks')?.addEventListener('click', async (e) => {
+    const attachSaleBtn = e.target.closest('[data-bir-attach-sale]');
+    if (attachSaleBtn) {
+      openBirEntryModal({
+        kind: 'or',
+        saleKey: attachSaleBtn.dataset.saleKey,
+        refNo: attachSaleBtn.dataset.refNo,
+        sourceType: attachSaleBtn.dataset.sourceType,
+        date: attachSaleBtn.dataset.date,
+        branchId: attachSaleBtn.dataset.branch,
+        amount: Number(attachSaleBtn.dataset.amount) || 0,
+        party: attachSaleBtn.dataset.label,
+        linkedLabel: `${attachSaleBtn.dataset.date} • ${attachSaleBtn.dataset.label} (${fmtCurrency(Number(attachSaleBtn.dataset.amount) || 0)})`,
       });
       return;
     }
@@ -27048,14 +27343,6 @@ function initBirBooksBindings() {
       book.orRecords = book.orRecords.filter((x) => x.id !== delOrBtn.dataset.birDelOr);
       await saveBirBookDoc(book);
       await loadBirBooksTab(false);
-      return;
-    }
-
-    const editDisbBtn = e.target.closest('[data-bir-edit-disb]');
-    if (editDisbBtn) {
-      const book = birBooksState.loadedBooks.get(birBookKey(editDisbBtn.dataset.branch, editDisbBtn.dataset.month));
-      const d = book?.disbursements?.find((x) => x.id === editDisbBtn.dataset.birEditDisb);
-      if (d) openBirEntryModal({ ...d, kind: 'disb', party: d.supplierName || '', saleKey: d.expKey || '' });
       return;
     }
 

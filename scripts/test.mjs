@@ -480,6 +480,18 @@ assert.equal(bulkAbSheets[0].rows[0].pieces, 9);
 assert.equal(bulkAbSheets[0].rows[0].cost, 8459);
 assert.equal(bulkAbSheets[0].rows[1].cost, 5799, 'Web AB fallback applies when costAb is 0');
 
+// Preview SRP override retains original Web AB SRP on item while changing sent sheet SRP
+const srpOverrideItems = [
+  { displayName: 'Oppo A6x 4/64gb', supplier: 'Online Purchase', qty: 1, cost: 5087.52, costAb: 9199, srp: 7990, webSrp: 7990, previewUseAbMain: true, previewSrp: 9690 },
+  { displayName: 'Realme C100i 4/128gb', supplier: 'Online Purchase', qty: 1, cost: 6614.01, costAb: 10919, srp: 9990, webSrp: 9990, previewUseAbMain: true, previewSrp: 11490 },
+];
+const srpAdjSheets = mathCore.buildSystemInputSheets(srpOverrideItems, { includeCost: true, distributionMode: 'single', targetBranchId: 'br-molave' });
+assert.equal(srpAdjSheets[0].rows[0].srp, 9690, 'Preview sheet applies adjusted SRP 9690');
+assert.equal(srpAdjSheets[0].rows[1].srp, 11490, 'Preview sheet applies adjusted SRP 11490');
+assert.equal(srpOverrideItems[0].srp, 7990, 'Original Web AB SRP remains untouched on item');
+assert.equal(srpOverrideItems[1].webSrp, 9990, 'webSrp stays intact at 9990');
+assert(indexHtml.includes('id="sysInputAbResetSrpBtn"'), 'Preview modal includes Reset All Web SRP button');
+
 // BIR OR Reconciliation, Monthly Books & PHP Non-VAT Tax Estimator tests
 const sampleSysSales = [
   { saleKey: 'cash::br-molave::CS-101', sourceType: 'cash', branchId: 'br-molave', date: '2026-12-20', refNo: 'CS-101', amount: 15000 },
@@ -533,6 +545,8 @@ assert.equal(smallBizTax.flat8.pctTax, 0);
 for (const id of [
   'tab-birBooks', 'birOrReconcileTable', 'birDisbTable',
   'birBooksTotalsForm', 'birTaxCompareTable', 'birEntryModal', 'birPhotoModal',
+  'finExpGroupModeTabs', 'finExpFilterSelect', 'finExpSearchInput', 'finAddExpReceiptBtn',
+  'birDisbFilterSelect', 'finExpReceiptBadge',
 ]) {
   assert(indexHtml.includes(`id="${id}"`), `index.html missing #${id}`);
 }
@@ -540,9 +554,49 @@ assert(
   indexHtml.includes('data-tab="birBooks"') &&
   appJs.includes('loadBirBooksTab') &&
   appJs.includes('uploadBirReceiptPhoto') &&
+  appJs.includes('renderFinanceExpensePanels') &&
+  appJs.includes('renderExpenseReceiptActionHtml') &&
   appJs.includes("['inventory', 'repos', 'birBooks']"),
-  'Staff & Admin BIR Books UI and Worker receipt handlers are wired'
+  'Staff & Admin BIR Books UI, Smart Expenses, and Receipt Upload workflow are wired'
 );
+
+// Smart Expense Category Aggregation + Receipt Lookup tests
+const expSamples = [
+  { branch_id: 'br-molave', expense_date: '2026-12-20', expense_type: 'OTHER EXPENSES', particular: 'SSS AND PAG IBIG PAYMENT', amount: 4200 },
+  { branch_id: 'br-molave', expense_date: '2026-12-20', expense_type: 'OTHER EXPENSES', particular: 'WATER', amount: 120 },
+  { branch_id: 'br-tambulig', expense_date: '2026-12-20', expense_type: 'WATER BILL', particular: 'DEC WATER DISTRICT', amount: 450 },
+  { branch_id: 'br-molave', expense_date: '2026-12-21', expense_type: 'OTHER EXPENSES', particular: 'LOAN: SYRA (10K)', amount: 10000 },
+  { branch_id: 'br-bonifacio', expense_date: '2026-12-21', expense_type: 'OTHER EXPENSES', particular: 'WASHING MOTOR', amount: 150 },
+  { branch_id: 'br-tambulig', expense_date: '2026-12-22', expense_type: 'OTHER EXPENSES', particular: 'DOWNY / ZONROX', amount: 310 },
+  { branch_id: 'br-molave', expense_date: '2026-12-22', expense_type: 'OTHER EXPENSES', particular: 'NTC RENEWAL', amount: 1800 },
+];
+assert.equal(mathCore.classifySmartExpenseCategory(expSamples[0]), 'Govt & Insurance Benefits');
+assert.equal(mathCore.classifySmartExpenseCategory(expSamples[1]), 'Staff Meals & Pantry');
+assert.equal(mathCore.classifySmartExpenseCategory(expSamples[2]), 'Utilities (Power, Wifi & Water Bill)');
+assert.equal(mathCore.classifySmartExpenseCategory(expSamples[3]), 'Staff Loans & Cash Advances');
+assert.equal(mathCore.classifySmartExpenseCategory(expSamples[4]), 'Fuel, Motorcycle & Field Ops');
+assert.equal(mathCore.classifySmartExpenseCategory(expSamples[5]), 'Office, Store & Cleaning Supplies');
+assert.equal(mathCore.classifySmartExpenseCategory(expSamples[6]), 'Permits, Licenses & Taxes');
+
+const sampleDisb = [
+  {
+    id: 'd1',
+    branchId: 'br-molave',
+    date: '2026-12-22',
+    docNo: 'OR-991',
+    supplierTin: '123-456-789-000',
+    amount: 1800,
+    expKey: mathCore.makeExpenseReceiptKey(expSamples[6]),
+    photoImgId: 'bir_img_mol_1',
+  },
+];
+const expLookup = mathCore.buildExpenseReceiptLookup(sampleDisb);
+const aggSmart = mathCore.aggregateSmartExpenses(expSamples, [], { groupMode: 'smart', receiptLookup: expLookup });
+assert.equal(aggSmart.length, 7, 'Separates 6 OTHER EXPENSES + WATER BILL into 7 distinct Smart categories');
+const permitGroup = aggSmart.find((r) => r.category === 'Permits, Licenses & Taxes');
+assert(permitGroup && permitGroup.receiptedCount === 1 && permitGroup.tinReadyCount === 1 && permitGroup.total === 1800);
+const aggRaw = mathCore.aggregateSmartExpenses(expSamples, [], { groupMode: 'raw', receiptLookup: expLookup });
+assert.equal(aggRaw.length, 2, 'Raw mode collapses all 6 OTHER EXPENSES into one raw bucket');
 
 const workerJsPath = path.resolve(rootDir, '..', 'ab-gadgetz-worker', 'src', 'index.js');
 if (fs.existsSync(workerJsPath)) {
