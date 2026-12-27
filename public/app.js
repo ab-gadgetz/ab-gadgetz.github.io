@@ -13514,7 +13514,7 @@ function renderQuotaAuditCommand() {
 
     <div class="sub-panel" style="padding:10px 12px;margin-bottom:12px;">
       <strong style="font-size:12.5px;color:#e2e8f0;display:block;margin-bottom:8px;">1. Daily Collector Performance &amp; Verification Scorecard</strong>
-      <div style="overflow-x:auto;">
+      <div class="table-wrap">
         <table class="data-table" style="font-size:11.5px;width:100%;">
           <thead>
             <tr>
@@ -13846,7 +13846,7 @@ function renderQuotaCiSummary() {
           <strong style="font-size:13.5px;color:var(--gold-bright);">${b.name} Branch</strong>
           <span class="small muted">${tot.done}/${tot.total} done • <strong style="color:#8ecfb0;">${tot.ver} verified</strong>${keepPct !== null ? ` • Promise-Keep: <strong style="color:${keepPct >= 60 ? '#8ecfb0' : '#dfd09b'};">${tot.keptPromises}/${tot.duePromises} (${keepPct}%)</strong>` : ''}</span>
         </div>
-        <div style="overflow-x:auto;">
+        <div class="table-wrap">
           <table class="data-table" style="font-size:11.5px;width:100%;">
             <thead><tr><th>Aged Group</th><th style="text-align:right;">Accts</th><th style="text-align:right;">Amount Due</th><th style="text-align:right;">Done</th><th style="text-align:right;">Promises</th><th style="text-align:right;">Verified</th></tr></thead>
             <tbody>

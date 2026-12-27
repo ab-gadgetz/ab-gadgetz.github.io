@@ -314,5 +314,15 @@ assert(
   'Receivables enrichment covers 760 days, same-day Worker contracts include fallback balance, and cost lookup prefers exact matches'
 );
 
+assert(
+  stylesCss.includes('position: sticky;') &&
+  stylesCss.includes('.table-wrap .data-table:not(.no-sticky-col) th:first-child') &&
+  stylesCss.includes('sales-drill-cell') &&
+  indexHtml.includes('id="repoPricingTable"') &&
+  indexHtml.includes('no-sticky-col') &&
+  !appJs.includes('<div style="overflow-x:auto;">'),
+  'All financial and report tables freeze the first label column on horizontal scroll and prevent negative number wrapping'
+);
+
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');
