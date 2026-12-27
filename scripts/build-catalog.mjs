@@ -1131,9 +1131,11 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
   } catch {}
 
   // Enrich liveInstallments (last ~25 months) with account_no, customer_name, balance, status, and contact_no from /panel/installments
+  // Also recover any open active accounts present in /panel/installments that /panel/franchise/installments skipped (e.g. TM-09-486-26).
   try {
     const cutoff14 = new Date(now.getTime() - 760 * 86400000).toISOString().slice(0, 10);
     const brByUpper = new Map(BRANCHES.map((b) => [b.name.toUpperCase(), b.id]));
+    const brNameById = new Map(BRANCHES.map((b) => [b.id, b.name]));
     const matchedIdx = new Set();
     const instPool = new Map();
     liveInstallments.forEach((inst, idx) => {
@@ -1141,7 +1143,8 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
       if (!instPool.has(k)) instPool.set(k, []);
       instPool.get(k).push(idx);
     });
-    for (let page = 1; page <= 95; page++) {
+    const unmatchedInstRows = [];
+    for (let page = 1; page <= 150; page++) {
       const r = await fetch(`${PORTAL_BASE}/panel/installments?page=${page}`, { headers: { Cookie: cookieHeader(jar) } });
       if (!r.ok) break;
       const html = await r.text();
@@ -1155,9 +1158,9 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
         if (saleDate < cutoff14) { olderThanCutoff = true; continue; }
         const branchId = brByUpper.get(String(tds[6] || '').trim().toUpperCase());
         if (!branchId) continue;
-        const acctMatch = String(tds[1] || '').match(/Account\s*#:\s*(\S+)/i);
-        const acctNo = acctMatch?.[1] || '';
-        const unitClean = String(tds[1] || '').replace(/\s*Account\s*#:\s*\S+/i, '').trim();
+        const acctMatch = String(tds[1] || '').match(/Account\s*#:\s*(.+)$/i);
+        const acctNo = (acctMatch?.[1] || '').replace(/\s+/g, ' ').trim();
+        const unitClean = String(tds[1] || '').replace(/\s*Account\s*#:[\s\S]*$/i, '').trim();
         const custName = String(tds[2] || '').trim();
         const mon = parseNum(tds[3]);
         const bal = parseNum(tds[5]);
@@ -1174,9 +1177,68 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
           liveInstallments[pickIdx].balance = bal;
           liveInstallments[pickIdx].status = st;
           liveInstallments[pickIdx].contact_no = ph;
+        } else {
+          unmatchedInstRows.push({ branchId, saleDate, unitClean, acctNo, custName, mon, bal, st, ph });
         }
       }
       if (rows === 0 || olderThanCutoff || !html.includes(`page=${page + 1}`)) break;
+    }
+
+    // Secondary fuzzy match before recovery so date/rounding diffs never duplicate rows
+    const enrichedAcctKeys = new Set(
+      liveInstallments
+        .filter((x) => x.account_no)
+        .map((x) => `${x.branch_id}::${String(x.account_no).trim().toUpperCase()}`)
+    );
+    const enrichedCustUnitKeys = new Set(
+      liveInstallments
+        .filter((x) => x.customer_name)
+        .map((x) => `${x.branch_id}::${String(x.customer_name).trim().toUpperCase()}::${String(x.unit || '').trim().toUpperCase()}`)
+    );
+    for (const row of unmatchedInstRows) {
+      const sdMs = Date.parse(`${row.saleDate}T00:00:00Z`) || 0;
+      const fuzzyIdx = liveInstallments.findIndex((inst, idx) => {
+        if (matchedIdx.has(idx) || inst.branch_id !== row.branchId) return false;
+        if (String(inst.unit || '').trim().toUpperCase() !== row.unitClean.toUpperCase()) return false;
+        const iMs = Date.parse(`${String(inst.sale_date || '').slice(0, 10)}T00:00:00Z`) || 0;
+        return Math.abs(sdMs - iMs) <= 3 * 86400000 && Math.abs((Number(inst.monthly) || 0) - row.mon) <= 25;
+      });
+      if (fuzzyIdx >= 0) {
+        matchedIdx.add(fuzzyIdx);
+        liveInstallments[fuzzyIdx].account_no = row.acctNo;
+        liveInstallments[fuzzyIdx].customer_name = row.custName;
+        liveInstallments[fuzzyIdx].balance = row.bal;
+        liveInstallments[fuzzyIdx].status = row.st;
+        liveInstallments[fuzzyIdx].contact_no = row.ph;
+        if (row.acctNo) enrichedAcctKeys.add(`${row.branchId}::${row.acctNo.toUpperCase()}`);
+        continue;
+      }
+      const isOpenRow = row.bal > 0 && !/^(paid|fully paid|closed|canceled|cancelled|void|repo)$/i.test(row.st);
+      const acctKey = row.acctNo ? `${row.branchId}::${row.acctNo.toUpperCase()}` : '';
+      const cuKey = row.custName ? `${row.branchId}::${row.custName.toUpperCase()}::${row.unitClean.toUpperCase()}` : '';
+      if (isOpenRow && (!acctKey || !enrichedAcctKeys.has(acctKey)) && (!cuKey || !enrichedCustUnitKeys.has(cuKey))) {
+        const estTerm = row.mon > 0 && row.bal / row.mon > 6.5 ? 12 : 6;
+        const estAmount = row.mon > 0 ? Number((row.mon * estTerm).toFixed(2)) : row.bal;
+        liveInstallments.push({
+          branch_id: row.branchId,
+          branch_name: brNameById.get(row.branchId) || row.branchId,
+          sale_date: row.saleDate,
+          unit: row.unitClean,
+          amount: estAmount,
+          term: estTerm,
+          monthly: row.mon,
+          deposit: 0,
+          principal_amount: Number((row.bal * 0.72).toFixed(2)),
+          account_no: row.acctNo,
+          customer_name: row.custName,
+          balance: row.bal,
+          status: row.st,
+          contact_no: row.ph,
+          recoveredFromInstallmentsList: true,
+        });
+        if (acctKey) enrichedAcctKeys.add(acctKey);
+        if (cuKey) enrichedCustUnitKeys.add(cuKey);
+      }
     }
   } catch {}
 

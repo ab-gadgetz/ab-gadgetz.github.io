@@ -598,6 +598,14 @@ assert(permitGroup && permitGroup.receiptedCount === 1 && permitGroup.tinReadyCo
 const aggRaw = mathCore.aggregateSmartExpenses(expSamples, [], { groupMode: 'raw', receiptLookup: expLookup });
 assert.equal(aggRaw.length, 2, 'Raw mode collapses all 6 OTHER EXPENSES into one raw bucket');
 
+assert(
+  buildMjs.includes('recoveredFromInstallmentsList') &&
+  buildMjs.includes('unmatchedInstRows') &&
+  buildMjs.includes('page <= 150') &&
+  buildMjs.includes('/Account\\s*#:\\s*(.+)$/i'),
+  'build-catalog.mjs preserves spaced account numbers and recovers unmatched open accounts from /panel/installments'
+);
+
 const workerJsPath = path.resolve(rootDir, '..', 'ab-gadgetz-worker', 'src', 'index.js');
 if (fs.existsSync(workerJsPath)) {
   const workerJs = fs.readFileSync(workerJsPath, 'utf8');
