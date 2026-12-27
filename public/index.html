@@ -2725,7 +2725,24 @@
           <h3 id="posOrderModalTitle" style="margin:0;color:var(--gold-bright);">🛒 POS Order Entry (A&amp;K / Online / AB)</h3>
           <div class="small muted">Tap units to add with live Web AB SRP + historical A&amp;K / Online costs pre-filled.</div>
         </div>
-        <button type="button" id="closePosOrderBtn" class="secondary" style="padding:6px 12px;">✕ Close</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <button type="button" id="posOpenSavedBtn" class="secondary" style="padding:6px 11px;font-size:12px;">📂 Saved Orders</button>
+          <button type="button" id="posNewOrderBtn" class="secondary" style="padding:6px 11px;font-size:12px;">+ New Order</button>
+          <button type="button" id="closePosOrderBtn" class="secondary" style="padding:6px 12px;">✕ Close</button>
+        </div>
+      </div>
+
+      <div id="posEditingBanner" class="pos-editing-banner hidden"></div>
+
+      <div id="posSavedDrawer" class="pos-saved-drawer hidden">
+        <div class="pos-saved-drawer-head">
+          <strong>📂 Saved POS &amp; Supplier Orders (Click Open to Edit, Clone to Reuse, or PNG to Print)</strong>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input type="search" id="posSavedSearchInp" placeholder="Search saved orders..." style="min-height:28px;padding:3px 8px;font-size:11.5px;width:190px;" />
+            <button type="button" id="posCloseSavedBtn" class="secondary" style="padding:4px 9px;min-height:28px;font-size:11px;">✕</button>
+          </div>
+        </div>
+        <div id="posSavedDrawerList" class="pos-saved-drawer-list"></div>
       </div>
 
       <div class="pos-controls-bar">
@@ -2801,11 +2818,22 @@
           <div class="pos-cart-summary" id="posCartSummaryBar"></div>
 
           <div id="posDistQuickBar" class="pos-dist-quick hidden">
-            <span class="small muted" style="font-weight:700;">Quick Split All:</span>
-            <button type="button" class="secondary pos-quick-split-btn" data-mode="demand">📊 By Branch Need</button>
-            <button type="button" class="secondary pos-quick-split-btn" data-mode="ratio211">⚖️ 2 : 1 : 1</button>
-            <button type="button" class="secondary pos-quick-split-btn" data-mode="even">≈ Even</button>
-            <button type="button" class="secondary pos-quick-split-btn" data-mode="br-molave">All → Molave</button>
+            <div class="pos-branch-targets-row">
+              <span class="small muted" style="font-weight:700;">Distribute To:</span>
+              <label class="pos-br-chk"><input type="checkbox" class="pos-dist-br-chk" value="br-molave" checked /> Molave</label>
+              <label class="pos-br-chk"><input type="checkbox" class="pos-dist-br-chk" value="br-tambulig" checked /> Tambulig</label>
+              <label class="pos-br-chk"><input type="checkbox" class="pos-dist-br-chk" value="br-bonifacio" checked /> Bonifacio</label>
+              <button type="button" class="secondary pos-pair-btn" data-branches="br-molave,br-tambulig,br-bonifacio">All 3</button>
+              <button type="button" class="secondary pos-pair-btn" data-branches="br-tambulig,br-bonifacio">Tam + Bon</button>
+              <button type="button" class="secondary pos-pair-btn" data-branches="br-molave,br-tambulig">Mol + Tam</button>
+              <button type="button" class="secondary pos-pair-btn" data-branches="br-molave,br-bonifacio">Mol + Bon</button>
+            </div>
+            <div class="pos-split-btns-row">
+              <span class="small muted" style="font-weight:700;">Split Selected:</span>
+              <button type="button" class="secondary pos-quick-split-btn" data-mode="demand">📊 By Branch Need</button>
+              <button type="button" class="secondary pos-quick-split-btn" data-mode="weighted">⚖️ Weighted (Mol ×2)</button>
+              <button type="button" class="secondary pos-quick-split-btn" data-mode="even">≈ Even</button>
+            </div>
           </div>
 
           <div id="posCartList" class="pos-cart-list"></div>
@@ -2814,7 +2842,8 @@
 
           <div class="pos-cart-footer">
             <button type="button" id="posClearCartBtn" class="secondary" style="color:#fca5a5;">🗑️ Clear</button>
-            <button type="button" id="posSavePendingBtn" class="secondary" style="background:#1c2536;color:#93c5fd;border-color:#3b82f6;">💾 Save Pending Order</button>
+            <button type="button" id="posSavePendingBtn" class="secondary" style="background:#1c2536;color:#93c5fd;border-color:#3b82f6;">💾 Save Order</button>
+            <button type="button" id="posSaveCopyBtn" class="secondary hidden" style="background:#1e293b;color:#fde047;border-color:#eab308;">📄 Save Copy</button>
             <button type="button" id="posOpenPreviewBtn" style="background:linear-gradient(135deg,#0f766e,#10b981);color:#fff;border-color:#34d399;font-weight:800;flex:1.4;">🖼️ Preview Sheet (PNG / Messenger)</button>
           </div>
         </div>
@@ -2854,18 +2883,33 @@
             <option value="br-bonifacio">BONIFACIO</option>
           </select>
         </div>
+
+        <div class="sysinput-ctrl-block hidden" id="sysInputGroupBlock">
+          <span class="sysinput-ctrl-title">3. Suppliers</span>
+          <div class="sysinput-seg" id="sysInputGroupTabs">
+            <button type="button" class="sysinput-seg-btn active" data-supgroup="0">Combined Sheet</button>
+            <button type="button" class="sysinput-seg-btn" data-supgroup="1">Separate A&amp;K / Online</button>
+          </div>
+        </div>
       </div>
 
       <div id="sysInputAllocBox" class="sysinput-alloc-box sysinput-no-print hidden">
         <div class="sysinput-alloc-head">
-          <strong>Adjust Branch Split (Pieces per Branch):</strong>
-          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+          <div class="sysinput-br-targets">
+            <strong>Distribute To:</strong>
+            <label class="sysinput-br-chk-lbl"><input type="checkbox" class="sysinput-br-chk" value="br-molave" checked /> MOLAVE</label>
+            <label class="sysinput-br-chk-lbl"><input type="checkbox" class="sysinput-br-chk" value="br-tambulig" checked /> TAMBULIG</label>
+            <label class="sysinput-br-chk-lbl"><input type="checkbox" class="sysinput-br-chk" value="br-bonifacio" checked /> BONIFACIO</label>
+            <button type="button" class="sysinput-mini-btn" data-branch-set="br-molave,br-tambulig,br-bonifacio">All 3</button>
+            <button type="button" class="sysinput-mini-btn" data-branch-set="br-tambulig,br-bonifacio">Tam + Bon</button>
+            <button type="button" class="sysinput-mini-btn" data-branch-set="br-molave,br-tambulig">Mol + Tam</button>
+            <button type="button" class="sysinput-mini-btn" data-branch-set="br-molave,br-bonifacio">Mol + Bon</button>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+            <span style="font-size:11px;color:#57534e;font-weight:700;">Split Selected:</span>
             <button type="button" class="sysinput-mini-btn" data-split="demand">By Branch Need</button>
-            <button type="button" class="sysinput-mini-btn" data-split="ratio211">2 : 1 : 1</button>
+            <button type="button" class="sysinput-mini-btn" data-split="weighted">Weighted (Mol ×2)</button>
             <button type="button" class="sysinput-mini-btn" data-split="even">Even</button>
-            <button type="button" class="sysinput-mini-btn" data-split="br-molave">All Molave</button>
-            <button type="button" class="sysinput-mini-btn" data-split="br-tambulig">All Tambulig</button>
-            <button type="button" class="sysinput-mini-btn" data-split="br-bonifacio">All Bonifacio</button>
           </div>
         </div>
         <div id="sysInputAllocTableWrap" class="sysinput-alloc-table-wrap"></div>

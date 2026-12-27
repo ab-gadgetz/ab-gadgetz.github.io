@@ -413,5 +413,45 @@ assert(
   'build-catalog.mjs declares masterCatalogRows outside try{} and imports zero-stock active Web AB master SKUs (e.g. APPLIANCES / BTS-041)'
 );
 
+// 2-branch subset distribution (e.g. Tambulig + Bonifacio only) & A&K vs Online Purchase separate sheet grouping
+const twoBranchOnly = mathCore.buildSystemInputSheets(sheetItemsSample, {
+  includeCost: true,
+  distributionMode: 'distributed',
+  allowedBranchIds: ['br-tambulig', 'br-bonifacio'],
+});
+assert.equal(twoBranchOnly.length, 1, 'Subset mode excludes unchecked Molave and empty Bonifacio');
+assert.equal(twoBranchOnly[0].headerTitle, 'FOR SYSTEM INPUT: TAMBULIG');
+
+const splitTamBon = mathCore.distributeQtyAcrossBranches(10, { 'br-tambulig': 1, 'br-bonifacio': 1 }, ['br-tambulig', 'br-bonifacio']);
+assert.equal(splitTamBon['br-tambulig'] + splitTamBon['br-bonifacio'], 10);
+assert.equal(splitTamBon['br-molave'], undefined);
+
+const mixedSupItems = [
+  { displayName: 'Infinix Hot 70 4/128gb', supplier: 'A&K', qty: 4, branchQtys: { 'br-molave': 0, 'br-tambulig': 2, 'br-bonifacio': 2 }, cost: 8400, srp: 9450 },
+  { displayName: 'Infinix Hot 70 4/128gb', supplier: 'Online Purchase', qty: 2, branchQtys: { 'br-molave': 0, 'br-tambulig': 1, 'br-bonifacio': 1 }, cost: 8250, srp: 9450 },
+];
+const splitSupSheets = mathCore.buildSystemInputSheets(mixedSupItems, {
+  includeCost: true,
+  distributionMode: 'distributed',
+  allowedBranchIds: ['br-tambulig', 'br-bonifacio'],
+  splitBySupplier: true,
+});
+assert.equal(splitSupSheets.length, 4, 'Two suppliers across two branches yields 4 separate sheets');
+assert.equal(splitSupSheets[0].headerTitle, 'FOR SYSTEM INPUT: TAMBULIG (A&K)');
+assert.equal(splitSupSheets[1].headerTitle, 'FOR SYSTEM INPUT: TAMBULIG (ONLINE)');
+assert.equal(splitSupSheets[0].totalCostValue, 16800);
+assert.equal(splitSupSheets[1].totalCostValue, 8250);
+
+for (const id of ['posOpenSavedBtn', 'posNewOrderBtn', 'posSavedDrawer', 'posSaveCopyBtn', 'sysInputGroupTabs']) {
+  assert(indexHtml.includes(`id="${id}"`), `index.html missing #${id}`);
+}
+assert(
+  appJs.includes('openOrderInPosModal') &&
+  appJs.includes('saveInlineSupplierEdit') &&
+  appJs.includes('pos_saved_orders') &&
+  appJs.includes('buildPosCartSummaryHtml'),
+  'POS supports editable supplier costs, mixed A&K/Online costing, 2-branch targeting, and Saved POS Order reloading'
+);
+
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');

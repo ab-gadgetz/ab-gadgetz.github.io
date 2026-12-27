@@ -6157,6 +6157,7 @@ function renderSavedOrdersPanel() {
           <div class="po-order-actions">
             <button type="button" class="saved-po-edit-btn" data-poid="${o.id}">${o.status === 'Draft' ? 'EDIT / FINALIZE' : 'EDIT / RECORD DELIVERY'}</button>
             <button type="button" class="secondary saved-po-preview-btn" data-poid="${o.id}">${o.status === 'Draft' ? 'PREVIEW / FINALIZE' : 'PREVIEW'}</button>
+            <button type="button" class="secondary saved-po-pos-btn" data-poid="${o.id}" title="Load & Edit in POS Order Entry">POS</button>
             <button type="button" class="secondary saved-po-sysinput-btn" data-poid="${o.id}" title="Open System Input Sheet (PNG / Messenger)">PNG</button>
             <button type="button" class="secondary saved-po-copy-btn" data-poid="${o.id}">COPY</button>
             <button type="button" class="secondary saved-po-pdf-btn" data-poid="${o.id}">PDF</button>
@@ -6189,6 +6190,14 @@ function renderSavedOrdersPanel() {
       const ord = (state.savedOrders || []).find((o) => o.id === btn.dataset.poid);
       if (!ord) return;
       openSystemInputPreviewFromOrder(ord);
+    });
+  });
+
+  listEl.querySelectorAll('.saved-po-pos-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ord = (state.savedOrders || []).find((o) => o.id === btn.dataset.poid);
+      if (!ord) return;
+      openOrderInPosModal(ord, { asClone: false });
     });
   });
 
@@ -6618,6 +6627,7 @@ function renderSavedOrderInlineEditor(statusMsg = '') {
         <button type="button" id="mainPoFillDeliveredBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;" title="Mark all lines as physically delivered equal to Approved Qty (tagged Not Yet in AB Web)">MARK ALL DELIVERED</button>
         <button type="button" id="mainPoMatchAbBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;" title="Sync & match from AB Web /panel/deliveries">MATCH AB WEB (${recentDeliveries.length})</button>
         <button type="button" id="mainPoPreviewBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;">PREVIEW</button>
+        <button type="button" id="mainPoPosBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;" title="Open in POS Order Entry">🛒 POS</button>
         <button type="button" id="mainPoSystemInputBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;" title="Open System Input Sheet (PNG / Messenger)">PNG SHEET</button>
         <button type="button" id="mainPoCopyBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;">COPY</button>
         <button type="button" id="mainPoCloseBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;">CLOSE</button>
@@ -6848,6 +6858,10 @@ function renderSavedOrderInlineEditor(statusMsg = '') {
 
   wrap.querySelector('#mainPoSystemInputBtn')?.addEventListener('click', () => {
     openSystemInputPreviewFromOrder(po);
+  });
+
+  wrap.querySelector('#mainPoPosBtn')?.addEventListener('click', () => {
+    openOrderInPosModal(po, { asClone: false });
   });
 
   wrap.querySelector('#mainPoCopyBtn')?.addEventListener('click', async (e) => {
@@ -23585,19 +23599,25 @@ const posOrderState = {
   supplier: 'A&K',
   distMode: 'single', // 'single' | 'distributed'
   singleBranchId: 'br-molave',
+  selectedDistBranches: ['br-molave', 'br-tambulig', 'br-bonifacio'],
   orderTitle: '',
+  activeOrderId: null,
   search: '',
   productType: 'ALL', // 'ALL' | 'Cellphones' | 'Accessories'
   brand: '',
   mobilePane: 'catalog',
+  editingCostUid: null,
+  editingFocusSupplier: '',
   cart: [],
 };
 
 const sysInputPreviewState = {
   source: 'pos', // 'pos' | 'reorder'
   includeCost: true,
+  splitBySupplier: false,
   distMode: 'single',
   singleBranchId: 'br-molave',
+  selectedDistBranches: ['br-molave', 'br-tambulig', 'br-bonifacio'],
   supplierLabel: 'A&K',
   items: [],
 };
@@ -23653,7 +23673,9 @@ function persistPosDraft() {
         supplier: posOrderState.supplier,
         distMode: posOrderState.distMode,
         singleBranchId: posOrderState.singleBranchId,
+        selectedDistBranches: posOrderState.selectedDistBranches,
         orderTitle: posOrderState.orderTitle,
+        activeOrderId: posOrderState.activeOrderId,
         cart: posOrderState.cart,
       })
     );
@@ -23669,9 +23691,17 @@ function restorePosDraftOnce() {
     if (['A&K', 'Online Purchase', 'AB Main Supplier'].includes(raw.supplier)) posOrderState.supplier = raw.supplier;
     if (['single', 'distributed'].includes(raw.distMode)) posOrderState.distMode = raw.distMode;
     if (POS_BRANCH_LABELS[raw.singleBranchId]) posOrderState.singleBranchId = raw.singleBranchId;
+    if (Array.isArray(raw.selectedDistBranches)) {
+      const valid = raw.selectedDistBranches.filter((id) => POS_BRANCH_LABELS[id]);
+      if (valid.length) posOrderState.selectedDistBranches = valid;
+    }
     if (typeof raw.orderTitle === 'string') posOrderState.orderTitle = raw.orderTitle;
+    if (typeof raw.activeOrderId === 'string' && raw.activeOrderId) posOrderState.activeOrderId = raw.activeOrderId;
     if (Array.isArray(raw.cart)) {
-      posOrderState.cart = raw.cart.filter((x) => x && x.displayName);
+      posOrderState.cart = raw.cart.filter((x) => x && x.displayName).map((x) => ({
+        ...x,
+        supplier: x.supplier || posOrderState.supplier || 'A&K',
+      }));
     }
   } catch {}
 }
@@ -23723,24 +23753,53 @@ function getItemTotalPieces(it) {
   return Math.max(0, Math.round(Number(it?.qty) || 0));
 }
 
-function applySplitModeToItems(items, splitMode) {
+function applySplitModeToItems(items, splitMode, targetBranchIds = null) {
   const core = window.ABMathCore;
+  const activeIds = Array.isArray(targetBranchIds) && targetBranchIds.length
+    ? POS_BRANCH_IDS.filter((id) => targetBranchIds.includes(id))
+    : [...POS_BRANCH_IDS];
+  const idsToUse = activeIds.length ? activeIds : [...POS_BRANCH_IDS];
+
   for (const it of items) {
     const total = getItemTotalPieces(it);
-    if (!it.branchQtys || typeof it.branchQtys !== 'object') {
-      it.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
-    }
+    const freshZero = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
     if (POS_BRANCH_LABELS[splitMode]) {
-      for (const bid of POS_BRANCH_IDS) it.branchQtys[bid] = bid === splitMode ? total : 0;
+      it.branchQtys = { ...freshZero, [splitMode]: total };
     } else if (splitMode === 'even' && core?.distributeQtyAcrossBranches) {
-      it.branchQtys = core.distributeQtyAcrossBranches(total, { 'br-molave': 1, 'br-tambulig': 1, 'br-bonifacio': 1 }, POS_BRANCH_IDS);
-    } else if (splitMode === 'ratio211' && core?.distributeQtyAcrossBranches) {
-      it.branchQtys = core.distributeQtyAcrossBranches(total, { 'br-molave': 2, 'br-tambulig': 1, 'br-bonifacio': 1 }, POS_BRANCH_IDS);
+      const weights = {};
+      for (const bid of idsToUse) weights[bid] = 1;
+      it.branchQtys = { ...freshZero, ...core.distributeQtyAcrossBranches(total, weights, idsToUse) };
+    } else if ((splitMode === 'weighted' || splitMode === 'ratio211') && core?.distributeQtyAcrossBranches) {
+      const weights = {};
+      for (const bid of idsToUse) weights[bid] = bid === 'br-molave' ? 2 : 1;
+      it.branchQtys = { ...freshZero, ...core.distributeQtyAcrossBranches(total, weights, idsToUse) };
     } else if (splitMode === 'demand' && core?.distributeQtyAcrossBranches) {
-      const weights = getBranchNeedWeightsForProduct(it.productId);
-      it.branchQtys = core.distributeQtyAcrossBranches(total, weights, POS_BRANCH_IDS);
+      const allW = getBranchNeedWeightsForProduct(it.productId);
+      const weights = {};
+      for (const bid of idsToUse) weights[bid] = allW[bid] || (bid === 'br-molave' ? 2 : 1);
+      it.branchQtys = { ...freshZero, ...core.distributeQtyAcrossBranches(total, weights, idsToUse) };
     }
     it.qty = total;
+  }
+}
+
+function syncBranchTargetsUi(scopePrefix, selectedIds) {
+  const norm = POS_BRANCH_IDS.filter((id) => (selectedIds || []).includes(id));
+  const key = norm.join(',');
+  if (scopePrefix === 'pos') {
+    document.querySelectorAll('.pos-dist-br-chk').forEach((chk) => {
+      chk.checked = norm.includes(chk.value);
+    });
+    document.querySelectorAll('.pos-pair-btn').forEach((btn) => {
+      btn.classList.toggle('active', String(btn.dataset.branches || '') === key);
+    });
+  } else {
+    document.querySelectorAll('.sysinput-br-chk').forEach((chk) => {
+      chk.checked = norm.includes(chk.value);
+    });
+    document.querySelectorAll('#sysInputAllocBox [data-branch-set]').forEach((btn) => {
+      btn.classList.toggle('active', String(btn.dataset.branchSet || '') === key);
+    });
   }
 }
 
@@ -23845,9 +23904,17 @@ function renderPosCatalogList() {
     return getPosDisplayNameForItem(a).localeCompare(getPosDisplayNameForItem(b));
   });
 
-  const cartQtyByPid = new Map();
+  const cartQtyActiveByPid = new Map();
+  const cartQtyTotalByPid = new Map();
+  const activeSup = posOrderState.supplier || 'A&K';
+  const shortSup = activeSup === 'Online Purchase' ? 'Online' : activeSup === 'AB Main Supplier' ? 'AB' : 'A&K';
   for (const c of posOrderState.cart) {
-    if (c.productId) cartQtyByPid.set(c.productId, (cartQtyByPid.get(c.productId) || 0) + getItemTotalPieces(c));
+    if (!c.productId) continue;
+    const pcs = getItemTotalPieces(c);
+    cartQtyTotalByPid.set(c.productId, (cartQtyTotalByPid.get(c.productId) || 0) + pcs);
+    if ((c.supplier || 'A&K') === activeSup) {
+      cartQtyActiveByPid.set(c.productId, (cartQtyActiveByPid.get(c.productId) || 0) + pcs);
+    }
   }
 
   const visible = matched.slice(0, 150);
@@ -23859,8 +23926,10 @@ function renderPosCatalogList() {
   grid.innerHTML = visible
     .map((it) => {
       const displayName = getPosDisplayNameForItem(it);
-      const pricing = suggestPosPricing(it, posOrderState.supplier);
-      const inCartQty = cartQtyByPid.get(it.id) || 0;
+      const pricing = suggestPosPricing(it, activeSup);
+      const activeCartQty = cartQtyActiveByPid.get(it.id) || 0;
+      const totalCartQty = cartQtyTotalByPid.get(it.id) || 0;
+      const otherSupQty = Math.max(0, totalCartQty - activeCartQty);
       const mStock = Number(it.byBranch?.['br-molave']?.qtyAvailable) || 0;
       const tStock = Number(it.byBranch?.['br-tambulig']?.qtyAvailable) || 0;
       const bStock = Number(it.byBranch?.['br-bonifacio']?.qtyAvailable) || 0;
@@ -23879,19 +23948,20 @@ function renderPosCatalogList() {
       if (pricing.costWeb > 0 && pricing.costSource !== 'Web AB Cost') costBadges.push(`<span>Web: ₱${fmtNum(pricing.costWeb)}</span>`);
 
       return `
-        <div class="pos-prod-row ${inCartQty > 0 ? 'in-cart' : ''}" data-pos-pid="${escPosHtml(it.id)}">
+        <div class="pos-prod-row ${totalCartQty > 0 ? 'in-cart' : ''}" data-pos-pid="${escPosHtml(it.id)}">
           <div class="pos-prod-main">
             <div class="pos-prod-name">${escPosHtml(displayName)} ${catTag}</div>
             <div class="pos-prod-meta">
               <span class="pos-srp-tag">SRP: ${pricing.srp > 0 ? `₱${fmtNum(pricing.srp)}` : '₱0'}</span>
               ${costBadges.join(' · ')}
               ${it._isCustom ? '' : `<span class="pos-stock-tag">Stock M:${mStock} T:${tStock} B:${bStock}</span>`}
+              ${otherSupQty > 0 ? `<span style="color:#67e8f9;font-weight:700;">+${otherSupQty} in other supplier</span>` : ''}
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:4px;">
             ${it._isCustom ? `<button type="button" class="secondary pos-del-custom-btn" data-pos-del-custom="${escPosHtml(it.name || displayName)}" title="Delete saved custom shortcut" style="padding:4px 7px;min-height:30px;color:#fca5a5;">✕</button>` : ''}
             <button type="button" class="pos-add-btn" data-pos-add="${escPosHtml(it.id)}">
-              ${inCartQty > 0 ? `✓ ${inCartQty} (+1)` : '+ Add'}
+              ${activeCartQty > 0 ? `✓ ${activeCartQty} (+1 ${shortSup})` : otherSupQty > 0 ? `+ Add (${shortSup})` : '+ Add'}
             </button>
           </div>
         </div>
@@ -23924,14 +23994,20 @@ function addCatalogItemToPosCart(productId) {
   const prod = pool.find((p) => String(p.id) === String(productId));
   if (!prod) return;
 
-  const existing = posOrderState.cart.find((c) => String(c.productId) === String(prod.id));
-  const targetBid = POS_BRANCH_LABELS[posOrderState.singleBranchId] ? posOrderState.singleBranchId : 'br-molave';
+  const activeSup = posOrderState.supplier || 'A&K';
+  const existing = posOrderState.cart.find(
+    (c) => String(c.productId) === String(prod.id) && (c.supplier || 'A&K') === activeSup
+  );
+  const targetBid =
+    posOrderState.distMode === 'distributed'
+      ? (posOrderState.selectedDistBranches?.[0] || 'br-tambulig')
+      : (POS_BRANCH_LABELS[posOrderState.singleBranchId] ? posOrderState.singleBranchId : 'br-molave');
   if (existing) {
     if (!existing.branchQtys) existing.branchQtys = { 'br-molave': existing.qty || 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
     existing.branchQtys[targetBid] = (Number(existing.branchQtys[targetBid]) || 0) + 1;
     existing.qty = getItemTotalPieces(existing);
   } else {
-    const pricing = suggestPosPricing(prod, posOrderState.supplier);
+    const pricing = suggestPosPricing(prod, activeSup);
     const branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
     branchQtys[targetBid] = 1;
     posOrderState.cart.push({
@@ -23942,6 +24018,7 @@ function addCatalogItemToPosCart(productId) {
       model: prod.model || prod.name || '',
       sku: prod.website_codes || prod.sku || '',
       productType: prod.product_type || 'Cellphones',
+      supplier: activeSup,
       _isCustom: Boolean(prod._isCustom),
       qty: 1,
       branchQtys,
@@ -23976,13 +24053,17 @@ function addCustomItemToPosCart() {
     return;
   }
 
-  const targetBid = POS_BRANCH_LABELS[posOrderState.singleBranchId] ? posOrderState.singleBranchId : 'br-molave';
+  const activeSup = posOrderState.supplier || 'A&K';
+  const targetBid =
+    posOrderState.distMode === 'distributed'
+      ? (posOrderState.selectedDistBranches?.[0] || 'br-tambulig')
+      : (POS_BRANCH_LABELS[posOrderState.singleBranchId] ? posOrderState.singleBranchId : 'br-molave');
   const branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
   branchQtys[targetBid] = qty;
   const supPatch =
-    posOrderState.supplier === 'Online Purchase'
+    activeSup === 'Online Purchase'
       ? { costOnline: cost }
-      : posOrderState.supplier === 'AB Main Supplier'
+      : activeSup === 'AB Main Supplier'
         ? { costAb: cost }
         : { costAk: cost };
 
@@ -23996,6 +24077,7 @@ function addCustomItemToPosCart() {
     model: name,
     sku: 'CUSTOM',
     productType: 'Accessories',
+    supplier: activeSup,
     _isCustom: true,
     qty,
     branchQtys,
@@ -24013,10 +24095,69 @@ function addCustomItemToPosCart() {
   if (qtyEl) qtyEl.value = '1';
   if (costEl) costEl.value = '';
   if (srpEl) srpEl.value = '';
-  if (msgEl) msgEl.textContent = `Added "${name}" (${qty} pcs) to cart ✓`;
+  if (msgEl) msgEl.textContent = `Added "${name}" (${qty} pcs, ${activeSup}) to cart ✓`;
   persistPosDraft();
   renderPosCatalogList();
   renderPosCartList();
+}
+
+function buildPosCartSummaryHtml(cart) {
+  const supStats = new Map([
+    ['A&K', { pcs: 0, cost: 0 }],
+    ['Online Purchase', { pcs: 0, cost: 0 }],
+    ['AB Main Supplier', { pcs: 0, cost: 0 }],
+  ]);
+  let u = 0, c = 0, sr = 0;
+  for (const r of cart) {
+    const q = getItemTotalPieces(r);
+    const lc = q * (Number(r.cost) || 0);
+    const ls = q * (Number(r.srp) || 0);
+    u += q;
+    c += lc;
+    sr += ls;
+    const sup = r.supplier || 'A&K';
+    if (!supStats.has(sup)) supStats.set(sup, { pcs: 0, cost: 0 });
+    supStats.get(sup).pcs += q;
+    supStats.get(sup).cost += lc;
+  }
+  const ak = supStats.get('A&K');
+  const on = supStats.get('Online Purchase');
+  const ab = supStats.get('AB Main Supplier');
+  const supParts = [];
+  if (ak.pcs > 0 || on.pcs === 0) supParts.push(`<div>A&amp;K: <strong style="color:#fde047;">${ak.pcs} pcs · ${fmtCurrency(ak.cost)}</strong></div>`);
+  if (on.pcs > 0) supParts.push(`<div>Online Purchase: <strong style="color:#67e8f9;">${on.pcs} pcs · ${fmtCurrency(on.cost)}</strong></div>`);
+  if (ab.pcs > 0) supParts.push(`<div>AB Main: <strong style="color:#86efac;">${ab.pcs} pcs · ${fmtCurrency(ab.cost)}</strong></div>`);
+  return {
+    u,
+    html: `
+      <div>Total Pieces: <strong style="color:var(--gold-bright);">${fmtNum(u)} pcs</strong></div>
+      ${supParts.join('')}
+      <div>Total Cost: <strong style="color:#93c5fd;">${fmtCurrency(c)}</strong></div>
+      <div>Total SRP: <strong style="color:#fde047;">${fmtCurrency(sr)}</strong></div>
+      <div>Est. GP: <strong style="color:${sr - c >= 0 ? '#86efac' : '#fca5a5'};">${fmtCurrency(sr - c)}</strong></div>
+    `,
+  };
+}
+
+function updatePosEditingBannerUi() {
+  const banner = document.getElementById('posEditingBanner');
+  const copyBtn = document.getElementById('posSaveCopyBtn');
+  const saveBtn = document.getElementById('posSavePendingBtn');
+  if (posOrderState.activeOrderId) {
+    if (banner) {
+      banner.classList.remove('hidden');
+      banner.innerHTML = `
+        <span>Editing Saved Order: <strong>${escPosHtml(posOrderState.activeOrderId)}</strong></span>
+        <span class="muted">Click Save Order to update it, or Save Copy / + New Order to start another.</span>
+      `;
+    }
+    if (copyBtn) copyBtn.classList.remove('hidden');
+    if (saveBtn) saveBtn.textContent = `💾 Update ${posOrderState.activeOrderId}`;
+  } else {
+    if (banner) banner.classList.add('hidden');
+    if (copyBtn) copyBtn.classList.add('hidden');
+    if (saveBtn) saveBtn.textContent = '💾 Save Order';
+  }
 }
 
 function renderPosCartList() {
@@ -24026,39 +24167,39 @@ function renderPosCartList() {
   const mobileCount = document.getElementById('posMobileCartCount');
   if (!listEl || !sumEl) return;
 
-  const totalUnits = posOrderState.cart.reduce((s, r) => s + getItemTotalPieces(r), 0);
-  const totalCost = posOrderState.cart.reduce((s, r) => s + getItemTotalPieces(r) * (Number(r.cost) || 0), 0);
-  const totalSrp = posOrderState.cart.reduce((s, r) => s + getItemTotalPieces(r) * (Number(r.srp) || 0), 0);
-  const grossMargin = totalSrp - totalCost;
-  if (mobileCount) mobileCount.textContent = String(totalUnits);
-  if (distBar) distBar.classList.toggle('hidden', posOrderState.distMode !== 'distributed');
-
-  sumEl.innerHTML = `
-    <div>Models: <strong>${posOrderState.cart.length}</strong></div>
-    <div>Total Pieces: <strong style="color:var(--gold-bright);">${fmtNum(totalUnits)} pcs</strong></div>
-    <div>Total Cost: <strong style="color:#93c5fd;">${fmtCurrency(totalCost)}</strong></div>
-    <div>Total SRP: <strong style="color:#fde047;">${fmtCurrency(totalSrp)}</strong></div>
-    <div>Est. GP: <strong style="color:${grossMargin >= 0 ? '#86efac' : '#fca5a5'};">${fmtCurrency(grossMargin)}</strong></div>
-  `;
+  updatePosEditingBannerUi();
+  const sumMeta = buildPosCartSummaryHtml(posOrderState.cart);
+  if (mobileCount) mobileCount.textContent = String(sumMeta.u);
+  if (distBar) {
+    distBar.classList.toggle('hidden', posOrderState.distMode !== 'distributed');
+    syncBranchTargetsUi('pos', posOrderState.selectedDistBranches);
+  }
+  sumEl.innerHTML = sumMeta.html;
 
   if (!posOrderState.cart.length) {
     listEl.innerHTML = `
       <div class="muted small" style="padding:26px 14px;text-align:center;">
-        Cart is empty.<br/>Tap any phone or accessory on the left (or use <strong>+ Custom Item</strong>) to start building your <strong>${escPosHtml(posOrderState.supplier)}</strong> order.
+        Cart is empty.<br/>Tap any phone or accessory on the left, use <strong>+ Custom Item</strong>, or open <strong>📂 Saved Orders</strong> above to load a previous order.
       </div>`;
     return;
   }
+
+  const selSet = new Set(posOrderState.selectedDistBranches || POS_BRANCH_IDS);
 
   listEl.innerHTML = posOrderState.cart
     .map((row, idx) => {
       const pcs = getItemTotalPieces(row);
       const bq = row.branchQtys || { 'br-molave': pcs, 'br-tambulig': 0, 'br-bonifacio': 0 };
       const unitMargin = (Number(row.srp) || 0) - (Number(row.cost) || 0);
-      const costChips = [];
-      if (row.costAk > 0) costChips.push(['A&K', row.costAk]);
-      if (row.costOnline > 0) costChips.push(['Online', row.costOnline]);
-      if (row.costWeb > 0) costChips.push(['Web', row.costWeb]);
-      if (row.costAb > 0) costChips.push(['AB Main', row.costAb]);
+      const rowSup = row.supplier || 'A&K';
+      const isEditingCosts = posOrderState.editingCostUid === row.uid;
+
+      const supChipData = [
+        { key: 'ak', label: 'A&K', val: Number(row.costAk) || 0 },
+        { key: 'online', label: 'Online', val: Number(row.costOnline) || 0 },
+        { key: 'ab', label: 'AB Main', val: Number(row.costAb) || 0 },
+      ];
+      const webCost = Number(row.costWeb) || 0;
 
       const qtyControlHtml =
         posOrderState.distMode === 'single'
@@ -24071,17 +24212,44 @@ function renderPosCartList() {
           `
           : `
             <div class="pos-branch-splits">
-              <label class="pos-br-box"><span>MOL</span><input type="number" class="pos-br-qty" data-idx="${idx}" data-bid="br-molave" min="0" step="1" value="${bq['br-molave'] || 0}" /></label>
-              <label class="pos-br-box"><span>TAM</span><input type="number" class="pos-br-qty" data-idx="${idx}" data-bid="br-tambulig" min="0" step="1" value="${bq['br-tambulig'] || 0}" /></label>
-              <label class="pos-br-box"><span>BON</span><input type="number" class="pos-br-qty" data-idx="${idx}" data-bid="br-bonifacio" min="0" step="1" value="${bq['br-bonifacio'] || 0}" /></label>
+              <label class="pos-br-box ${selSet.has('br-molave') ? '' : 'off-branch'}"><span>MOL</span><input type="number" class="pos-br-qty" data-idx="${idx}" data-bid="br-molave" min="0" step="1" value="${bq['br-molave'] || 0}" /></label>
+              <label class="pos-br-box ${selSet.has('br-tambulig') ? '' : 'off-branch'}"><span>TAM</span><input type="number" class="pos-br-qty" data-idx="${idx}" data-bid="br-tambulig" min="0" step="1" value="${bq['br-tambulig'] || 0}" /></label>
+              <label class="pos-br-box ${selSet.has('br-bonifacio') ? '' : 'off-branch'}"><span>BON</span><input type="number" class="pos-br-qty" data-idx="${idx}" data-bid="br-bonifacio" min="0" step="1" value="${bq['br-bonifacio'] || 0}" /></label>
             </div>
           `;
+
+      const editDrawerHtml = isEditingCosts
+        ? `
+          <div class="pos-cost-edit-drawer" data-idx="${idx}">
+            <label class="pos-cost-edit-field">
+              <span>A&amp;K Cost ₱</span>
+              <input type="number" class="pos-edit-sup-inp" data-idx="${idx}" data-supkey="ak" min="0" step="0.01" value="${Number(row.costAk) || ''}" placeholder="0" />
+            </label>
+            <label class="pos-cost-edit-field">
+              <span>Online Cost ₱</span>
+              <input type="number" class="pos-edit-sup-inp" data-idx="${idx}" data-supkey="online" min="0" step="0.01" value="${Number(row.costOnline) || ''}" placeholder="0" />
+            </label>
+            <label class="pos-cost-edit-field">
+              <span>AB Main Cost ₱</span>
+              <input type="number" class="pos-edit-sup-inp" data-idx="${idx}" data-supkey="ab" min="0" step="0.01" value="${Number(row.costAb) || ''}" placeholder="0" />
+            </label>
+            <button type="button" class="pos-save-sup-costs-btn" data-idx="${idx}" style="background:#15803d;color:#fff;border-color:#22c55e;min-height:28px;padding:4px 10px;font-size:11px;font-weight:700;">✓ Save</button>
+            <button type="button" class="secondary pos-cancel-sup-costs-btn" data-idx="${idx}" style="min-height:28px;padding:4px 8px;font-size:11px;">✕</button>
+          </div>
+        `
+        : '';
+
+      const supColor = rowSup === 'Online Purchase' ? '#0e7490;color:#cffafe;border-color:#22d3ee' : rowSup === 'AB Main Supplier' ? '#166534;color:#dcfce7;border-color:#4ade80' : '#78350f;color:#fef08a;border-color:#eab308';
 
       return `
         <div class="pos-cart-item" data-idx="${idx}">
           <div class="pos-cart-item-head">
             <input type="text" class="pos-cart-name-inp" data-idx="${idx}" value="${escPosHtml(row.displayName)}" />
-            <span class="badge" style="font-size:10px;background:#0f172a;color:#93c5fd;">${escPosHtml(row.costSource || 'Cost')}</span>
+            <select class="pos-row-sup-sel" data-idx="${idx}" title="Supplier for this line item" style="min-height:25px;padding:2px 6px;font-size:10.5px;font-weight:800;border-radius:999px;background:${supColor};width:auto;">
+              <option value="A&amp;K" ${rowSup === 'A&K' ? 'selected' : ''}>A&amp;K</option>
+              <option value="Online Purchase" ${rowSup === 'Online Purchase' ? 'selected' : ''}>Online Purchase</option>
+              <option value="AB Main Supplier" ${rowSup === 'AB Main Supplier' ? 'selected' : ''}>AB Main</option>
+            </select>
             <button type="button" class="secondary pos-cart-del" data-idx="${idx}" style="padding:2px 7px;min-height:26px;color:#fca5a5;">✕</button>
           </div>
           <div class="pos-cart-fields">
@@ -24090,9 +24258,20 @@ function renderPosCartList() {
               ${qtyControlHtml}
             </div>
             <div class="pos-money-col">
-              <label><span>COST ₱</span><span style="color:#86efac;">${row.srp > 0 ? `${unitMargin >= 0 ? '+' : ''}₱${fmtNum(Math.round(unitMargin))}` : ''}</span></label>
+              <label><span>COST ₱ (${escPosHtml(rowSup === 'Online Purchase' ? 'Online' : rowSup === 'AB Main Supplier' ? 'AB' : 'A&K')})</span><span style="color:#86efac;">${row.srp > 0 ? `${unitMargin >= 0 ? '+' : ''}₱${fmtNum(Math.round(unitMargin))}` : ''}</span></label>
               <input type="number" class="pos-cost-inp" data-idx="${idx}" min="0" step="0.01" value="${Number(row.cost) || ''}" placeholder="0.00" />
-              ${costChips.length ? `<div class="pos-cost-chips">${costChips.map(([lbl, val]) => `<button type="button" class="pos-cost-chip" data-idx="${idx}" data-val="${val}">${lbl}: ₱${fmtNum(val)}</button>`).join('')}</div>` : ''}
+              <div class="pos-cost-chips">
+                ${supChipData
+                  .filter((c) => c.val > 0)
+                  .map(
+                    (c) =>
+                      `<button type="button" class="pos-cost-chip ${isEditingCosts && posOrderState.editingFocusSupplier === c.key ? 'active-edit' : ''}" data-idx="${idx}" data-val="${c.val}" data-supkey="${c.key}" title="Click to apply ₱${fmtNum(c.val)} & edit saved ${c.label} price">${c.label}: ₱${fmtNum(c.val)} ✎</button>`
+                  )
+                  .join('')}
+                ${webCost > 0 ? `<button type="button" class="pos-cost-chip" data-idx="${idx}" data-val="${webCost}" data-supkey="web" title="Apply Web AB FIFO cost">Web: ₱${fmtNum(webCost)}</button>` : ''}
+                <button type="button" class="pos-cost-chip" data-idx="${idx}" data-val="" data-supkey="ak" title="Edit or add A&K / Online / AB Main saved costs">✎ Edit Costs</button>
+              </div>
+              ${editDrawerHtml}
             </div>
             <div class="pos-money-col">
               <label><span>SRP ₱</span><span>${row.webSrp > 0 && Number(row.srp) !== Number(row.webSrp) ? `Web: ₱${fmtNum(row.webSrp)}` : 'Web AB'}</span></label>
@@ -24114,18 +24293,32 @@ function renderPosCartList() {
   });
 
   const updateRowSummaryLive = () => {
-    const u = posOrderState.cart.reduce((s, r) => s + getItemTotalPieces(r), 0);
-    const c = posOrderState.cart.reduce((s, r) => s + getItemTotalPieces(r) * (Number(r.cost) || 0), 0);
-    const sr = posOrderState.cart.reduce((s, r) => s + getItemTotalPieces(r) * (Number(r.srp) || 0), 0);
-    if (mobileCount) mobileCount.textContent = String(u);
-    sumEl.innerHTML = `
-      <div>Models: <strong>${posOrderState.cart.length}</strong></div>
-      <div>Total Pieces: <strong style="color:var(--gold-bright);">${fmtNum(u)} pcs</strong></div>
-      <div>Total Cost: <strong style="color:#93c5fd;">${fmtCurrency(c)}</strong></div>
-      <div>Total SRP: <strong style="color:#fde047;">${fmtCurrency(sr)}</strong></div>
-      <div>Est. GP: <strong style="color:${sr - c >= 0 ? '#86efac' : '#fca5a5'};">${fmtCurrency(sr - c)}</strong></div>
-    `;
+    const meta = buildPosCartSummaryHtml(posOrderState.cart);
+    if (mobileCount) mobileCount.textContent = String(meta.u);
+    sumEl.innerHTML = meta.html;
   };
+
+  listEl.querySelectorAll('.pos-row-sup-sel').forEach((sel) => {
+    sel.addEventListener('change', () => {
+      const r = posOrderState.cart[Number(sel.dataset.idx)];
+      if (!r) return;
+      const nextSup = sel.value || 'A&K';
+      r.supplier = nextSup;
+      if (r.costSource !== 'Edited') {
+        const sug = suggestPosPricing(
+          { base_price: r.srp, cost_ak: r.costAk, cost_online: r.costOnline, cost_ab: r.costAb, cost_price: r.costWeb },
+          nextSup
+        );
+        if (sug.cost > 0) {
+          r.cost = sug.cost;
+          r.costSource = sug.costSource;
+        }
+      }
+      persistPosDraft();
+      renderPosCartList();
+      renderPosCatalogList();
+    });
+  });
 
   listEl.querySelectorAll('.pos-qty-dec').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -24204,11 +24397,88 @@ function renderPosCartList() {
 
   listEl.querySelectorAll('.pos-cost-chip').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const r = posOrderState.cart[Number(btn.dataset.idx)];
+      const idx = Number(btn.dataset.idx);
+      const r = posOrderState.cart[idx];
       if (!r) return;
-      r.cost = Math.max(0, Number(btn.dataset.val) || 0);
-      r.costSource = btn.textContent.split(':')[0];
+      const supKey = btn.dataset.supkey || '';
+      const rawVal = Number(btn.dataset.val) || 0;
+      if (rawVal > 0) {
+        r.cost = rawVal;
+        r.costSource = btn.textContent.split(':')[0];
+      }
+      if (supKey === 'web') {
+        persistPosDraft();
+        renderPosCartList();
+        return;
+      }
+      const sameRowAlreadyFocused = posOrderState.editingCostUid === r.uid && posOrderState.editingFocusSupplier === supKey && rawVal === 0;
+      posOrderState.editingCostUid = sameRowAlreadyFocused ? null : r.uid;
+      posOrderState.editingFocusSupplier = supKey || 'ak';
       persistPosDraft();
+      renderPosCartList();
+      if (posOrderState.editingCostUid === r.uid) {
+        setTimeout(() => {
+          const focusEl = listEl.querySelector(`.pos-edit-sup-inp[data-idx="${idx}"][data-supkey="${posOrderState.editingFocusSupplier}"]`);
+          focusEl?.focus();
+          focusEl?.select?.();
+        }, 15);
+      }
+    });
+  });
+
+  const saveInlineSupplierEdit = async (idx) => {
+    const r = posOrderState.cart[idx];
+    if (!r) return;
+    const akVal = Math.max(0, Number(listEl.querySelector(`.pos-edit-sup-inp[data-idx="${idx}"][data-supkey="ak"]`)?.value) || 0);
+    const onVal = Math.max(0, Number(listEl.querySelector(`.pos-edit-sup-inp[data-idx="${idx}"][data-supkey="online"]`)?.value) || 0);
+    const abVal = Math.max(0, Number(listEl.querySelector(`.pos-edit-sup-inp[data-idx="${idx}"][data-supkey="ab"]`)?.value) || 0);
+    r.costAk = akVal;
+    r.costOnline = onVal;
+    r.costAb = abVal;
+
+    const rowSup = r.supplier || 'A&K';
+    if (rowSup === 'A&K' && akVal > 0) { r.cost = akVal; r.costSource = 'Hist. A&K'; }
+    else if (rowSup === 'Online Purchase' && onVal > 0) { r.cost = onVal; r.costSource = 'Hist. Online'; }
+    else if (rowSup === 'AB Main Supplier' && abVal > 0) { r.cost = abVal; r.costSource = 'Hist. AB Main'; }
+
+    if (r._isCustom || String(r.productId || '').startsWith('custom::')) {
+      saveCustomPosHistoryEntry({ name: r.displayName, srp: r.srp, costAk: akVal, costOnline: onVal, costAb: abVal });
+    } else if (r.productId) {
+      const invItem = (state.inventory?.items || []).find((i) => i.id === r.productId);
+      if (invItem) {
+        if (akVal > 0) invItem.cost_ak = akVal;
+        if (onVal > 0) invItem.cost_online = onVal;
+        if (abVal > 0) invItem.cost_ab = abVal;
+      }
+      await saveProductSupplierCosts(r.productId, {
+        ...(akVal > 0 ? { costAk: akVal } : {}),
+        ...(onVal > 0 ? { costOnline: onVal } : {}),
+        ...(abVal > 0 ? { costAb: abVal } : {}),
+      }).catch(() => null);
+    }
+
+    posOrderState.editingCostUid = null;
+    persistPosDraft();
+    renderPosCartList();
+    renderPosCatalogList();
+    const msgEl = document.getElementById('posCartMsg');
+    if (msgEl) msgEl.innerHTML = `<span style="color:#86efac;">✓ Updated saved supplier costs for ${escPosHtml(r.displayName)}.</span>`;
+  };
+
+  listEl.querySelectorAll('.pos-save-sup-costs-btn').forEach((btn) => {
+    btn.addEventListener('click', () => saveInlineSupplierEdit(Number(btn.dataset.idx)));
+  });
+  listEl.querySelectorAll('.pos-edit-sup-inp').forEach((inp) => {
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveInlineSupplierEdit(Number(inp.dataset.idx));
+      }
+    });
+  });
+  listEl.querySelectorAll('.pos-cancel-sup-costs-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      posOrderState.editingCostUid = null;
       renderPosCartList();
     });
   });
@@ -24223,20 +24493,23 @@ function renderPosCartList() {
   });
 }
 
-async function syncPosEditedCostsToCatalog(cartItems, supplierName) {
+async function syncPosEditedCostsToCatalog(cartItems) {
   const shouldRemember = Boolean(document.getElementById('posAutoSaveCostsChk')?.checked);
   if (!shouldRemember) return;
-  const sup = supplierName || posOrderState.supplier;
-  const keyField = sup === 'Online Purchase' ? 'cost_online' : sup === 'AB Main Supplier' ? 'cost_ab' : 'cost_ak';
-  const patchKey = sup === 'Online Purchase' ? 'costOnline' : sup === 'AB Main Supplier' ? 'costAb' : 'costAk';
 
   for (const row of cartItems) {
     const cost = Number(row.cost) || 0;
+    const sup = row.supplier || posOrderState.supplier || 'A&K';
+    const keyField = sup === 'Online Purchase' ? 'cost_online' : sup === 'AB Main Supplier' ? 'cost_ab' : 'cost_ak';
+    const patchKey = sup === 'Online Purchase' ? 'costOnline' : sup === 'AB Main Supplier' ? 'costAb' : 'costAk';
+
     if (row._isCustom || String(row.productId || '').startsWith('custom::')) {
       saveCustomPosHistoryEntry({
         name: row.displayName,
         srp: Number(row.srp) || 0,
-        [patchKey]: cost,
+        costAk: sup === 'A&K' && cost > 0 ? cost : (Number(row.costAk) || 0),
+        costOnline: sup === 'Online Purchase' && cost > 0 ? cost : (Number(row.costOnline) || 0),
+        costAb: sup === 'AB Main Supplier' && cost > 0 ? cost : (Number(row.costAb) || 0),
       });
       continue;
     }
@@ -24249,7 +24522,181 @@ async function syncPosEditedCostsToCatalog(cartItems, supplierName) {
   }
 }
 
-async function savePosCartAsPendingOrder() {
+async function syncPosSavedOrdersToCloud(orders) {
+  try {
+    if (typeof putWorkerState === 'function') {
+      const topOrders = (orders || [])
+        .filter((o) => !String(o.id || '').startsWith('PO-AB-'))
+        .slice(0, 60);
+      await putWorkerState('pos_saved_orders', { updatedAt: new Date().toISOString(), orders: topOrders });
+    }
+  } catch {}
+}
+
+async function getMergedPosSavedOrders(forceRemote = false) {
+  const byId = new Map();
+  for (const o of state.savedOrders || []) {
+    if (o?.id) byId.set(o.id, o);
+  }
+  for (const o of getLocalSavedOrders()) {
+    if (o?.id && (!byId.has(o.id) || String(o.updatedAt || '') > String(byId.get(o.id)?.updatedAt || ''))) {
+      byId.set(o.id, o);
+    }
+  }
+  try {
+    if (typeof fetchWorkerState === 'function') {
+      const rem = await fetchWorkerState('pos_saved_orders', forceRemote).catch(() => null);
+      for (const o of rem?.orders || []) {
+        if (o?.id && (!byId.has(o.id) || String(o.updatedAt || '') > String(byId.get(o.id)?.updatedAt || ''))) {
+          byId.set(o.id, o);
+        }
+      }
+    }
+  } catch {}
+  return [...byId.values()].sort((a, b) =>
+    String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+  );
+}
+
+async function renderPosSavedDrawer(forceRemote = false) {
+  const listEl = document.getElementById('posSavedDrawerList');
+  if (!listEl) return;
+  listEl.innerHTML = '<div class="muted small" style="padding:10px;">Loading saved POS &amp; supplier orders...</div>';
+  const all = await getMergedPosSavedOrders(forceRemote);
+  const q = String(document.getElementById('posSavedSearchInp')?.value || '').trim().toLowerCase();
+  const filtered = all.filter((o) => {
+    if (!q) return true;
+    const hay = `${o.id || ''} ${o.title || ''} ${o.notes || ''} ${o.supplierFilter || ''}`.toLowerCase();
+    return q.split(/\s+/).every((t) => hay.includes(t));
+  });
+
+  if (!filtered.length) {
+    listEl.innerHTML = '<div class="muted small" style="padding:10px;">No saved orders found matching your search.</div>';
+    return;
+  }
+
+  listEl.innerHTML = filtered
+    .slice(0, 40)
+    .map((o) => {
+      const m = computeOrderSummaryMetrics(o.items, o.status);
+      const dt = String(o.updatedAt || o.createdAt || '').slice(0, 10);
+      return `
+        <div class="pos-saved-row">
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:12px;font-weight:700;color:#f8fafc;">${escPosHtml(o.title || o.id)} <span class="badge" style="font-size:9.5px;background:#1e293b;color:#93c5fd;">${escPosHtml(o.id)}</span></div>
+            <div class="small muted">${escPosHtml(dt)} · ${fmtNum(m.approvedUnits)} pcs · ${fmtCurrency(m.approvedTotal)}${o.notes ? ` · ${escPosHtml(o.notes)}` : ''}</div>
+          </div>
+          <div class="pos-saved-row-actions">
+            <button type="button" class="pos-sv-open" data-id="${escPosHtml(o.id)}" style="background:#1d4ed8;color:#fff;border-color:#60a5fa;">📂 Open</button>
+            <button type="button" class="secondary pos-sv-clone" data-id="${escPosHtml(o.id)}">📋 Clone</button>
+            <button type="button" class="secondary pos-sv-png" data-id="${escPosHtml(o.id)}" style="background:#0f766e;color:#fff;border-color:#14b8a6;">🖼️ PNG</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  listEl.querySelectorAll('.pos-sv-open').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ord = filtered.find((x) => x.id === btn.dataset.id);
+      if (!ord) return;
+      openOrderInPosModal(ord, { asClone: false });
+      document.getElementById('posSavedDrawer')?.classList.add('hidden');
+    });
+  });
+  listEl.querySelectorAll('.pos-sv-clone').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ord = filtered.find((x) => x.id === btn.dataset.id);
+      if (!ord) return;
+      openOrderInPosModal(ord, { asClone: true });
+      document.getElementById('posSavedDrawer')?.classList.add('hidden');
+    });
+  });
+  listEl.querySelectorAll('.pos-sv-png').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ord = filtered.find((x) => x.id === btn.dataset.id);
+      if (!ord) return;
+      openSystemInputPreviewFromOrder(ord);
+    });
+  });
+}
+
+function openOrderInPosModal(order, { asClone = false } = {}) {
+  if (!order) return;
+  const itemsById = new Map((state.inventory?.items || []).map((p) => [p.id, p]));
+  const rowMap = new Map();
+  const seenBranches = new Set();
+  const seenSups = new Set();
+
+  for (const r of order.items || []) {
+    if (r.approved === false) continue;
+    const qty = Math.max(0, Math.round(Number(r.qty) || 0));
+    if (qty <= 0) continue;
+    const prod = itemsById.get(r.productId);
+    const displayName = String(r.displayModel || r.displayName || r.model || prod?.name || 'Item').trim();
+    const sup = r.supplier || 'A&K';
+    seenSups.add(sup);
+    const cost = Math.max(0, Number(r.unitCost ?? r.cost) || 0);
+    const srp = Math.max(0, Number(r.srp ?? prod?.base_price) || 0);
+    const bid = POS_BRANCH_LABELS[r.branchId]
+      ? r.branchId
+      : Object.entries(POS_BRANCH_NAMES).find(([, nm]) => nm.toLowerCase() === String(r.branchName || '').toLowerCase())?.[0] || 'br-molave';
+    seenBranches.add(bid);
+
+    const k = `${r.productId || displayName}::${sup}::${cost.toFixed(2)}::${srp.toFixed(2)}`;
+    if (!rowMap.has(k)) {
+      const pricing = suggestPosPricing(prod || { base_price: srp }, sup);
+      rowMap.set(k, {
+        uid: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        productId: r.productId || `custom::${displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        displayName,
+        brand: r.brand || prod?.brand || '',
+        model: r.model || prod?.model || displayName,
+        sku: r.sku || prod?.website_codes || prod?.sku || '',
+        productType: prod?.product_type || (r.tierKey === 'ACCESSORY' ? 'Accessories' : 'Cellphones'),
+        supplier: sup,
+        _isCustom: !prod,
+        qty: 0,
+        branchQtys: { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 },
+        cost,
+        costSource: cost > 0 ? 'Saved Order' : pricing.costSource,
+        costAk: sup === 'A&K' && cost > 0 ? cost : pricing.costAk,
+        costOnline: sup === 'Online Purchase' && cost > 0 ? cost : pricing.costOnline,
+        costAb: sup === 'AB Main Supplier' && cost > 0 ? cost : pricing.costAb,
+        costWeb: pricing.costWeb,
+        srp: srp || pricing.srp,
+        webSrp: pricing.srp || srp,
+      });
+    }
+    const entry = rowMap.get(k);
+    entry.branchQtys[bid] = (entry.branchQtys[bid] || 0) + qty;
+    entry.qty = getItemTotalPieces(entry);
+  }
+
+  const branchArr = POS_BRANCH_IDS.filter((b) => seenBranches.has(b));
+  posOrderState._restored = true;
+  posOrderState.cart = [...rowMap.values()];
+  posOrderState.activeOrderId = asClone ? null : order.id;
+  posOrderState.distMode = branchArr.length > 1 ? 'distributed' : 'single';
+  posOrderState.singleBranchId = branchArr[0] || 'br-molave';
+  posOrderState.selectedDistBranches = branchArr.length >= 2 ? branchArr : [...POS_BRANCH_IDS];
+  posOrderState.supplier = seenSups.size === 1 ? [...seenSups][0] : 'A&K';
+  posOrderState.orderTitle = asClone ? `${order.title || order.id} (Copy)` : (order.title || '');
+  posOrderState.editingCostUid = null;
+  persistPosDraft();
+
+  const titleEl = document.getElementById('posOrderTitleInput');
+  if (titleEl) titleEl.value = posOrderState.orderTitle;
+  openPosOrderModal();
+  const msgEl = document.getElementById('posCartMsg');
+  if (msgEl) {
+    msgEl.innerHTML = asClone
+      ? `<span style="color:#fde047;">✓ Cloned items from ${escPosHtml(order.id)} into a new order draft.</span>`
+      : `<span style="color:#93c5fd;">✓ Loaded saved order ${escPosHtml(order.id)} for editing or regenerating PNG sheets.</span>`;
+  }
+}
+
+async function savePosCartAsPendingOrder({ asCopy = false } = {}) {
   const msgEl = document.getElementById('posCartMsg');
   const activeRows = posOrderState.cart.filter((r) => getItemTotalPieces(r) > 0);
   if (!activeRows.length) {
@@ -24257,13 +24704,17 @@ async function savePosCartAsPendingOrder() {
     return null;
   }
 
-  const btn = document.getElementById('posSavePendingBtn');
+  const btn = document.getElementById(asCopy ? 'posSaveCopyBtn' : 'posSavePendingBtn');
+  const origTxt = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
   try {
-    await syncPosEditedCostsToCatalog(activeRows, posOrderState.supplier);
+    await syncPosEditedCostsToCatalog(activeRows);
 
     const itemsPayload = [];
+    const supTotals = new Map();
     for (const r of activeRows) {
+      const sup = r.supplier || posOrderState.supplier || 'A&K';
+      const supSlug = sup === 'Online Purchase' ? 'online' : sup === 'AB Main Supplier' ? 'ab' : 'ak';
       const pcsMap =
         posOrderState.distMode === 'single'
           ? { [posOrderState.singleBranchId || 'br-molave']: getItemTotalPieces(r) }
@@ -24272,8 +24723,10 @@ async function savePosCartAsPendingOrder() {
         const q = Math.max(0, Math.round(Number(pcsMap[bid]) || 0));
         if (q <= 0) continue;
         const bName = POS_BRANCH_NAMES[bid] || 'Molave';
+        const lineCost = Number(r.cost) || 0;
+        supTotals.set(sup, (supTotals.get(sup) || 0) + q * lineCost);
         itemsPayload.push({
-          key: `${r.productId || r.displayName}::${bid}`,
+          key: `${r.productId || r.displayName}::${bid}::${supSlug}`,
           productId: r.productId || '',
           brand: r.brand || '',
           model: r.model || r.displayName,
@@ -24281,7 +24734,7 @@ async function savePosCartAsPendingOrder() {
           sku: r.sku || '',
           branchId: bid,
           branchName: bName,
-          supplier: posOrderState.supplier || 'A&K',
+          supplier: sup,
           tierKey: r.productType === 'Cellphones' ? 'CORE' : 'ACCESSORY',
           tierLabel: r.productType === 'Cellphones' ? 'Cellphone' : 'Accessory',
           avail: 0,
@@ -24289,12 +24742,12 @@ async function savePosCartAsPendingOrder() {
           storewideDemand90: 0,
           requestedQty: q,
           qty: q,
-          requestedCost: Number(r.cost) || 0,
-          unitCost: Number(r.cost) || 0,
+          requestedCost: lineCost,
+          unitCost: lineCost,
           srp: Number(r.srp) || 0,
           approved: true,
           receivedQty: null,
-          receivedCost: Number(r.cost) || 0,
+          receivedCost: lineCost,
           receivedDate: '',
           abDeliveryNo: '',
           abReportedQty: null,
@@ -24303,53 +24756,88 @@ async function savePosCartAsPendingOrder() {
       }
     }
 
-    const supFilter = posOrderState.supplier === 'Online Purchase' ? 'ONLINE' : posOrderState.supplier === 'AB Main Supplier' ? 'AB' : 'AK';
+    const distinctSups = [...supTotals.keys()];
+    const supFilter =
+      distinctSups.length > 1
+        ? 'MIXED'
+        : distinctSups[0] === 'Online Purchase'
+          ? 'ONLINE'
+          : distinctSups[0] === 'AB Main Supplier'
+            ? 'AB'
+            : 'AK';
+    const supNoteText = distinctSups
+      .map((s) => `${s === 'Online Purchase' ? 'Online' : s === 'AB Main Supplier' ? 'AB Main' : 'A&K'}: ${fmtCurrency(supTotals.get(s))}`)
+      .join(' | ');
+    const branchLabelNote =
+      posOrderState.distMode === 'single'
+        ? POS_BRANCH_NAMES[posOrderState.singleBranchId]
+        : (posOrderState.selectedDistBranches || POS_BRANCH_IDS).map((id) => POS_BRANCH_NAMES[id]).join(' + ');
+
     const titleInp = (document.getElementById('posOrderTitleInput')?.value || '').trim();
     const title =
       titleInp ||
-      `${posOrderState.supplier} • ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
+      `${distinctSups.length > 1 ? 'A&K + Online' : (distinctSups[0] || posOrderState.supplier)} • ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
+    const isUpdating = Boolean(posOrderState.activeOrderId && !asCopy);
 
-    let createdOrder = null;
+    let savedOrder = null;
     if (IS_STATIC_GH) {
       const now = new Date().toISOString();
       const dayTag = now.slice(0, 10).replace(/-/g, '');
       const all = getLocalSavedOrders();
+      const existingIdx = isUpdating ? all.findIndex((o) => o.id === posOrderState.activeOrderId) : -1;
       const phCnt = all.filter((o) => String(o.id || '').startsWith(`PO-PH-${dayTag}-`)).length;
-      const id = `PO-PH-${dayTag}-${String(phCnt + 1).padStart(2, '0')}`;
-      createdOrder = {
+      const id = existingIdx >= 0 ? posOrderState.activeOrderId : `PO-PH-${dayTag}-${String(phCnt + 1).padStart(2, '0')}`;
+      savedOrder = {
         id,
         title,
-        status: 'Sent to Supplier',
+        status: existingIdx >= 0 ? (all[existingIdx].status || 'Sent to Supplier') : 'Sent to Supplier',
         supplierFilter: supFilter,
-        notes: `POS ${posOrderState.supplier} order (${posOrderState.distMode === 'single' ? POS_BRANCH_NAMES[posOrderState.singleBranchId] : 'Distributed'})`,
-        expectedDate: '',
-        abDeliveryRefs: '',
+        notes: `${branchLabelNote} (${supNoteText})`,
+        expectedDate: existingIdx >= 0 ? (all[existingIdx].expectedDate || '') : '',
+        abDeliveryRefs: existingIdx >= 0 ? (all[existingIdx].abDeliveryRefs || '') : '',
         items: itemsPayload,
         ...computeOrderSummaryMetrics(itemsPayload, 'Sent to Supplier'),
-        createdAt: now,
+        createdAt: existingIdx >= 0 ? (all[existingIdx].createdAt || now) : now,
         updatedAt: now,
       };
-      all.unshift(createdOrder);
+      if (existingIdx >= 0) all[existingIdx] = savedOrder;
+      else all.unshift(savedOrder);
       setLocalSavedOrders(all);
       state.savedOrders = all;
+      syncPosSavedOrdersToCloud(all).catch(() => {});
+    } else if (isUpdating) {
+      const res = await api(`/api/purchase-orders/${encodeURIComponent(posOrderState.activeOrderId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title, status: 'Sent to Supplier', notes: `${branchLabelNote} (${supNoteText})`, items: itemsPayload }),
+      });
+      savedOrder = res?.order || null;
+      await loadSavedPurchaseOrders();
     } else {
       const res = await api('/api/purchase-orders', {
         method: 'POST',
-        body: JSON.stringify({ title, status: 'Sent to Supplier', supplierFilter: supFilter, notes: '', items: itemsPayload }),
+        body: JSON.stringify({ title, status: 'Sent to Supplier', supplierFilter: supFilter, notes: `${branchLabelNote} (${supNoteText})`, items: itemsPayload }),
       });
-      createdOrder = res?.order || null;
+      savedOrder = res?.order || null;
       await loadSavedPurchaseOrders();
     }
 
-    if (createdOrder) {
+    if (savedOrder) {
+      posOrderState.activeOrderId = savedOrder.id;
+      persistPosDraft();
+      updatePosEditingBannerUi();
       renderSavedOrdersPanel();
       buildRestockDraftPlan();
       renderRestockCards();
-      if (msgEl) msgEl.innerHTML = `<span style="color:#86efac;">✓ Saved Pending Order <strong>${escPosHtml(createdOrder.id)}</strong> &amp; remembered supplier costs!</span>`;
+      if (msgEl) {
+        msgEl.innerHTML = `<span style="color:#86efac;">✓ ${isUpdating ? 'Updated' : 'Saved'} Order <strong>${escPosHtml(savedOrder.id)}</strong> (${escPosHtml(supNoteText)}) — Ready anytime under 📂 Saved Orders!</span>`;
+      }
     }
-    return createdOrder;
+    return savedOrder;
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '💾 Save Pending Order'; }
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origTxt || (posOrderState.activeOrderId && !asCopy ? `💾 Update ${posOrderState.activeOrderId}` : '💾 Save Order');
+    }
   }
 }
 
@@ -24383,15 +24871,17 @@ function convertOrderRowsToSysInputItems(rows) {
     const displayName = String(r.displayModel || r.displayName || r.model || prod?.name || 'Item').trim();
     const cost = Math.max(0, Number(r.unitCost ?? r.cost) || 0);
     const srp = Math.max(0, Number(r.srp ?? prod?.base_price) || 0);
+    const sup = r.supplier || 'A&K';
     const bid = POS_BRANCH_LABELS[r.branchId]
       ? r.branchId
       : Object.entries(POS_BRANCH_NAMES).find(([, nm]) => nm.toLowerCase() === String(r.branchName || '').toLowerCase())?.[0] || 'br-molave';
-    const key = `${r.productId || displayName}::${cost.toFixed(2)}::${srp.toFixed(2)}`;
+    const key = `${r.productId || displayName}::${sup}::${cost.toFixed(2)}::${srp.toFixed(2)}`;
     if (!map.has(key)) {
       map.set(key, {
         uid: key,
         productId: r.productId || '',
         displayName,
+        supplier: sup,
         qty: 0,
         branchQtys: { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 },
         cost,
@@ -24412,15 +24902,19 @@ function openSystemInputPreviewFromPos() {
     if (msg) msg.textContent = 'Add at least 1 product to preview.';
     return;
   }
-  syncPosEditedCostsToCatalog(validRows, posOrderState.supplier).catch(() => {});
+  syncPosEditedCostsToCatalog(validRows).catch(() => {});
+  const distinctSups = [...new Set(validRows.map((r) => r.supplier || 'A&K'))];
   sysInputPreviewState.source = 'pos';
   sysInputPreviewState.distMode = posOrderState.distMode;
   sysInputPreviewState.singleBranchId = posOrderState.singleBranchId;
-  sysInputPreviewState.supplierLabel = posOrderState.supplier;
+  sysInputPreviewState.selectedDistBranches = [...(posOrderState.selectedDistBranches || POS_BRANCH_IDS)];
+  sysInputPreviewState.splitBySupplier = false;
+  sysInputPreviewState.supplierLabel = distinctSups.join(' + ');
   sysInputPreviewState.items = validRows.map((r) => ({
     uid: r.uid,
     productId: r.productId,
     displayName: r.displayName,
+    supplier: r.supplier || 'A&K',
     qty: getItemTotalPieces(r),
     branchQtys: {
       'br-molave': Number(r.branchQtys?.['br-molave']) || 0,
@@ -24447,10 +24941,12 @@ function openSystemInputPreviewFromOrder(overrideOrder = null) {
       if ((it.branchQtys[bid] || 0) > 0) activeBranches.add(bid);
     }
   }
-  const branchArr = [...activeBranches];
+  const branchArr = POS_BRANCH_IDS.filter((bid) => activeBranches.has(bid));
   sysInputPreviewState.source = 'reorder';
   sysInputPreviewState.distMode = branchArr.length > 1 ? 'distributed' : 'single';
   sysInputPreviewState.singleBranchId = branchArr[0] || 'br-molave';
+  sysInputPreviewState.selectedDistBranches = branchArr.length >= 2 ? branchArr : [...POS_BRANCH_IDS];
+  sysInputPreviewState.splitBySupplier = false;
   sysInputPreviewState.supplierLabel = order?.title || selected[0]?.supplier || 'Order';
   sysInputPreviewState.items = items;
   renderSystemInputPreviewModal();
@@ -24463,6 +24959,8 @@ function getComputedSystemInputSheets(branchFilterId = '') {
     distributionMode: sysInputPreviewState.distMode,
     targetBranchId: sysInputPreviewState.singleBranchId,
     branchOrder: branchFilterId ? [branchFilterId] : POS_BRANCH_IDS,
+    allowedBranchIds: branchFilterId ? [branchFilterId] : (sysInputPreviewState.selectedDistBranches || POS_BRANCH_IDS),
+    splitBySupplier: Boolean(sysInputPreviewState.splitBySupplier),
     branchLabels: POS_BRANCH_LABELS,
   };
   if (window.ABMathCore && typeof window.ABMathCore.buildSystemInputSheets === 'function') {
@@ -24543,14 +25041,15 @@ function renderSystemInputSheetHtml(sheet) {
 function renderSystemInputAllocTable() {
   const wrap = document.getElementById('sysInputAllocTableWrap');
   if (!wrap) return;
+  const selSet = new Set(sysInputPreviewState.selectedDistBranches || POS_BRANCH_IDS);
   wrap.innerHTML = `
     <table class="sysinput-alloc-table">
       <thead>
         <tr>
           <th>Model</th>
-          <th>MOLAVE</th>
-          <th>TAMBULIG</th>
-          <th>BONIFACIO</th>
+          <th class="${selSet.has('br-molave') ? '' : 'sysinput-col-off'}">MOLAVE</th>
+          <th class="${selSet.has('br-tambulig') ? '' : 'sysinput-col-off'}">TAMBULIG</th>
+          <th class="${selSet.has('br-bonifacio') ? '' : 'sysinput-col-off'}">BONIFACIO</th>
           <th>Total</th>
         </tr>
       </thead>
@@ -24562,9 +25061,9 @@ function renderSystemInputAllocTable() {
             return `
               <tr>
                 <td>${escPosHtml(it.displayName)}</td>
-                <td><input type="number" class="sysinput-alloc-inp" data-idx="${idx}" data-bid="br-molave" min="0" step="1" value="${bq['br-molave'] || 0}" /></td>
-                <td><input type="number" class="sysinput-alloc-inp" data-idx="${idx}" data-bid="br-tambulig" min="0" step="1" value="${bq['br-tambulig'] || 0}" /></td>
-                <td><input type="number" class="sysinput-alloc-inp" data-idx="${idx}" data-bid="br-bonifacio" min="0" step="1" value="${bq['br-bonifacio'] || 0}" /></td>
+                <td class="${selSet.has('br-molave') ? '' : 'sysinput-col-off'}"><input type="number" class="sysinput-alloc-inp" data-idx="${idx}" data-bid="br-molave" min="0" step="1" value="${bq['br-molave'] || 0}" /></td>
+                <td class="${selSet.has('br-tambulig') ? '' : 'sysinput-col-off'}"><input type="number" class="sysinput-alloc-inp" data-idx="${idx}" data-bid="br-tambulig" min="0" step="1" value="${bq['br-tambulig'] || 0}" /></td>
+                <td class="${selSet.has('br-bonifacio') ? '' : 'sysinput-col-off'}"><input type="number" class="sysinput-alloc-inp" data-idx="${idx}" data-bid="br-bonifacio" min="0" step="1" value="${bq['br-bonifacio'] || 0}" /></td>
                 <td class="sysinput-alloc-rowtot" data-idx="${idx}"><strong>${tot}</strong></td>
               </tr>`;
           })
@@ -24600,7 +25099,21 @@ function renderSystemInputSheetsStage() {
   const grandSrp = sheets.reduce((s, sh) => s + sh.totalSrpValue, 0);
 
   if (subEl) {
-    subEl.textContent = `${sysInputPreviewState.supplierLabel || 'Order'} • ${sheets.length} sheet(s) • ${grandPieces} pcs${sysInputPreviewState.includeCost ? ` • Cost ₱${fmtSheetMoney(grandCost)}` : ''} • SRP ₱${fmtSheetMoney(grandSrp)}`;
+    const supCostTotals = new Map();
+    for (const it of sysInputPreviewState.items || []) {
+      const sName = it.supplier || 'A&K';
+      const activeIds = sysInputPreviewState.distMode === 'single'
+        ? null
+        : (sysInputPreviewState.selectedDistBranches || POS_BRANCH_IDS);
+      const q = activeIds
+        ? activeIds.reduce((sum, bid) => sum + Math.max(0, Math.round(Number(it.branchQtys?.[bid]) || 0)), 0)
+        : getItemTotalPieces(it);
+      if (q > 0) supCostTotals.set(sName, (supCostTotals.get(sName) || 0) + q * (Number(it.cost) || 0));
+    }
+    const supText = supCostTotals.size > 1
+      ? ` (${[...supCostTotals.entries()].map(([k, v]) => `${k === 'Online Purchase' ? 'Online' : k === 'AB Main Supplier' ? 'AB' : k}: ₱${fmtSheetMoney(v)}`).join(' · ')})`
+      : '';
+    subEl.textContent = `${sysInputPreviewState.supplierLabel || 'Order'} • ${sheets.length} sheet(s) • ${grandPieces} pcs${sysInputPreviewState.includeCost ? ` • Cost ₱${fmtSheetMoney(grandCost)}${supText}` : ''} • SRP ₱${fmtSheetMoney(grandSrp)}`;
   }
 
   if (!sheets.length) {
@@ -24630,7 +25143,18 @@ function renderSystemInputPreviewModal() {
     brSel.classList.toggle('hidden', sysInputPreviewState.distMode !== 'single');
   }
   const allocBox = document.getElementById('sysInputAllocBox');
-  if (allocBox) allocBox.classList.toggle('hidden', sysInputPreviewState.distMode !== 'distributed');
+  if (allocBox) {
+    allocBox.classList.toggle('hidden', sysInputPreviewState.distMode !== 'distributed');
+    if (sysInputPreviewState.distMode === 'distributed') {
+      syncBranchTargetsUi('sysinput', sysInputPreviewState.selectedDistBranches);
+    }
+  }
+  const distinctSups = new Set((sysInputPreviewState.items || []).map((it) => it.supplier || 'A&K'));
+  const groupBlock = document.getElementById('sysInputGroupBlock');
+  if (groupBlock) groupBlock.classList.toggle('hidden', distinctSups.size <= 1);
+  document.querySelectorAll('#sysInputGroupTabs .sysinput-seg-btn').forEach((b) => {
+    b.classList.toggle('active', (b.dataset.supgroup === '1') === Boolean(sysInputPreviewState.splitBySupplier));
+  });
   const backBtn = document.getElementById('sysInputBackToPosBtn');
   if (backBtn) backBtn.classList.toggle('hidden', sysInputPreviewState.source !== 'pos');
   const msgEl = document.getElementById('sysInputStatusMsg');
@@ -24876,25 +25400,40 @@ document.getElementById('posOrderModal')?.addEventListener('click', (e) => {
 
 document.querySelectorAll('#posSupplierTabs .pos-pill').forEach((btn) => {
   btn.addEventListener('click', () => {
+    // Switching top Supplier only selects supplier for NEW items added next — preserves existing A&K / Online lines separately!
     const nextSup = btn.dataset.supplier || 'A&K';
     posOrderState.supplier = nextSup;
     document.querySelectorAll('#posSupplierTabs .pos-pill').forEach((b) => b.classList.toggle('active', b === btn));
-    for (const r of posOrderState.cart) {
-      if (r.costSource && r.costSource !== 'Edited' && r.costSource !== 'Custom Entry') {
-        const sug = suggestPosPricing(
-          { base_price: r.srp, cost_ak: r.costAk, cost_online: r.costOnline, cost_ab: r.costAb, cost_price: r.costWeb },
-          nextSup
-        );
-        if (sug.cost > 0) {
-          r.cost = sug.cost;
-          r.costSource = sug.costSource;
-        }
-      }
-    }
     persistPosDraft();
     renderPosCatalogList();
     renderPosCartList();
   });
+});
+
+document.getElementById('posOpenSavedBtn')?.addEventListener('click', () => {
+  const drawer = document.getElementById('posSavedDrawer');
+  if (!drawer) return;
+  const hidden = drawer.classList.toggle('hidden');
+  if (!hidden) renderPosSavedDrawer(false);
+});
+document.getElementById('posCloseSavedBtn')?.addEventListener('click', () => {
+  document.getElementById('posSavedDrawer')?.classList.add('hidden');
+});
+document.getElementById('posSavedSearchInp')?.addEventListener('input', () => renderPosSavedDrawer(false));
+
+document.getElementById('posNewOrderBtn')?.addEventListener('click', () => {
+  if (posOrderState.cart.length > 0 && !posOrderState.activeOrderId && !confirm('Start a new blank POS order (clears current unsaved cart)?')) return;
+  posOrderState.cart = [];
+  posOrderState.activeOrderId = null;
+  posOrderState.orderTitle = '';
+  posOrderState.editingCostUid = null;
+  const titleEl = document.getElementById('posOrderTitleInput');
+  if (titleEl) titleEl.value = '';
+  const msgEl = document.getElementById('posCartMsg');
+  if (msgEl) msgEl.textContent = 'Started a new blank order draft.';
+  persistPosDraft();
+  renderPosCatalogList();
+  renderPosCartList();
 });
 
 document.querySelectorAll('#posDistModeTabs .pos-pill').forEach((btn) => {
@@ -24904,13 +25443,39 @@ document.querySelectorAll('#posDistModeTabs .pos-pill').forEach((btn) => {
     document.querySelectorAll('#posDistModeTabs .pos-pill').forEach((b) => b.classList.toggle('active', b === btn));
     document.getElementById('posSingleBranchSel')?.classList.toggle('hidden', mode !== 'single');
     if (mode === 'distributed') {
+      const tgtBranches = posOrderState.selectedDistBranches?.length ? posOrderState.selectedDistBranches : POS_BRANCH_IDS;
       for (const r of posOrderState.cart) {
         if (!r.branchQtys || getItemTotalPieces(r) === 0) {
-          const bid = posOrderState.singleBranchId || 'br-molave';
+          const bid = tgtBranches.includes(posOrderState.singleBranchId) ? posOrderState.singleBranchId : tgtBranches[0];
           r.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, [bid]: r.qty || 0 };
         }
       }
     }
+    persistPosDraft();
+    renderPosCartList();
+  });
+});
+
+document.querySelectorAll('.pos-dist-br-chk').forEach((chk) => {
+  chk.addEventListener('change', () => {
+    const checked = POS_BRANCH_IDS.filter((bid) => document.querySelector(`.pos-dist-br-chk[value="${bid}"]`)?.checked);
+    if (!checked.length) {
+      chk.checked = true;
+      return;
+    }
+    posOrderState.selectedDistBranches = checked;
+    applySplitModeToItems(posOrderState.cart, 'demand', checked);
+    persistPosDraft();
+    renderPosCartList();
+  });
+});
+
+document.querySelectorAll('.pos-pair-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const list = String(btn.dataset.branches || '').split(',').filter((b) => POS_BRANCH_LABELS[b]);
+    if (!list.length) return;
+    posOrderState.selectedDistBranches = list;
+    applySplitModeToItems(posOrderState.cart, 'demand', list);
     persistPosDraft();
     renderPosCartList();
   });
@@ -24970,7 +25535,8 @@ document.getElementById('posCustomSrp')?.addEventListener('keydown', (e) => {
 });
 document.querySelectorAll('.pos-quick-split-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
-    applySplitModeToItems(posOrderState.cart, btn.dataset.mode);
+    const allowed = posOrderState.selectedDistBranches?.length ? posOrderState.selectedDistBranches : POS_BRANCH_IDS;
+    applySplitModeToItems(posOrderState.cart, btn.dataset.mode, allowed);
     persistPosDraft();
     renderPosCartList();
   });
@@ -24980,12 +25546,15 @@ document.getElementById('posClearCartBtn')?.addEventListener('click', () => {
   if (!posOrderState.cart.length) return;
   if (!confirm('Clear all items from the POS cart?')) return;
   posOrderState.cart = [];
+  posOrderState.activeOrderId = null;
+  posOrderState.editingCostUid = null;
   persistPosDraft();
   renderPosCatalogList();
   renderPosCartList();
 });
 
-document.getElementById('posSavePendingBtn')?.addEventListener('click', savePosCartAsPendingOrder);
+document.getElementById('posSavePendingBtn')?.addEventListener('click', () => savePosCartAsPendingOrder({ asCopy: false }));
+document.getElementById('posSaveCopyBtn')?.addEventListener('click', () => savePosCartAsPendingOrder({ asCopy: true }));
 document.getElementById('posOpenPreviewBtn')?.addEventListener('click', openSystemInputPreviewFromPos);
 
 document.getElementById('reorderSystemInputBtn')?.addEventListener('click', () => {
@@ -25008,6 +25577,12 @@ document.querySelectorAll('#sysInputCostTabs .sysinput-seg-btn').forEach((btn) =
     renderSystemInputPreviewModal();
   });
 });
+document.querySelectorAll('#sysInputGroupTabs .sysinput-seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    sysInputPreviewState.splitBySupplier = btn.dataset.supgroup === '1';
+    renderSystemInputPreviewModal();
+  });
+});
 document.querySelectorAll('#sysInputDistTabs .sysinput-seg-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     sysInputPreviewState.distMode = btn.dataset.dist === 'distributed' ? 'distributed' : 'single';
@@ -25018,9 +25593,35 @@ document.getElementById('sysInputSingleBranchSel')?.addEventListener('change', (
   sysInputPreviewState.singleBranchId = e.target.value || 'br-molave';
   renderSystemInputSheetsStage();
 });
+document.querySelectorAll('.sysinput-br-chk').forEach((chk) => {
+  chk.addEventListener('change', () => {
+    const checked = POS_BRANCH_IDS.filter((bid) => document.querySelector(`.sysinput-br-chk[value="${bid}"]`)?.checked);
+    if (!checked.length) {
+      chk.checked = true;
+      return;
+    }
+    sysInputPreviewState.selectedDistBranches = checked;
+    if (sysInputPreviewState.source === 'pos') posOrderState.selectedDistBranches = [...checked];
+    applySplitModeToItems(sysInputPreviewState.items, 'demand', checked);
+    syncSysInputBackToPosIfNeeded();
+    renderSystemInputPreviewModal();
+  });
+});
+document.querySelectorAll('#sysInputAllocBox [data-branch-set]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const list = String(btn.dataset.branchSet || '').split(',').filter((b) => POS_BRANCH_LABELS[b]);
+    if (!list.length) return;
+    sysInputPreviewState.selectedDistBranches = list;
+    if (sysInputPreviewState.source === 'pos') posOrderState.selectedDistBranches = [...list];
+    applySplitModeToItems(sysInputPreviewState.items, 'demand', list);
+    syncSysInputBackToPosIfNeeded();
+    renderSystemInputPreviewModal();
+  });
+});
 document.querySelectorAll('#sysInputAllocBox [data-split]').forEach((btn) => {
   btn.addEventListener('click', () => {
-    applySplitModeToItems(sysInputPreviewState.items, btn.dataset.split);
+    const allowed = sysInputPreviewState.selectedDistBranches?.length ? sysInputPreviewState.selectedDistBranches : POS_BRANCH_IDS;
+    applySplitModeToItems(sysInputPreviewState.items, btn.dataset.split, allowed);
     syncSysInputBackToPosIfNeeded();
     renderSystemInputPreviewModal();
   });

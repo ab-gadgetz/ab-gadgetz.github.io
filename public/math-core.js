@@ -190,12 +190,24 @@
       distributionMode = 'single',
       targetBranchId = 'br-molave',
       branchOrder = ['br-molave', 'br-tambulig', 'br-bonifacio'],
+      allowedBranchIds = null,
+      splitBySupplier = false,
       branchLabels = { 'br-molave': 'MOLAVE', 'br-tambulig': 'TAMBULIG', 'br-bonifacio': 'BONIFACIO' },
     } = options || {};
 
     const normBranchIds = Array.isArray(branchOrder) && branchOrder.length ? branchOrder : ['br-molave', 'br-tambulig', 'br-bonifacio'];
+    const allowedSet = Array.isArray(allowedBranchIds) && allowedBranchIds.length ? new Set(allowedBranchIds) : null;
+    const distBranchIds = allowedSet ? normBranchIds.filter((id) => allowedSet.has(id)) : normBranchIds;
     const labels = branchLabels || { 'br-molave': 'MOLAVE', 'br-tambulig': 'TAMBULIG', 'br-bonifacio': 'BONIFACIO' };
     const cleanItems = Array.isArray(items) ? items : [];
+
+    const normSupTag = (sup) => {
+      const s = String(sup || '').trim();
+      if (!s || /A&K|\bAK\b/i.test(s)) return 'A&K';
+      if (/ONLINE/i.test(s)) return 'ONLINE';
+      if (/AB\s*MAIN/i.test(s)) return 'AB MAIN';
+      return s.toUpperCase();
+    };
 
     const resolveTotalItemQty = (it) => {
       if (it?.branchQtys && typeof it.branchQtys === 'object' && Object.keys(it.branchQtys).length > 0) {
@@ -204,12 +216,10 @@
       return Math.max(0, Math.round(Number(it?.qty) || 0));
     };
 
-    const sheets = [];
-    if (distributionMode === 'single') {
-      const targetId = labels[targetBranchId] ? targetBranchId : normBranchIds[0];
+    const buildSheetRows = (subset, qtyGetter) => {
       const byRowKey = new Map();
-      for (const it of cleanItems) {
-        const qty = resolveTotalItemQty(it);
+      for (const it of subset) {
+        const qty = qtyGetter(it);
         if (qty <= 0) continue;
         const name = String(it.displayName || it.displayModel || it.model || it.name || 'Item').trim();
         const cost = Math.max(0, Number(it.cost ?? it.unitCost) || 0);
@@ -221,63 +231,69 @@
           byRowKey.set(rowKey, { name, pieces: qty, cost, srp, productId: it.productId || '' });
         }
       }
-      const rows = [...byRowKey.values()];
-      const totalPieces = rows.reduce((s, r) => s + r.pieces, 0);
-      const totalCostValue = rows.reduce((s, r) => s + r.pieces * r.cost, 0);
-      const totalSrpValue = rows.reduce((s, r) => s + r.pieces * r.srp, 0);
-      if (rows.length) {
-        sheets.push({
-          branchId: targetId,
-          branchLabel: labels[targetId] || targetId.toUpperCase(),
-          headerTitle: `FOR SYSTEM INPUT: ${labels[targetId] || targetId.toUpperCase()}`,
-          includeCost: Boolean(includeCost),
-          rows,
-          totalPieces,
-          totalCostValue,
-          totalSrpValue,
-        });
-      }
-      return sheets;
-    }
+      return [...byRowKey.values()];
+    };
 
-    for (const bid of normBranchIds) {
-      const byRowKey = new Map();
-      for (const it of cleanItems) {
-        let bQty = 0;
-        if (it?.branchQtys && typeof it.branchQtys === 'object' && Object.prototype.hasOwnProperty.call(it.branchQtys, bid)) {
-          bQty = Math.max(0, Math.round(Number(it.branchQtys[bid]) || 0));
-        } else if (String(it?.branchId || '') === bid) {
-          bQty = Math.max(0, Math.round(Number(it?.qty) || 0));
-        } else if (!it?.branchQtys && !it?.branchId && bid === targetBranchId) {
-          bQty = Math.max(0, Math.round(Number(it?.qty) || 0));
-        }
-        if (bQty <= 0) continue;
-        const name = String(it.displayName || it.displayModel || it.model || it.name || 'Item').trim();
-        const cost = Math.max(0, Number(it.cost ?? it.unitCost) || 0);
-        const srp = Math.max(0, Number(it.srp ?? it.base_price) || 0);
-        const rowKey = `${name.toLowerCase()}::${cost.toFixed(2)}::${srp.toFixed(2)}`;
-        if (byRowKey.has(rowKey)) {
-          byRowKey.get(rowKey).pieces += bQty;
-        } else {
-          byRowKey.set(rowKey, { name, pieces: bQty, cost, srp, productId: it.productId || '' });
-        }
-      }
-      const rows = [...byRowKey.values()];
-      if (!rows.length) continue;
+    const makeSheetObj = (bid, supTag, rows) => {
       const totalPieces = rows.reduce((s, r) => s + r.pieces, 0);
       const totalCostValue = rows.reduce((s, r) => s + r.pieces * r.cost, 0);
       const totalSrpValue = rows.reduce((s, r) => s + r.pieces * r.srp, 0);
       const bLabel = labels[bid] || bid.toUpperCase();
-      sheets.push({
+      return {
         branchId: bid,
         branchLabel: bLabel,
-        headerTitle: `FOR SYSTEM INPUT: ${bLabel}`,
+        supplierTag: supTag || '',
+        headerTitle: supTag ? `FOR SYSTEM INPUT: ${bLabel} (${supTag})` : `FOR SYSTEM INPUT: ${bLabel}`,
         includeCost: Boolean(includeCost),
         rows,
         totalPieces,
         totalCostValue,
         totalSrpValue,
+      };
+    };
+
+    const getSupGroups = () => {
+      if (!splitBySupplier) return [{ tag: '', list: cleanItems }];
+      const order = ['A&K', 'ONLINE', 'AB MAIN'];
+      const map = new Map();
+      for (const it of cleanItems) {
+        const t = normSupTag(it.supplier);
+        if (!map.has(t)) map.set(t, []);
+        map.get(t).push(it);
+      }
+      const tags = [...map.keys()].sort((a, b) => {
+        const ia = order.indexOf(a);
+        const ib = order.indexOf(b);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
       });
+      return tags.map((t) => ({ tag: t, list: map.get(t) }));
+    };
+
+    const supGroups = getSupGroups();
+    const sheets = [];
+
+    if (distributionMode === 'single') {
+      const targetId = labels[targetBranchId] ? targetBranchId : normBranchIds[0];
+      for (const sg of supGroups) {
+        const rows = buildSheetRows(sg.list, resolveTotalItemQty);
+        if (rows.length) sheets.push(makeSheetObj(targetId, sg.tag, rows));
+      }
+      return sheets;
+    }
+
+    for (const bid of (distBranchIds.length ? distBranchIds : normBranchIds)) {
+      const getBranchQty = (it) => {
+        if (it?.branchQtys && typeof it.branchQtys === 'object' && Object.prototype.hasOwnProperty.call(it.branchQtys, bid)) {
+          return Math.max(0, Math.round(Number(it.branchQtys[bid]) || 0));
+        }
+        if (String(it?.branchId || '') === bid) return Math.max(0, Math.round(Number(it?.qty) || 0));
+        if (!it?.branchQtys && !it?.branchId && bid === targetBranchId) return Math.max(0, Math.round(Number(it?.qty) || 0));
+        return 0;
+      };
+      for (const sg of supGroups) {
+        const rows = buildSheetRows(sg.list, getBranchQty);
+        if (rows.length) sheets.push(makeSheetObj(bid, sg.tag, rows));
+      }
     }
     return sheets;
   }
