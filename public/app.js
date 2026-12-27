@@ -23812,23 +23812,36 @@ function renderPosCatalogList() {
   const allPool = getPosOrderableCatalog();
   populatePosBrandSelect(allPool);
 
-  const q = String(posOrderState.search || '').trim().toLowerCase();
-  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+  const q = String(posOrderState.search || '').trim();
   const pType = posOrderState.productType || 'ALL';
   const brFilter = posOrderState.brand || '';
+
+  const matchesItem = (it) => {
+    if (window.ABMathCore && typeof window.ABMathCore.matchesPosSearchQuery === 'function') {
+      return window.ABMathCore.matchesPosSearchQuery(it, q);
+    }
+    const ql = q.toLowerCase();
+    if (!ql) return true;
+    const hay = `${it.brand || ''} ${it.model || ''} ${it.name || ''} ${it.sku || ''} ${it.website_codes || ''} ${it.category || ''}`.toLowerCase();
+    return ql.split(/\s+/).filter(Boolean).every((tk) => hay.includes(tk));
+  };
 
   const matched = allPool.filter((it) => {
     if (pType !== 'ALL' && (it.product_type || 'Cellphones') !== pType) return false;
     if (brFilter && String(it.brand || '').trim() !== brFilter) return false;
-    if (!tokens.length) return true;
-    const hay = `${it.brand || ''} ${it.model || ''} ${it.name || ''} ${it.sku || ''} ${it.website_codes || ''}`.toLowerCase();
-    return tokens.every((tk) => hay.includes(tk));
+    return matchesItem(it);
   });
 
   matched.sort((a, b) => {
+    const ac = a._isCustom ? 1 : 0;
+    const bc = b._isCustom ? 1 : 0;
+    if (ac !== bc) return ac - bc;
     const aq = POS_BRANCH_IDS.reduce((s, bid) => s + (Number(a.byBranch?.[bid]?.qtyAvailable) || 0), 0);
     const bq = POS_BRANCH_IDS.reduce((s, bid) => s + (Number(b.byBranch?.[bid]?.qtyAvailable) || 0), 0);
     if ((aq > 0) !== (bq > 0)) return aq > 0 ? -1 : 1;
+    const ap = Number(a.base_price) > 0 ? 1 : 0;
+    const bp = Number(b.base_price) > 0 ? 1 : 0;
+    if (ap !== bp) return bp - ap;
     return getPosDisplayNameForItem(a).localeCompare(getPosDisplayNameForItem(b));
   });
 
@@ -23837,7 +23850,7 @@ function renderPosCatalogList() {
     if (c.productId) cartQtyByPid.set(c.productId, (cartQtyByPid.get(c.productId) || 0) + getItemTotalPieces(c));
   }
 
-  const visible = matched.slice(0, 80);
+  const visible = matched.slice(0, 150);
   if (!visible.length) {
     grid.innerHTML = `<div class="muted small" style="padding:18px;text-align:center;">No matching products found. Click <strong>+ Custom Item</strong> above to add a new model or speaker.</div>`;
     return;
@@ -23851,6 +23864,10 @@ function renderPosCatalogList() {
       const mStock = Number(it.byBranch?.['br-molave']?.qtyAvailable) || 0;
       const tStock = Number(it.byBranch?.['br-tambulig']?.qtyAvailable) || 0;
       const bStock = Number(it.byBranch?.['br-bonifacio']?.qtyAvailable) || 0;
+      const codeLabel = String(it.website_codes || it.sku || '').split(',')[0].trim();
+      const catTag = it._isCustom
+        ? '<span class="badge" style="font-size:9px;background:#334155;">Saved Custom</span>'
+        : `${codeLabel ? `<span class="badge" style="font-size:9px;background:#1e293b;color:#cbd5e1;">${escPosHtml(codeLabel)}</span>` : ''}${it.category ? ` <span class="badge" style="font-size:9px;background:#172554;color:#93c5fd;">${escPosHtml(it.category)}</span>` : ''}`;
       const costBadges = [];
       if (pricing.cost > 0) {
         costBadges.push(`<span class="pos-cost-tag">${escPosHtml(pricing.costSource)}: ₱${fmtNum(pricing.cost)}</span>`);
@@ -23864,21 +23881,33 @@ function renderPosCatalogList() {
       return `
         <div class="pos-prod-row ${inCartQty > 0 ? 'in-cart' : ''}" data-pos-pid="${escPosHtml(it.id)}">
           <div class="pos-prod-main">
-            <div class="pos-prod-name">${escPosHtml(displayName)}${it._isCustom ? ' <span class="badge" style="font-size:9px;background:#334155;">Saved Custom</span>' : ''}</div>
+            <div class="pos-prod-name">${escPosHtml(displayName)} ${catTag}</div>
             <div class="pos-prod-meta">
               <span class="pos-srp-tag">SRP: ${pricing.srp > 0 ? `₱${fmtNum(pricing.srp)}` : '₱0'}</span>
               ${costBadges.join(' · ')}
               ${it._isCustom ? '' : `<span class="pos-stock-tag">Stock M:${mStock} T:${tStock} B:${bStock}</span>`}
             </div>
           </div>
-          <button type="button" class="pos-add-btn" data-pos-add="${escPosHtml(it.id)}">
-            ${inCartQty > 0 ? `✓ ${inCartQty} (+1)` : '+ Add'}
-          </button>
+          <div style="display:flex;align-items:center;gap:4px;">
+            ${it._isCustom ? `<button type="button" class="secondary pos-del-custom-btn" data-pos-del-custom="${escPosHtml(it.name || displayName)}" title="Delete saved custom shortcut" style="padding:4px 7px;min-height:30px;color:#fca5a5;">✕</button>` : ''}
+            <button type="button" class="pos-add-btn" data-pos-add="${escPosHtml(it.id)}">
+              ${inCartQty > 0 ? `✓ ${inCartQty} (+1)` : '+ Add'}
+            </button>
+          </div>
         </div>
       `;
     })
     .join('');
 
+  grid.querySelectorAll('[data-pos-del-custom]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const target = String(btn.dataset.posDelCustom || '').trim().toLowerCase();
+      const next = loadCustomPosHistory().filter((c) => String(c.name || '').trim().toLowerCase() !== target);
+      try { localStorage.setItem(POS_CUSTOM_HIST_KEY, JSON.stringify(next)); } catch {}
+      renderPosCatalogList();
+    });
+  });
   grid.querySelectorAll('[data-pos-add]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();

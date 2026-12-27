@@ -940,6 +940,60 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
     } else if (fs.existsSync(localCashierPath)) {
       cashierCreds = JSON.parse(fs.readFileSync(localCashierPath, 'utf8'));
     }
+    const parseCashierMasterRows = (html) => {
+      const rows = [];
+      for (const tr of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+        const tds = extractCells(tr[1]);
+        if (tds.length < 5) continue;
+        const itemCode = String(tds[0] || '').trim();
+        const itemName = String(tds[1] || '').trim();
+        if (!itemCode || !itemName || /^code$/i.test(itemCode) || /^name$/i.test(itemName)) continue;
+        const category = String(tds[2] || '').trim();
+        const available = parseInt(String(tds[3] || '').replace(/[^0-9-]/g, ''), 10) || 0;
+        const unitPrice = Number(String(tds[4] || '').replace(/[^0-9.]/g, '')) || 0;
+        const status = String(tds[5] || '').trim().toLowerCase();
+        rows.push({ itemCode, itemName, category, available, unitPrice, status });
+      }
+      return rows;
+    };
+
+    const fetchMasterCatalogFromJar = async (cookieJar) => {
+      const masterRows = [];
+      const seenCodes = new Set();
+      let basePath = '/panel/cashier/inventory';
+      for (let page = 1; page <= 45; page++) {
+        let html = '';
+        let ok = false;
+        const tryPaths = page === 1 ? ['/panel/cashier/inventory', '/public_html/panel/cashier/inventory'] : [basePath];
+        for (const pth of tryPaths) {
+          try {
+            const r = await fetchWithRetry(`${PORTAL_BASE}${pth}?page=${page}`, { headers: { Cookie: cookieHeader(cookieJar) } });
+            if (r.ok) {
+              const txt = await r.text();
+              if (!txt.includes('Sign In to AB GADGETZ')) {
+                const parsed = parseCashierMasterRows(txt);
+                if (parsed.length > 0) {
+                  html = txt;
+                  basePath = pth;
+                  ok = true;
+                  for (const mr of parsed) {
+                    const uk = mr.itemCode.toUpperCase();
+                    if (seenCodes.has(uk)) continue;
+                    seenCodes.add(uk);
+                    masterRows.push(mr);
+                  }
+                  break;
+                }
+              }
+            }
+          } catch {}
+        }
+        if (!ok || !new RegExp(`[?&]page=${page + 1}\\b`, 'i').test(html)) break;
+      }
+      return masterRows;
+    };
+
+    let masterCatalogRows = [];
     if (cashierCreds && typeof cashierCreds === 'object') {
       const onlineMap = new Map(liveOnlinePayments.map((r) => [`${r.branch_id}|${r.pay_date}`, r]));
       for (const [branchId, cred] of Object.entries(cashierCreds)) {
@@ -947,6 +1001,9 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
         try {
           const cJar = new Map();
           await portalLogin(cred.username, cred.password, cJar);
+          if (masterCatalogRows.length === 0) {
+            masterCatalogRows = await fetchMasterCatalogFromJar(cJar).catch(() => []);
+          }
           const sRes = await fetchWithRetry(`${PORTAL_BASE}/panel/reports/sales`, { headers: { Cookie: cookieHeader(cJar) } });
           if (!sRes.ok) continue;
           const sHtml = await sRes.text();
@@ -965,6 +1022,9 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
           }
         } catch {}
       }
+    }
+    if (masterCatalogRows.length === 0) {
+      masterCatalogRows = await fetchMasterCatalogFromJar(jar).catch(() => []);
     }
   } catch {}
 
@@ -1187,7 +1247,7 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
     }
   } catch {}
 
-  return { inventoryByBranch: result, stockCardsByBranch, succeededCodesByBranch, liveInstallments, livePayments, liveOnlinePayments, liveExpenses, livePastDues, liveDeliveries, liveTransactions, liveBranchWebSummaries, liveRepos, liveDeposits, depositBranchesOk: [...depositBranchesOk], liveAbWebMonthlySummary };
+  return { inventoryByBranch: result, stockCardsByBranch, succeededCodesByBranch, liveInstallments, livePayments, liveOnlinePayments, liveExpenses, livePastDues, liveDeliveries, liveTransactions, liveBranchWebSummaries, liveRepos, liveDeposits, depositBranchesOk: [...depositBranchesOk], liveAbWebMonthlySummary, masterCatalogRows };
 }
 
 const PHONE_CATEGORIES = new Set(['CELLPHONES', 'REPO', 'KEYPAD CELLPHONES']);
@@ -1195,6 +1255,8 @@ const KNOWN_BRANDS = [
   ['infinix', 'Infinix'], ['tecno', 'Tecno'], ['realme', 'Realme'], ['itel', 'Itel'], ['redmi', 'Redmi'],
   ['vivo', 'Vivo'], ['samsung', 'Samsung'], ['nubia', 'Nubia'], ['oppo', 'Oppo'], ['apple', 'Apple'],
   ['iphone', 'Apple'], ['ipad', 'Apple'], ['poco', 'Poco'], ['honor', 'Honor'], ['zte', 'ZTE'], ['tcl', 'TCL'],
+  ['bts', 'BTS'], ['brodu', 'Brodu'], ['bavin', 'Bavin'], ['orashare', 'Orashare'], ['romoss', 'Romoss'],
+  ['awei', 'Awei'], ['haylou', 'Haylou'], ['jbl', 'JBL'], ['t&g', 'T&G'],
 ];
 
 // Builds a catalog entry for an item that exists on the AB website but not in our product list.
@@ -1410,6 +1472,7 @@ async function main() {
         liveDeposits: fetchedDeposits,
         depositBranchesOk: fetchedDepositBranchesOk,
         liveAbWebMonthlySummary: fetchedAbWebMonthlySummary,
+        masterCatalogRows: fetchedMasterCatalogRows,
       } = await loginAndFetchPortal(user, pass, prevAbSummary);
       if (fetchedAbWebMonthlySummary && Object.keys(fetchedAbWebMonthlySummary).length > 0) {
         abWebMonthlySummary = fetchedAbWebMonthlySummary;
@@ -1555,8 +1618,8 @@ async function main() {
           let prod = codeToProduct.get(row.itemCode.trim().toUpperCase());
 
           // Brand-new item on the AB website that is not in our product list yet:
-          // add it automatically (only when it is actually in stock or had movements).
-          if (!prod && (row.available > 0 || row.hasMonthlyMove) && row.itemName) {
+          // import active SKUs even if currently 0-stock so they appear in Admin & POS search.
+          if (!prod && (row.available > 0 || row.hasMonthlyMove || row.unitPrice > 0) && row.itemName) {
             prod = makePortalProduct(row);
             products.push(prod);
             codeToProduct.set(row.itemCode.trim().toUpperCase(), prod);
@@ -1568,6 +1631,8 @@ async function main() {
           // Price on the AB website is the source of truth (per branch).
           if (row.unitPrice > 0 && (row.available > 0 || row.hasMonthlyMove)) {
             branchPrice.set(`${branchId}::${prod.id}`, row.unitPrice);
+          } else if (row.unitPrice > 0 && !(Number(prod.base_price) > 0)) {
+            prod.base_price = row.unitPrice;
           }
         }
         for (const [pid, qty] of totals.entries()) {
@@ -1625,6 +1690,43 @@ async function main() {
         allMovements = [...liveCardMovements, ...preservedPrev].sort((a, b) =>
           String(b.recorded_at).localeCompare(String(a.recorded_at))
         );
+      }
+
+      // Merge Web AB Master Inventory (e.g. /panel/cashier/inventory: zero-stock APPLIANCES, SPEAKERS, new SKUs)
+      if (Array.isArray(fetchedMasterCatalogRows) && fetchedMasterCatalogRows.length > 0) {
+        const normCodeMap = new Map();
+        for (const [k, v] of codeToProduct.entries()) {
+          normCodeMap.set(normCode(k), v);
+        }
+        for (const mr of fetchedMasterCatalogRows) {
+          if (!mr.itemCode || !mr.itemName) continue;
+          if (mr.status && mr.status.includes('inactive')) continue;
+          if (/\bREPO\b/i.test(mr.category || '')) continue;
+          if (/\bFREEBIE\b|\bPROMO\b/i.test(mr.itemName) && (Number(mr.unitPrice) || 0) <= 50) continue;
+          const upCode = mr.itemCode.trim().toUpperCase();
+          let prod = codeToProduct.get(upCode) || normCodeMap.get(normCode(upCode));
+          if (!prod) {
+            prod = makePortalProduct(mr);
+            products.push(prod);
+            codeToProduct.set(upCode, prod);
+            normCodeMap.set(normCode(upCode), prod);
+            newProducts.add(prod.id);
+            for (const br of BRANCHES) {
+              if (!invMap.has(`${br.id}::${prod.id}`)) {
+                invMap.set(`${br.id}::${prod.id}`, {
+                  branch_id: br.id,
+                  product_id: prod.id,
+                  qty_on_hand: 0,
+                  qty_reserved: 0,
+                  reorder_point: 2,
+                  max_stock: 6,
+                });
+              }
+            }
+          } else if (mr.unitPrice > 0 && !(Number(prod.base_price) > 0)) {
+            prod.base_price = mr.unitPrice;
+          }
+        }
       }
       liveSynced = true;
       liveSyncNote = partialWarnings.length > 0

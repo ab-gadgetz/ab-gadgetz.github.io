@@ -282,6 +282,27 @@
     return sheets;
   }
 
+  function normalizePosSearchCompact(s) {
+    return String(s || '')
+      .toLowerCase()
+      .replace(/\bplus\b/g, '+')
+      .replace(/(\d)\s*gb\b/g, '$1')
+      .replace(/[^a-z0-9+]+/g, '');
+  }
+
+  function matchesPosSearchQuery(item, query) {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return true;
+    const rawHay = `${item?.brand || ''} ${item?.model || ''} ${item?.name || ''} ${item?.sku || ''} ${item?.website_codes || ''} ${item?.category || ''}`.toLowerCase();
+    const compactHay = normalizePosSearchCompact(rawHay);
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return tokens.every((tk) => {
+      if (rawHay.includes(tk)) return true;
+      const normTk = normalizePosSearchCompact(tk);
+      return Boolean(normTk) && compactHay.includes(normTk);
+    });
+  }
+
   return {
     roundToNearest50,
     suggestedDownPayment,
@@ -294,5 +315,6 @@
     suggestPosSupplierPricing,
     distributeQtyAcrossBranches,
     buildSystemInputSheets,
+    matchesPosSearchQuery,
   };
 });

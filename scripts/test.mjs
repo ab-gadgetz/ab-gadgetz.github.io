@@ -395,5 +395,22 @@ assert(
   'POS Order Entry, System Input Canvas PNG, Branch Distribution & Messenger export helpers wired cleanly'
 );
 
+// Master Web AB catalog zero-stock import & compact POS search matching
+assert(
+  mathCore.matchesPosSearchQuery({ brand: 'BTS', model: 'BTS 2802 SPEAKER', name: 'BTS 2802 SPEAKER', sku: 'BTS-041', category: 'APPLIANCES' }, '2802') &&
+  mathCore.matchesPosSearchQuery({ brand: 'BTS', model: 'BTS 2802 SPEAKER', name: 'BTS 2802 SPEAKER', sku: 'BTS-041', category: 'APPLIANCES' }, 'bts041') &&
+  mathCore.matchesPosSearchQuery({ brand: 'Infinix', model: 'SMART 20 HD (3/64)', name: 'INFINIX SMART 20 HD (3/64)', sku: 'INF-1' }, 'smart 20 3/64gb') &&
+  mathCore.matchesPosSearchQuery({ brand: 'Itel', model: 'A100C S (4/64)', name: 'ITEL A100C S (4/64)', sku: 'ITL-1' }, 'a100cs') &&
+  !mathCore.matchesPosSearchQuery({ brand: 'Infinix', model: 'SMART 20 HD (3/64)', name: 'INFINIX SMART 20 HD (3/64)', sku: 'INF-1' }, '2802'),
+  'POS catalog search matches Web AB SKUs, APPLIANCES, gb variants, and spaced model codes accurately'
+);
+assert(
+  buildMjs.includes('/panel/cashier/inventory') &&
+  buildMjs.includes('fetchMasterCatalogFromJar') &&
+  buildMjs.includes('row.unitPrice > 0') &&
+  buildMjs.includes('masterCatalogRows'),
+  'build-catalog.mjs imports zero-stock active Web AB master SKUs (e.g. APPLIANCES / BTS-041)'
+);
+
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');
