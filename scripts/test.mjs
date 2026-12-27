@@ -925,5 +925,99 @@ assert(
   'Cashier Monday Stockswap button, demand-safe logic, staff-bundle planning, and Owner queue are wired'
 );
 
+// Repo Cloned Inventory UI + Zero "Possible Income" in Cashier Portal tests
+for (const id of [
+  'cashierRepoHeaderActions', 'invDatePdfWrap', 'repoDatePdfWrap',
+  'repoFilterBar', 'repoCatalogFilters', 'repoPriceRange',
+  'repoRamRom', 'repoPriceSortBtn',
+]) {
+  assert(indexHtml.includes(`id="${id}"`), `index.html missing #${id}`);
+}
+
+const repoKpiFnMatch = appJs.match(/function updateRepoHeaderKpis\([\s\S]*?(?=\r?\nfunction buildRepoGroupedCards)/);
+const repoCardFnMatch = appJs.match(/function renderRepoCardHtml\([\s\S]*?(?=\r?\nfunction renderRepoBrandGrid)/);
+assert(repoKpiFnMatch && repoCardFnMatch, 'updateRepoHeaderKpis and renderRepoCardHtml found in app.js');
+const kpiGridMock = { innerHTML: '' };
+const repoUiCtx = vm.createContext({
+  fmtNum: (n) => Number(n || 0).toLocaleString('en-US'),
+  fmtCurrency: (n) => `₱${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+  renderAppRepoBrandThumb: () => '<div></div>',
+  state: { activeTab: 'repos', activeInvTool: null },
+  document: { getElementById: (id) => (id === 'inventorySummaryGrid' ? kpiGridMock : null) },
+  Number,
+  String,
+  Infinity,
+});
+vm.runInContext(`${repoKpiFnMatch[0]}; ${repoCardFnMatch[0]};`, repoUiCtx);
+
+repoUiCtx.updateRepoHeaderKpis({
+  inInvCount: 25,
+  inInvModelCount: 18,
+  inInvOrigCost: 110000,
+  inInvResaleCash: 144000,
+  inInvSrpTotal: 151550,
+  inInvGainLoss: 34000,
+  depDueCount: 12,
+  isOwnerView: false,
+});
+assert(
+  kpiGridMock.innerHTML.includes('TOTAL') &&
+  kpiGridMock.innerHTML.includes('25 units') &&
+  kpiGridMock.innerHTML.includes('18 models available') &&
+  !kpiGridMock.innerHTML.includes('POSSIBLE INCOME') &&
+  !kpiGridMock.innerHTML.includes('144,000'),
+  'Cashier Repo KPI summary clones Inventory TOTAL format and omits Possible Income'
+);
+
+repoUiCtx.updateRepoHeaderKpis({
+  inInvCount: 25,
+  inInvModelCount: 18,
+  inInvOrigCost: 110000,
+  inInvResaleCash: 144000,
+  inInvSrpTotal: 151550,
+  inInvGainLoss: 34000,
+  depDueCount: 12,
+  isOwnerView: true,
+});
+assert(
+  kpiGridMock.innerHTML.includes('POSSIBLE INCOME IF SOLD') &&
+  kpiGridMock.innerHTML.includes('144,000'),
+  'Owner Admin Portal retains POSSIBLE INCOME IF SOLD card'
+);
+
+const sampleRepoCardGroup = {
+  groupKey: 'INFINIX::HOT 70',
+  brand: 'Infinix',
+  displayModel: 'Infinix Hot 70 4/128',
+  assets: { imageUrl: '' },
+  units: [{ repoKey: 'rk-1', account_no: 'MO-100', repo_date: '2026-12-01' }],
+  byBranch: { 'br-molave': 1 },
+  inInvCnt: 1,
+  untaggedCnt: 0,
+  damagedCnt: 0,
+  soldCnt: 0,
+  finalCnt: 0,
+  minSrp: 7200,
+  maxSrp: 7200,
+  minCash: 6800,
+  maxCash: 6800,
+  possibleIncomeCash: 6800,
+  refResaleCash: 6800,
+};
+const cashierCardHtml = repoUiCtx.renderRepoCardHtml(sampleRepoCardGroup, [{ id: 'br-molave', name: 'Molave' }], false);
+const ownerCardHtml = repoUiCtx.renderRepoCardHtml(sampleRepoCardGroup, [{ id: 'br-molave', name: 'Molave' }], true);
+assert(
+  !cashierCardHtml.includes('Possible Income') &&
+  !cashierCardHtml.includes('repo-card-income-row') &&
+  cashierCardHtml.includes('Repo SRP:') &&
+  cashierCardHtml.includes('Cash:'),
+  'Cashier Repo product card shows Repo SRP & Cash while omitting Possible Income row'
+);
+assert(
+  ownerCardHtml.includes('Possible Income') &&
+  ownerCardHtml.includes('repo-card-income-row'),
+  'Owner Repo product card keeps Possible Income row'
+);
+
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');

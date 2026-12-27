@@ -208,6 +208,7 @@
           <div id="cashierHeaderActions" class="hidden">
             <button type="button" id="cashierQuickSwapBtn" class="cashier-switch-btn" style="padding:5px 10px;min-height:32px;font-size:11.5px;border-color:rgba(214,190,122,0.5);" title="Suggest &amp; Submit Monday Stockswaps">🔄 Monday Swap</button>
           </div>
+          <div id="cashierRepoHeaderActions" class="hidden"></div>
         </div>
         <div class="nav-kpis hidden" id="inventorySummaryGrid"></div>
       </div>
@@ -268,7 +269,7 @@
           <button type="button" id="invPriceSortBtn" class="secondary" style="padding:7px 10px;font-size:12px;">Price ↑</button>
         </div>
 
-        <div class="inv-date-pdf-wrap">
+        <div id="invDatePdfWrap" class="inv-date-pdf-wrap">
           <input type="date" id="inventoryReportDate" aria-label="Inventory as of date" title="Inventory as of date" />
           <div class="download-actions" aria-label="Download inventory report">
             <button type="button" id="inventoryPdfBtn" class="download-icon inv-dl-icon-only" title="Download inventory PDF" aria-label="Download inventory PDF">
@@ -833,43 +834,76 @@
       <div id="tool-repo" class="sub-panel hidden">
         <div id="repoToolMount">
           <div id="repoPricingPanel">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <div class="admin-only-el" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
               <div>
                 <h3 style="margin:0;color:var(--gold-bright);">Repo Units &amp; Resale Pricing</h3>
                 <p class="muted small" style="margin:2px 0 0;">Synced live from Web AB • Tap a brand or card to view units, Orig. Order #, &amp; resale income.</p>
               </div>
-              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                <div style="display:flex;gap:4px;align-items:center;">
-                  <input type="search" id="repoSearchInput" placeholder="Search model, acct #, customer..." style="width:185px;padding:5px 8px;font-size:12px;" />
-                  <button type="button" id="repoSearchBtn" class="secondary" style="padding:5px 9px;font-size:12px;" title="Search Repo Units">🔍</button>
-                </div>
-                <select id="repoViewMode" style="width:auto;padding:5px 9px;font-size:12px;" title="Switch Repo layout">
+            </div>
+
+            <div id="repoFilterBar" class="inv-filter-bar inv-compact-row">
+              <div class="inv-group-wrap">
+                <select id="repoViewMode" aria-label="Repo Grouping" title="Switch Repo layout">
                   <option value="brands" selected>Group by Brand</option>
-                  <option value="flat">Product Cards</option>
+                  <option value="flat">Flat List (No Grouping)</option>
                   <option value="table">Detailed Table</option>
                 </select>
-                <select id="repoScopeFilter" style="width:auto;padding:5px 9px;font-size:12px;">
+              </div>
+
+              <div class="inv-stockview-wrap">
+                <select id="repoConfirmFilter" aria-label="Repo Status View" title="Filter by Physical Status">
+                  <option value="ACTIVE_VIEW" selected>Available repos (In Inv. &amp; Review)</option>
+                  <option value="DEPOSITED_REPO">⏳ Deposited (Subject for Repo)</option>
+                  <option value="IN_INVENTORY">In Inventory only</option>
+                  <option value="UNREVIEWED">Untagged / New Review</option>
+                  <option value="DAMAGED">Damaged</option>
+                  <option value="SOLD">Sold</option>
+                  <option value="ALL">All repos, incl. sold/damaged</option>
+                </select>
+              </div>
+
+              <div id="repoCatalogFilters" class="inv-cashier-filters" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <select id="repoPriceRange" style="width:auto;padding:7px 10px;font-size:12px;">
+                  <option value="ALL">All Prices</option>
+                  <option value="0-5000">Under ₱5,000</option>
+                  <option value="5000-8000">₱5,000 – ₱8,000</option>
+                  <option value="8000-12000">₱8,000 – ₱12,000</option>
+                  <option value="12000-18000">₱12,000 – ₱18,000</option>
+                  <option value="18000-9999999">₱18,000+</option>
+                </select>
+                <select id="repoRamRom" style="width:auto;padding:7px 10px;font-size:12px;">
+                  <option value="ALL">All RAM/ROM</option>
+                </select>
+                <select id="repoScopeFilter" style="width:auto;padding:7px 10px;font-size:12px;">
+                  <option value="ALL_ACTIVE" selected>All Dates</option>
                   <option value="THIS_MONTH">This Month</option>
-                  <option value="ALL_ACTIVE" selected>All Repos</option>
                   <option value="MONTH">Pick Month...</option>
                 </select>
-                <input type="month" id="repoMonthInput" class="hidden" style="width:auto;padding:4px 7px;font-size:12px;" />
-                <select id="repoConfirmFilter" style="width:auto;padding:5px 9px;font-size:12px;" title="Filter by Physical Status">
-                  <option value="ACTIVE_VIEW" selected>📦 In Inv. &amp; 🆕 Review</option>
-                  <option value="IN_INVENTORY">📦 In Inventory Only</option>
-                  <option value="UNREVIEWED">🆕 Untagged / New Review</option>
-                  <option value="DAMAGED">⚠️ Damaged</option>
-                  <option value="SOLD">✅ Sold</option>
-                  <option value="ALL">All Statuses</option>
-                </select>
-                <button type="button" id="markRestSoldBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:var(--green);color:var(--green);font-weight:700;" title="Mark every remaining untagged repo in this view as Sold">✅ Mark Rest as Sold</button>
-                <input type="date" id="repoReportDate" aria-label="Repo report as of date" title="Repo PDF as of date" style="width:auto;padding:4px 6px;font-size:11.5px;min-height:30px;" />
-                <button type="button" id="downloadRepoDailyPdfBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:#bd3b32;color:#fca5a5;font-weight:700;" title="Download REPO UNITS Daily Inventory PDF (clearly marked Pre-Owned / Not Brand New)">🏷️ Repo Inv. PDF</button>
-                <button type="button" id="repoQrStickersBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:rgba(214,190,122,0.55);color:#dfd09b;font-weight:700;" title="Print unique QR stickers with Orig. Inst. Order # for Repo &amp; Deposited units">🏷️ QR Stickers</button>
-                <button type="button" id="repoQrScanBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:rgba(52,211,153,0.55);color:#86efac;font-weight:700;" title="Scan Repo QR stickers to verify units on hand or mark Sold">📷 Scan Count</button>
+                <input type="month" id="repoMonthInput" class="hidden" style="width:auto;padding:6px 8px;font-size:12px;" />
+                <input type="search" id="repoSearchInput" placeholder="Search model, acct #..." style="width:155px;padding:7px 9px;font-size:12px;" />
+                <button type="button" id="repoSearchBtn" class="secondary" style="padding:7px 9px;font-size:12px;" title="Search Repo Units">🔍</button>
+                <button type="button" id="repoPriceSortBtn" class="secondary" style="padding:7px 10px;font-size:12px;">Price ↑</button>
+              </div>
+
+              <div id="repoDatePdfWrap" class="inv-date-pdf-wrap">
+                <input type="date" id="repoReportDate" aria-label="Repo report as of date" title="Repo PDF as of date" />
+                <div class="download-actions" aria-label="Repo tools &amp; PDF">
+                  <button type="button" id="downloadRepoDailyPdfBtn" class="download-icon inv-dl-icon-only" title="Repo Inv. PDF — Daily Pre-Owned Inventory (Not Brand New)" aria-label="Repo Inv. PDF">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path fill="#bd3b32" d="M4 2h11l5 5v15H4z"/>
+                      <path fill="#fff" d="M14 2v6h6"/>
+                    </svg>
+                  </button>
+                  <button type="button" id="repoQrStickersBtn" class="secondary cf-apply-icon-btn" title="Print unique QR stickers with Orig. Inst. Order # for Repo &amp; Deposited units" aria-label="Print Repo QR Stickers" style="border-color:rgba(214,190,122,0.5);color:#dfd09b;">🏷️</button>
+                  <button type="button" id="repoQrScanBtn" class="secondary cf-apply-icon-btn" title="Scan Repo QR stickers to verify units on hand or mark Sold" aria-label="Repo QR Scan Count" style="border-color:rgba(52,211,153,0.5);color:#86efac;">📷</button>
+                </div>
               </div>
             </div>
-            <div id="repoPricingSummary" class="repo-chip-bar" style="margin-bottom:10px;"></div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+              <div id="repoPricingSummary" class="repo-chip-bar" style="flex:1;"></div>
+              <button type="button" id="markRestSoldBtn" class="secondary" style="padding:5px 10px;font-size:11.5px;min-height:0;border-color:var(--green);color:var(--green);font-weight:700;" title="Mark every remaining untagged repo in this view as Sold">✅ Mark Rest as Sold</button>
+            </div>
             <div id="repoBrandGrid" class="brand-grid"></div>
             <div id="repoTableWrap" class="table-wrap hidden">
               <table class="data-table no-sticky-col" id="repoPricingTable">
