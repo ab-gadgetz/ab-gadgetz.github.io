@@ -13274,9 +13274,12 @@ function renderStockDeductionAudit() {
               <strong>${r.productName}</strong>
               ${r.isHighVal ? '<span class="badge badge-danger" style="font-size:9px;margin-left:4px;">HIGH VALUE</span>' : ''}
               <div class="small muted">${r.sku}${r.srp > 0 ? ` • SRP ${fmtCurrency(r.srp)} (Total ${fmtCurrency(r.totalValue)})` : ''}</div>
-              ${r.remarks ? `<div class="small" style="color:#93c5fd;">Web AB Note: ${r.remarks}</div>` : ''}
             </td>
             <td><strong>-${fmtNum(r.qtyOut)}</strong></td>
+            <td style="min-width:170px;max-width:280px;white-space:normal;line-height:1.35;">
+              ${r.remarks ? `<span style="color:#bfdbfe;font-weight:600;">${r.remarks}</span>` : '<span class="muted small">—</span>'}
+              ${r.refNo && r.refNo !== 'n/a' ? `<div class="small muted">Ref: ${r.refNo}</div>` : ''}
+            </td>
             <td>
               ${stBadge}
               ${r.ownerNote ? `<div class="small muted" style="margin-top:2px;">Owner: ${r.ownerNote}</div>` : ''}
@@ -13289,7 +13292,7 @@ function renderStockDeductionAudit() {
             </td>
           </tr>`;
       }).join('')
-    : '<tr><td colspan="7" class="muted">No stock deductions match the selected filters.</td></tr>';
+    : '<tr><td colspan="8" class="muted">No stock deductions match the selected filters.</td></tr>';
 
   tbody.querySelectorAll('.ded-audit-act-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
