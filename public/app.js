@@ -9383,7 +9383,7 @@ function buildReorderCopyText(overrideOrder = null) {
     for (const bGroup of supGroup.branches) {
       const lines = [bGroup.branchName];
       for (const r of bGroup.rows) {
-        lines.push(`${r.displayModel} — ${r.qty} ${r.qty === 1 ? 'pc' : 'pcs'}`);
+        lines.push(`${r.displayModel} - ${r.qty} ${r.qty === 1 ? 'pc' : 'pcs'}`);
       }
       parts.push(lines.join('\n'));
     }
