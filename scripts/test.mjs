@@ -1502,6 +1502,9 @@ assert(
 
 assert(
   indexHtml.includes('id="restockQuickPickCard"') &&
+  indexHtml.includes('id="autoSuggestRestockBtn"') &&
+  indexHtml.includes('id="restockAutoSuggestWrap"') &&
+  indexHtml.includes('id="restockQuickSearchInput"') &&
   indexHtml.includes('id="restockQuickSupplierBtns"') &&
   indexHtml.includes('id="restockQuickBranchBtns"') &&
   indexHtml.includes('id="quickRestockPreviewBtn"') &&
@@ -1509,16 +1512,19 @@ assert(
   indexHtml.includes('id="copyRestockPlanBtn"') &&
   indexHtml.includes('id="quickRestockSaveBtn"') &&
   indexHtml.includes('id="quickRestockClearBtn"') &&
+  appJs.includes('restockAutoSuggestActive') &&
+  appJs.includes('isRestockCardBrowse') &&
   appJs.includes('quickAdjustRestockProduct') &&
   appJs.includes('resolveQuickRestockSupplier') &&
   appJs.includes('mergeQuickPicksIntoRestockPlan') &&
   appJs.includes('renderQuickRestockBar') &&
   appJs.includes('copyCurrentRestockPlan') &&
   stylesCss.includes('.restock-quick-card') &&
+  stylesCss.includes('.restock-quick-search-row') &&
   stylesCss.includes('.restock-pick-mode') &&
   stylesCss.includes('.model-card-restock-bar') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v25'),
-  'Quick Card-Click Restock with supplier/branch pills, Copy, Preview/Export & SW v25 is wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v26'),
+  'Quick Card-Click Restock (opt-in Auto-Suggest, 0-stock Active models, Copy, Preview/Export & SW v26) is wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

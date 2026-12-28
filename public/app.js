@@ -22,6 +22,7 @@ const state = {
   userRole: 'ADMIN',
   userBranchId: '',
   quickRestockEnabled: true,
+  restockAutoSuggestActive: false,
   quickRestockBranchId: 'br-molave',
   quickRestockPicks: new Map(),
 };
@@ -4037,7 +4038,9 @@ function renderInventory() {
     ? branches.filter((b) => b.id === globalBranchId)
     : branches;
 
-  const search = document.getElementById('invSearch').value.trim().toLowerCase();
+  const isRestockCardBrowse = state.userRole === 'ADMIN' && state.activeInvTool === 'restock' && state.quickRestockEnabled !== false;
+  const quickRestockSearch = isRestockCardBrowse ? (document.getElementById('restockQuickSearchInput')?.value || '').trim().toLowerCase() : '';
+  const search = quickRestockSearch || document.getElementById('invSearch').value.trim().toLowerCase();
   const cat = document.getElementById('invCategory').value;
   const stockView = getSelectedStockView();
   const selectedTypes = getSelectedProductTypes();
@@ -4084,8 +4087,11 @@ function renderInventory() {
     if (!matchSearch || !matchCat) continue;
 
     let matchView = true;
-    if (stockView === 'available') matchView = itemAvail > 0;
-    else if (stockView === 'missing_cost') matchView = itemAvail > 0 && (Number(item.cost_price) || 0) <= 0;
+    if (stockView === 'available') {
+      matchView = isRestockCardBrowse
+        ? (item.lifecycle_status || 'Active') === 'Active'
+        : itemAvail > 0;
+    } else if (stockView === 'missing_cost') matchView = itemAvail > 0 && (Number(item.cost_price) || 0) <= 0;
     else if (stockView === 'subject_phaseout') matchView = item.lifecycle_status === 'Subject to Phaseout';
     else if (stockView === 'phaseout') matchView = item.lifecycle_status !== 'Active';
     else if (stockView === 'unavailable') matchView = itemAvail === 0;
@@ -6375,7 +6381,20 @@ function buildPendingOrdersLookup() {
   return { byProdBranch, byProd };
 }
 
-function buildRestockDraftPlan() {
+function buildRestockDraftPlan(opts = {}) {
+  const allowAutoSuggest = opts.autoSelect === true || state.restockAutoSuggestActive === true;
+  const autoWrap = document.getElementById('restockAutoSuggestWrap');
+  if (autoWrap) autoWrap.classList.toggle('hidden', !allowAutoSuggest);
+  const autoBtn = document.getElementById('autoSuggestRestockBtn');
+  if (autoBtn) {
+    autoBtn.classList.toggle('active', allowAutoSuggest);
+    autoBtn.textContent = allowAutoSuggest ? '✓ AUTO-SUGGEST ON' : '✨ AUTO-SUGGEST';
+  }
+  if (!allowAutoSuggest) {
+    state.restockPlan = [];
+    mergeQuickPicksIntoRestockPlan();
+    return state.restockPlan;
+  }
   if (!state.inventory) return [];
   const mode = document.querySelector('input[name="restockSupplierMode"]:checked')?.value || 'LOWEST';
   const priorityMode = document.getElementById('restockPriorityMode')?.value || 'LOW_END_DEMAND';
@@ -6762,7 +6781,8 @@ function quickAdjustRestockProduct(productId, delta = 1, opts = {}) {
   const existing = existingIdx >= 0 ? state.restockPlan[existingIdx] : state.quickRestockPicks.get(key) || null;
 
   if (existing) {
-    const newQty = (Number(existing.qty) || 0) + Number(delta || 0);
+    const baseQty = existing.selected ? (Number(existing.qty) || 0) : 0;
+    const newQty = baseQty + Number(delta || 0);
     if (newQty <= 0) {
       existing.qty = 0;
       existing.selected = false;
@@ -10088,6 +10108,7 @@ function renderPlanning() {
   renderSavedOrdersPanel();
   buildRestockDraftPlan();
   renderRestockCards();
+  renderQuickRestockBar();
 }
 
 document.getElementById('savedOrdersToggle')?.addEventListener('click', () => {
@@ -10186,10 +10207,31 @@ document.getElementById('addDeductionBtn')?.addEventListener('click', () => {
 document.getElementById('buildRestockPlanBtn')?.addEventListener('click', () => {
   state.previewOrderOverride = null;
   state.previewUncheckedKeys = new Set();
-  buildRestockDraftPlan();
+  state.restockAutoSuggestActive = true;
+  buildRestockDraftPlan({ autoSelect: true });
   renderRestockCards();
+  renderQuickRestockBar();
   renderReorderPreviewModal();
   document.getElementById('reorderPreviewModal')?.classList.remove('hidden');
+});
+
+document.getElementById('autoSuggestRestockBtn')?.addEventListener('click', () => {
+  state.restockAutoSuggestActive = !state.restockAutoSuggestActive;
+  buildRestockDraftPlan({ autoSelect: state.restockAutoSuggestActive });
+  renderRestockCards();
+  renderQuickRestockBar();
+  renderInventory();
+  const stEl = document.getElementById('restockQuickStatus');
+  if (stEl) {
+    stEl.style.color = state.restockAutoSuggestActive ? '#60a5fa' : 'var(--muted)';
+    stEl.textContent = state.restockAutoSuggestActive
+      ? 'Auto-suggest loaded based on low stock & branch demand.'
+      : 'Auto-suggest turned off (manual 1-click mode).';
+  }
+});
+
+document.getElementById('restockQuickSearchInput')?.addEventListener('input', () => {
+  renderInventory();
 });
 
 document.getElementById('previewRestockPlanBtn')?.addEventListener('click', () => {
@@ -10252,18 +10294,20 @@ document.getElementById('quickRestockSaveBtn')?.addEventListener('click', () => 
 });
 
 document.getElementById('quickRestockClearBtn')?.addEventListener('click', () => {
+  state.restockAutoSuggestActive = false;
   if (state.quickRestockPicks instanceof Map) state.quickRestockPicks.clear();
-  for (const r of state.restockPlan || []) {
-    if (r.isQuickPick || r.selected) {
-      r.selected = false;
-      r.qty = 0;
-      r.isQuickPick = false;
-    }
+  state.restockPlan = [];
+  const autoWrap = document.getElementById('restockAutoSuggestWrap');
+  if (autoWrap) autoWrap.classList.add('hidden');
+  const autoBtn = document.getElementById('autoSuggestRestockBtn');
+  if (autoBtn) {
+    autoBtn.classList.remove('active');
+    autoBtn.textContent = '✨ AUTO-SUGGEST';
   }
   const stEl = document.getElementById('restockQuickStatus');
   if (stEl) {
     stEl.style.color = 'var(--muted)';
-    stEl.textContent = 'Cleared selected restock items.';
+    stEl.textContent = 'Cleared selected restock items (manual 1-click mode).';
   }
   renderQuickRestockBar();
   renderRestockCards();

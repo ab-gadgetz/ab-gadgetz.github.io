@@ -1983,6 +1983,19 @@ body.role-cashier input[type="date"] {
   gap: 10px 16px;
   flex-wrap: wrap;
 }
+.restock-quick-search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.restock-quick-search-row input[type="search"] {
+  flex: 1;
+  min-width: 220px;
+  padding: 7px 11px;
+  font-size: 12.5px;
+  min-height: 36px;
+}
 .restock-quick-group {
   display: flex;
   align-items: center;

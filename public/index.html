@@ -593,6 +593,7 @@
             </div>
             <div class="restock-budget-btns">
               <button type="button" id="buildRestockPlanBtn">BUILD PLAN</button>
+              <button type="button" id="autoSuggestRestockBtn" class="secondary" title="Load auto-suggested restock quantities based on low stock and branch demand">✨ AUTO-SUGGEST</button>
               <button type="button" id="previewRestockPlanBtn" class="secondary">PREVIEW / EXPORT</button>
               <button type="button" id="copyRestockPlanBtn" class="secondary" title="Copy Reorder Request text to clipboard">📋 COPY</button>
               <button type="button" id="saveNewRestockOrderBtn" class="secondary" title="Save selected items as an order on the main screen to edit supplier-approved prices and quantities">SAVE ORDER</button>
@@ -604,7 +605,7 @@
           <div class="restock-quick-head">
             <div>
               <strong style="font-size:12px;letter-spacing:0.6px;color:var(--gold-bright);">⚡ QUICK CARD-CLICK RESTOCK</strong>
-              <div class="small muted" style="margin-top:2px;">Select supplier &amp; branch, then click any product card below to auto-add (+1 pc).</div>
+              <div class="small muted" style="margin-top:2px;">Select supplier &amp; branch, then click any product card below (each click adds +1 pc).</div>
             </div>
             <label class="restock-check-chip" title="When checked, clicking product cards in Inventory below auto-adds them to Restock instead of opening the photo editor">
               <input type="checkbox" id="restockQuickPickToggle" checked />
@@ -630,6 +631,10 @@
               </div>
             </div>
           </div>
+          <div class="restock-quick-search-row">
+            <input type="search" id="restockQuickSearchInput" placeholder="Search product card to click &amp; add (e.g. Redmi A7 Pro, Hot 70)..." />
+            <span class="small muted">Showing all Active models (including 0-stock) • 1 click = +1 pc</span>
+          </div>
           <div class="restock-quick-actions">
             <div class="restock-quick-meta">
               <span id="restockQuickSummary" class="small">0 items • 0 pcs • ₱0.00</span>
@@ -645,6 +650,7 @@
           <div id="restockQuickList" class="restock-quick-list hidden"></div>
         </div>
 
+        <div id="restockAutoSuggestWrap" class="hidden">
         <div class="restock-toolbar-wrap">
           <div id="restockDraftSummary" class="restock-summary-strip small"></div>
           <div class="restock-filter-toolbar">
@@ -698,6 +704,7 @@
           </div>
         </div>
         <div id="reorderCardGrid" class="brand-grid"></div>
+        </div>
       </div>
 
       <!-- Tool Panel: Website vs 3-Supplier Cost Comparison & AB Supplier DP Sheet -->
