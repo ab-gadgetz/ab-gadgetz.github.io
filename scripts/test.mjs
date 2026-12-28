@@ -1500,5 +1500,26 @@ assert(
   'Direct Call / SMS / Messenger branch inquiry links & Admin contact manager are wired end-to-end'
 );
 
+assert(
+  indexHtml.includes('id="restockQuickPickCard"') &&
+  indexHtml.includes('id="restockQuickSupplierBtns"') &&
+  indexHtml.includes('id="restockQuickBranchBtns"') &&
+  indexHtml.includes('id="quickRestockPreviewBtn"') &&
+  indexHtml.includes('id="quickRestockCopyBtn"') &&
+  indexHtml.includes('id="copyRestockPlanBtn"') &&
+  indexHtml.includes('id="quickRestockSaveBtn"') &&
+  indexHtml.includes('id="quickRestockClearBtn"') &&
+  appJs.includes('quickAdjustRestockProduct') &&
+  appJs.includes('resolveQuickRestockSupplier') &&
+  appJs.includes('mergeQuickPicksIntoRestockPlan') &&
+  appJs.includes('renderQuickRestockBar') &&
+  appJs.includes('copyCurrentRestockPlan') &&
+  stylesCss.includes('.restock-quick-card') &&
+  stylesCss.includes('.restock-pick-mode') &&
+  stylesCss.includes('.model-card-restock-bar') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v25'),
+  'Quick Card-Click Restock with supplier/branch pills, Copy, Preview/Export & SW v25 is wired end-to-end'
+);
+
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
 console.log('ALL_CI_CHECKS_PASSED');

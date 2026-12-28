@@ -1959,6 +1959,176 @@ body.role-cashier input[type="date"] {
   font-size: 12.5px;
   min-height: 36px;
 }
+.restock-quick-card {
+  padding: 13px 14px !important;
+  margin-bottom: 0 !important;
+  border-radius: 12px;
+  border: 1px solid rgba(231, 197, 95, 0.42);
+  background: linear-gradient(165deg, rgba(231, 197, 95, 0.08) 0%, rgba(22, 24, 30, 0.94) 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.restock-quick-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.restock-quick-controls {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+}
+.restock-quick-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.restock-quick-label {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: var(--muted);
+}
+.restock-quick-pills {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.restock-quick-pill {
+  min-height: 32px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: #e2e8f0;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.restock-quick-pill:hover {
+  border-color: rgba(231, 197, 95, 0.6);
+}
+.restock-quick-pill.active {
+  border-color: var(--gold);
+  background: rgba(231, 197, 95, 0.18);
+  color: var(--gold-bright);
+  box-shadow: 0 0 0 1px rgba(231, 197, 95, 0.25) inset;
+}
+.restock-quick-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.restock-quick-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.restock-quick-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 7px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-top: 6px;
+}
+.restock-quick-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(231, 197, 95, 0.28);
+  background: rgba(15, 17, 22, 0.85);
+}
+.restock-quick-chip-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+}
+.restock-quick-chip-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: #f8fafc;
+  line-height: 1.25;
+}
+.restock-quick-chip-bot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.restock-quick-chip-bot select {
+  width: auto;
+  padding: 2px 6px;
+  min-height: 26px;
+  font-size: 11px;
+}
+.restock-quick-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.restock-quick-stepper button {
+  min-height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 800;
+  border-radius: 6px;
+}
+.model-card.restock-pick-mode {
+  border-style: dashed;
+  border-color: rgba(231, 197, 95, 0.35);
+}
+.model-card.restock-pick-mode:hover {
+  border-style: solid;
+  border-color: var(--gold);
+  box-shadow: 0 0 0 1px rgba(231, 197, 95, 0.3), 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+.model-card.restock-picked {
+  border-style: solid;
+  border-color: rgba(52, 211, 153, 0.72);
+  background: linear-gradient(165deg, rgba(16, 185, 129, 0.14) 0%, #1c2220 100%);
+}
+.model-card-restock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11px;
+  font-weight: 700;
+}
+.model-card-restock-bar .quick-restock-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.model-card-restock-bar button {
+  min-height: 22px;
+  padding: 1px 7px;
+  font-size: 11px;
+  line-height: 1.2;
+  border-radius: 5px;
+}
 .restock-checks-row {
   display: flex;
   gap: 8px;

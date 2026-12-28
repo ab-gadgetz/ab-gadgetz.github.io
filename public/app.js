@@ -21,6 +21,9 @@ const state = {
   activeCcView: 'compare',
   userRole: 'ADMIN',
   userBranchId: '',
+  quickRestockEnabled: true,
+  quickRestockBranchId: 'br-molave',
+  quickRestockPicks: new Map(),
 };
 
 const fmtCurrency = (n) =>
@@ -280,7 +283,10 @@ document.querySelectorAll('.inv-tool-btn').forEach((btn) => {
     });
     setInvToolsMenuOpen(false);
     syncInventoryToolHeaderState();
-    if (state.activeInvTool === 'restock' && !state.planning) loadPlanning();
+    if (state.activeInvTool === 'restock') {
+      if (!state.planning) loadPlanning();
+      renderQuickRestockBar();
+    }
     if (state.activeInvTool === 'stockswap') {
       renderStockSwapTool();
       loadDemandIndexForSwaps().then(() => { if (state.activeInvTool === 'stockswap') renderStockSwapTool(); });
@@ -3962,8 +3968,39 @@ function renderModelCard(item, visibleBranches) {
   const isSel = isAdmin && state.selectedProducts.has(item.id);
   const qtyCls = item.scopedAvail === 0 ? 'model-card-qty zero' : 'model-card-qty';
   const isFreebie = isFreebieAccessory(item);
+  const isRestockTapMode = isAdmin && state.activeInvTool === 'restock' && state.quickRestockEnabled !== false && !isRepoInventoryItem(item);
+  const pickedRows = isRestockTapMode
+    ? (state.restockPlan || []).filter((r) => r.productId === item.id && r.selected && Number(r.qty) > 0)
+    : [];
+  const pickedQty = pickedRows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+  const activeBrId = isRestockTapMode ? getActiveQuickRestockBranchId() : '';
+  const activeBrName = isRestockTapMode
+    ? (state.inventory?.branches?.find((b) => b.id === activeBrId)?.name || 'Molave')
+    : '';
+  const activeSupShort = isRestockTapMode ? getSupplierShortLabel(getActiveRestockSupplierMode()) : '';
+  const pickedTags = pickedRows.length
+    ? pickedRows
+        .map((r) => `${r.branchName}:${r.qty} (${getSupplierShortLabel(r.supplier)})`)
+        .join(' • ')
+    : '';
+  const cardClasses = [
+    'model-card',
+    isRestockTapMode ? 'restock-pick-mode' : '',
+    pickedQty > 0 ? 'restock-picked' : '',
+  ].filter(Boolean).join(' ');
+  const restockBarHtml = isRestockTapMode
+    ? `<div class="model-card-restock-bar">
+        ${pickedQty > 0
+          ? `<span style="color:#6ee7b7;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${String(pickedTags).replace(/"/g, '&quot;')}">✓ In Restock: ${fmtNum(pickedQty)} pc${pickedQty === 1 ? '' : 's'}</span>`
+          : `<span style="color:var(--gold-bright);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">+ Tap to add (${activeBrName} • ${activeSupShort})</span>`}
+        <span class="quick-restock-controls">
+          ${pickedQty > 0 ? `<button type="button" class="secondary quick-restock-dec-btn" data-quick-restock-dec="${item.id}" title="Remove 1 pc from ${activeBrName}">−</button><button type="button" class="quick-restock-inc-btn" data-quick-restock-inc="${item.id}" title="Add 1 more pc for ${activeBrName} (${activeSupShort})">+</button>` : ''}
+          <button type="button" class="secondary model-card-photo-btn" data-open-photo-id="${item.id}" title="Edit product photo / info">📷</button>
+        </span>
+      </div>`
+    : '';
   return `
-    <div class="model-card" ${isCashier ? `data-inv-calc-id="${item.id}" style="cursor:pointer;"` : isAdmin ? `data-admin-photo-id="${item.id}" style="cursor:pointer;${isSel ? 'border-color:var(--gold);background:linear-gradient(165deg,#332f20 0%,#1f1d16 100%);' : ''}"` : `style="${isSel ? 'border-color:var(--gold);background:linear-gradient(165deg,#332f20 0%,#1f1d16 100%);' : ''}"`}>
+    <div class="${cardClasses}" ${isCashier ? `data-inv-calc-id="${item.id}" style="cursor:pointer;"` : isAdmin ? `data-admin-photo-id="${item.id}" ${isRestockTapMode ? `data-restock-pick-id="${item.id}"` : ''} style="cursor:pointer;${isSel && pickedQty === 0 ? 'border-color:var(--gold);background:linear-gradient(165deg,#332f20 0%,#1f1d16 100%);' : ''}"` : `style="${isSel ? 'border-color:var(--gold);background:linear-gradient(165deg,#332f20 0%,#1f1d16 100%);' : ''}"`}>
       <div class="model-card-head">
         <div style="display:flex;gap:9px;align-items:center;min-width:0;">
           ${isAdmin ? `<input type="checkbox" class="model-select-chk" data-id="${item.id}" ${isSel ? 'checked' : ''} style="width:16px;height:16px;flex:0 0 16px;cursor:pointer;accent-color:var(--gold);" />` : ''}
@@ -3984,6 +4021,7 @@ function renderModelCard(item, visibleBranches) {
         ${isCashier && !isFreebie ? `<span style="color:var(--green);">Cash: <strong>${fmtCurrency(cashPrice)}</strong> <span style="color:var(--gold);margin-left:4px;">Options ›</span></span>` : ''}
         ${item.scopedAvail > 0 ? `<button type="button" class="secondary inv-item-qr-btn" data-qr-scope="${(item.product_type || 'Cellphones') === 'Accessories' ? 'accessories' : 'brandnew'}" data-qr-id="${item.id}" style="padding:2px 7px;font-size:10.5px;min-height:0;margin-left:auto;border-color:rgba(214,190,122,0.55);color:#dfd09b;" title="Print unique QR stickers for ${String(item.model || item.name || '').replace(/"/g, '&quot;')}">🏷️ QR</button>` : ''}
       </div>
+      ${restockBarHtml}
       ${lifecycleBadge}
     </div>
   `;
@@ -4428,9 +4466,39 @@ function renderInventory() {
   });
 
   if (isAdmin) {
+    grid.querySelectorAll('.model-card-photo-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openAdminPhotoModal(btn.dataset.openPhotoId);
+      });
+    });
+    grid.querySelectorAll('.quick-restock-dec-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        quickAdjustRestockProduct(btn.dataset.quickRestockDec, -1, { updateSupplier: false });
+      });
+    });
+    grid.querySelectorAll('.quick-restock-inc-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        quickAdjustRestockProduct(btn.dataset.quickRestockInc, +1);
+      });
+    });
     grid.querySelectorAll('.model-card[data-admin-photo-id]').forEach((card) => {
       card.addEventListener('click', (e) => {
-        if (e.target.closest('.model-select-chk') || e.target.closest('.inv-item-qr-btn')) return;
+        if (
+          e.target.closest('.model-select-chk') ||
+          e.target.closest('.inv-item-qr-btn') ||
+          e.target.closest('.quick-restock-dec-btn') ||
+          e.target.closest('.quick-restock-inc-btn') ||
+          e.target.closest('.model-card-photo-btn')
+        ) {
+          return;
+        }
+        if (state.activeInvTool === 'restock' && state.quickRestockEnabled !== false && card.dataset.restockPickId) {
+          quickAdjustRestockProduct(card.dataset.restockPickId, +1);
+          return;
+        }
         openAdminPhotoModal(card.dataset.adminPhotoId);
       });
     });
@@ -6522,8 +6590,355 @@ function buildRestockDraftPlan() {
   }
 
   state.restockPlan = candidates;
+  mergeQuickPicksIntoRestockPlan();
   renderObsoleteAuditUI(obsoleteList);
-  return candidates;
+  return state.restockPlan;
+}
+
+function getActiveQuickRestockBranchId() {
+  const globalBranchId = document.getElementById('globalBranch')?.value || '';
+  if (globalBranchId && (globalBranchId === 'br-molave' || globalBranchId === 'br-tambulig' || globalBranchId === 'br-bonifacio')) {
+    return globalBranchId;
+  }
+  return state.quickRestockBranchId || 'br-molave';
+}
+
+function getActiveRestockSupplierMode() {
+  return document.querySelector('input[name="restockSupplierMode"]:checked')?.value || 'LOWEST';
+}
+
+function getSupplierShortLabel(modeOrName) {
+  const s = String(modeOrName || '').trim().toUpperCase();
+  if (s === 'AB' || s.includes('AB MAIN')) return 'AB Main';
+  if (s === 'AK' || s.includes('A&K')) return 'A&K';
+  if (s === 'ONLINE' || s.includes('ONLINE')) return 'Online';
+  return 'Lowest';
+}
+
+function resolveQuickRestockSupplier(item, mode = 'LOWEST') {
+  const ab = Number(item?.cost_ab) || 0;
+  const ak = Number(item?.cost_ak) || 0;
+  const on = Number(item?.cost_online) || 0;
+  const fallbackCost = Number(item?.cost_price) || 0;
+  const srp = Number(item?.base_price) || 0;
+  const estFallback = srp > 0 ? Math.round(srp * 0.85) : 0;
+
+  if (mode === 'AB' || mode === 'AB Main Supplier') {
+    const unitCost = ab > 0 ? ab : fallbackCost > 0 ? fallbackCost : estFallback;
+    return { supplier: 'AB Main Supplier', unitCost, isEstimatedCost: !(ab > 0) };
+  }
+  if (mode === 'AK' || mode === 'A&K') {
+    const unitCost = ak > 0 ? ak : ab > 0 ? ab : fallbackCost > 0 ? fallbackCost : estFallback;
+    return { supplier: 'A&K', unitCost, isEstimatedCost: !(ak > 0) };
+  }
+  if (mode === 'ONLINE' || mode === 'Online Purchase') {
+    const unitCost = on > 0 ? on : fallbackCost > 0 ? fallbackCost : estFallback;
+    return { supplier: 'Online Purchase', unitCost, isEstimatedCost: !(on > 0) };
+  }
+  const sup = resolveSupplierForProduct(item, 'LOWEST') || { supplier: 'AB Main Supplier', unitCost: 0 };
+  const rawCost = Number(sup.unitCost) || 0;
+  const useEst = rawCost <= 0 && estFallback > 0;
+  return {
+    supplier: sup.supplier,
+    unitCost: useEst ? estFallback : rawCost,
+    isEstimatedCost: useEst,
+  };
+}
+
+function createQuickRestockRow(item, branchObj, supplierMode, qty = 1) {
+  const sup = resolveQuickRestockSupplier(item, supplierMode);
+  const price = Number(item.base_price) || 0;
+  const websiteCost = Number(item.cost_price) || 0;
+  const savingsVsWebsite = !sup.isEstimatedCost && websiteCost > 0 && websiteCost <= price * 1.05 && sup.unitCost > 0
+    ? websiteCost - sup.unitCost
+    : 0;
+  const tier = getCellphonePriceTier(item);
+  const avail = Math.max(0, Number(item.byBranch?.[branchObj.id]?.qtyAvailable) || 0);
+  const reorderPoint = Math.max(1, Number(item.byBranch?.[branchObj.id]?.reorderPoint) || 1);
+  return {
+    key: `${item.id}::${branchObj.id}`,
+    productId: item.id,
+    brand: item.brand || '',
+    model: item.model || item.name,
+    displayModel: formatSwapModelName({ brand: item.brand || '', model: item.model || item.name }),
+    sku: item.website_codes || item.sku || '',
+    imageUrl: item.imageUrl || '',
+    branchId: branchObj.id,
+    branchName: branchObj.name,
+    supplier: sup.supplier,
+    unitCost: Number(sup.unitCost) || 0,
+    isEstimatedCost: Boolean(sup.isEstimatedCost),
+    srp: price,
+    tierKey: tier.key,
+    tierRank: tier.rank,
+    tierLabel: tier.label,
+    tierColor: tier.color,
+    websiteCost,
+    savingsVsWebsite,
+    avail,
+    pendingQty: 0,
+    pendingRefs: [],
+    effectiveAvail: avail,
+    coveredByPending: false,
+    excludedUnavailable: false,
+    reorderPoint,
+    targetQty: Math.max(avail + qty, reorderPoint),
+    suggestedQty: qty,
+    rawNeededWithoutPending: qty,
+    savedByPendingQty: 0,
+    branchDemand30: 0,
+    branchDemand90: 0,
+    branchAllSold: 0,
+    storewideDemand30: 0,
+    storewideDemand90: 0,
+    storewideAllSold: 0,
+    qty,
+    selected: true,
+    isQuickPick: true,
+  };
+}
+
+function mergeQuickPicksIntoRestockPlan() {
+  if (!Array.isArray(state.restockPlan)) state.restockPlan = [];
+  if (!(state.quickRestockPicks instanceof Map)) state.quickRestockPicks = new Map();
+  if (!state.quickRestockPicks.size) return state.restockPlan;
+  const byKey = new Map(state.restockPlan.map((r, i) => [r.key, i]));
+  for (const [key, pick] of state.quickRestockPicks.entries()) {
+    if (!pick || !(Number(pick.qty) > 0)) {
+      state.quickRestockPicks.delete(key);
+      continue;
+    }
+    if (byKey.has(key)) {
+      const idx = byKey.get(key);
+      Object.assign(state.restockPlan[idx], {
+        qty: Number(pick.qty) || 1,
+        selected: true,
+        supplier: pick.supplier,
+        unitCost: Number(pick.unitCost) || 0,
+        isEstimatedCost: Boolean(pick.isEstimatedCost),
+        isQuickPick: true,
+      });
+    } else {
+      state.restockPlan.push({ ...pick });
+      byKey.set(key, state.restockPlan.length - 1);
+    }
+  }
+  return state.restockPlan;
+}
+
+function syncQuickPickFromPlanRow(row) {
+  if (!row?.key) return;
+  if (!(state.quickRestockPicks instanceof Map)) state.quickRestockPicks = new Map();
+  if (row.selected && Number(row.qty) > 0 && (row.isQuickPick || state.quickRestockPicks.has(row.key))) {
+    row.isQuickPick = true;
+    state.quickRestockPicks.set(row.key, { ...row });
+  } else {
+    row.isQuickPick = false;
+    state.quickRestockPicks.delete(row.key);
+  }
+}
+
+function quickAdjustRestockProduct(productId, delta = 1, opts = {}) {
+  const items = state.inventory?.items || [];
+  const branches = state.inventory?.branches || [];
+  const item = items.find((x) => x.id === productId);
+  if (!item) return;
+  const statusEl = document.getElementById('restockQuickStatus');
+  if (isRepoInventoryItem(item)) {
+    if (statusEl) {
+      statusEl.style.color = '#fbbf24';
+      statusEl.textContent = 'Repo units cannot be added to supplier restock.';
+    }
+    return;
+  }
+  const branchId = opts.branchId || getActiveQuickRestockBranchId();
+  const branchObj = branches.find((b) => b.id === branchId) || branches[0] || { id: branchId, name: branchId === 'br-tambulig' ? 'Tambulig' : branchId === 'br-bonifacio' ? 'Bonifacio' : 'Molave' };
+  const supplierMode = opts.supplierMode || getActiveRestockSupplierMode();
+  if (!Array.isArray(state.restockPlan)) state.restockPlan = [];
+  if (!(state.quickRestockPicks instanceof Map)) state.quickRestockPicks = new Map();
+
+  const key = `${productId}::${branchObj.id}`;
+  const existingIdx = state.restockPlan.findIndex((r) => r.key === key);
+  const existing = existingIdx >= 0 ? state.restockPlan[existingIdx] : state.quickRestockPicks.get(key) || null;
+
+  if (existing) {
+    const newQty = (Number(existing.qty) || 0) + Number(delta || 0);
+    if (newQty <= 0) {
+      existing.qty = 0;
+      existing.selected = false;
+      existing.isQuickPick = false;
+      state.quickRestockPicks.delete(key);
+      if (statusEl) {
+        statusEl.style.color = 'var(--muted)';
+        statusEl.textContent = `Removed ${existing.displayModel} (${branchObj.name}).`;
+      }
+    } else {
+      existing.qty = newQty;
+      existing.selected = true;
+      existing.isQuickPick = true;
+      if (delta > 0 && opts.updateSupplier !== false) {
+        const sup = resolveQuickRestockSupplier(item, supplierMode);
+        existing.supplier = sup.supplier;
+        existing.unitCost = Number(sup.unitCost) || 0;
+        existing.isEstimatedCost = Boolean(sup.isEstimatedCost);
+      }
+      if (existingIdx < 0) state.restockPlan.push(existing);
+      state.quickRestockPicks.set(key, { ...existing });
+      if (statusEl) {
+        statusEl.style.color = '#34d399';
+        statusEl.textContent = `${delta > 0 ? '+' : ''}${delta} ${existing.displayModel} → ${branchObj.name} (${getSupplierShortLabel(existing.supplier)}, ${newQty} pc${newQty === 1 ? '' : 's'}).`;
+      }
+    }
+  } else if (delta > 0) {
+    const row = createQuickRestockRow(item, branchObj, supplierMode, delta);
+    state.restockPlan.push(row);
+    state.quickRestockPicks.set(key, { ...row });
+    if (statusEl) {
+      statusEl.style.color = '#34d399';
+      statusEl.textContent = `Added ${row.displayModel} → ${branchObj.name} (${getSupplierShortLabel(row.supplier)}).`;
+    }
+  }
+
+  renderQuickRestockBar();
+  renderRestockCards();
+  renderInventory();
+}
+
+function updateQuickRestockSupplier(key, newSupplierName) {
+  const row = (state.restockPlan || []).find((r) => r.key === key);
+  if (!row) return;
+  const item = (state.inventory?.items || []).find((x) => x.id === row.productId);
+  if (item) {
+    const sup = resolveQuickRestockSupplier(item, newSupplierName);
+    row.supplier = sup.supplier;
+    row.unitCost = Number(sup.unitCost) || 0;
+    row.isEstimatedCost = Boolean(sup.isEstimatedCost);
+  } else {
+    row.supplier = newSupplierName;
+  }
+  row.isQuickPick = true;
+  if (!(state.quickRestockPicks instanceof Map)) state.quickRestockPicks = new Map();
+  state.quickRestockPicks.set(key, { ...row });
+  renderQuickRestockBar();
+  renderRestockCards();
+  renderInventory();
+}
+
+async function copyCurrentRestockPlan(statusEl, triggerBtn = null) {
+  mergeQuickPicksIntoRestockPlan();
+  const text = buildReorderCopyText(null);
+  if (!text) {
+    if (statusEl) {
+      statusEl.style.color = '#fbbf24';
+      statusEl.textContent = 'Select or tap at least one product card first.';
+    }
+    return false;
+  }
+  const ok = await copyTextToClipboard(text);
+  if (statusEl) {
+    statusEl.style.color = ok ? '#34d399' : '#f87171';
+    statusEl.textContent = ok ? '✓ Copied Reorder request to clipboard!' : 'Unable to copy automatically.';
+  }
+  if (ok && triggerBtn) {
+    const orig = triggerBtn.dataset.origLabel || triggerBtn.textContent;
+    triggerBtn.dataset.origLabel = orig;
+    triggerBtn.textContent = '✓ COPIED';
+    setTimeout(() => {
+      if (triggerBtn.isConnected) triggerBtn.textContent = orig;
+    }, 1800);
+  }
+  return ok;
+}
+
+function renderQuickRestockBar() {
+  const card = document.getElementById('restockQuickPickCard');
+  if (!card) return;
+  const supMode = getActiveRestockSupplierMode();
+  const branchId = getActiveQuickRestockBranchId();
+
+  const toggleEl = document.getElementById('restockQuickPickToggle');
+  if (toggleEl) toggleEl.checked = state.quickRestockEnabled !== false;
+
+  card.querySelectorAll('#restockQuickSupplierBtns .restock-quick-pill').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.supplierMode === supMode);
+  });
+  card.querySelectorAll('#restockQuickBranchBtns .restock-quick-pill').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.branchId === branchId);
+  });
+
+  mergeQuickPicksIntoRestockPlan();
+  const selected = (state.restockPlan || []).filter((r) => r.selected && Number(r.qty) > 0);
+  const totalPcs = selected.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+  const totalCost = selected.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.unitCost) || 0), 0);
+
+  const sumEl = document.getElementById('restockQuickSummary');
+  if (sumEl) {
+    sumEl.innerHTML = `<strong>${fmtNum(selected.length)}</strong> item(s) • <strong>${fmtNum(totalPcs)}</strong> pc${totalPcs === 1 ? '' : 's'} • Est. <strong style="color:var(--gold-bright);">${fmtCurrency(totalCost)}</strong>`;
+  }
+
+  const listEl = document.getElementById('restockQuickList');
+  if (!listEl) return;
+  if (!selected.length) {
+    listEl.classList.add('hidden');
+    listEl.innerHTML = '';
+    return;
+  }
+  listEl.classList.remove('hidden');
+  listEl.innerHTML = selected
+    .map((r) => {
+      const escKey = String(r.key || '').replace(/"/g, '&quot;');
+      const costTag = r.unitCost > 0 ? `${fmtCurrency(r.unitCost)}${r.isEstimatedCost ? ' (est)' : ''}` : '₱0.00';
+      return `<div class="restock-quick-chip">
+        <div class="restock-quick-chip-top">
+          <div style="min-width:0;">
+            <div class="restock-quick-chip-title">${r.displayModel}</div>
+            <div class="small muted">${r.branchName} • ${costTag}</div>
+          </div>
+          <button type="button" class="secondary quick-chip-rm-btn" data-key="${escKey}" style="min-height:22px;padding:0 6px;font-size:11px;" title="Remove">✕</button>
+        </div>
+        <div class="restock-quick-chip-bot">
+          <select class="quick-chip-sup-sel" data-key="${escKey}">
+            ${SUPPLIER_ORDER.map((s) => `<option value="${s}" ${r.supplier === s ? 'selected' : ''}>${getSupplierShortLabel(s)}</option>`).join('')}
+          </select>
+          <span class="restock-quick-stepper">
+            <button type="button" class="secondary quick-chip-dec-btn" data-pid="${r.productId}" data-bid="${r.branchId}">−</button>
+            <strong style="min-width:20px;text-align:center;font-size:12px;">${fmtNum(r.qty)}</strong>
+            <button type="button" class="quick-chip-inc-btn" data-pid="${r.productId}" data-bid="${r.branchId}">+</button>
+          </span>
+        </div>
+      </div>`;
+    })
+    .join('');
+
+  listEl.querySelectorAll('.quick-chip-sup-sel').forEach((sel) => {
+    sel.addEventListener('change', (e) => {
+      updateQuickRestockSupplier(e.target.dataset.key, e.target.value);
+    });
+  });
+  listEl.querySelectorAll('.quick-chip-dec-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      quickAdjustRestockProduct(btn.dataset.pid, -1, { branchId: btn.dataset.bid, updateSupplier: false });
+    });
+  });
+  listEl.querySelectorAll('.quick-chip-inc-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      quickAdjustRestockProduct(btn.dataset.pid, +1, { branchId: btn.dataset.bid, updateSupplier: false });
+    });
+  });
+  listEl.querySelectorAll('.quick-chip-rm-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const row = (state.restockPlan || []).find((r) => r.key === btn.dataset.key);
+      if (row) {
+        row.qty = 0;
+        row.selected = false;
+        row.isQuickPick = false;
+      }
+      state.quickRestockPicks?.delete(btn.dataset.key);
+      renderQuickRestockBar();
+      renderRestockCards();
+      renderInventory();
+    });
+  });
 }
 
 function getFilteredRestockRows() {
@@ -6782,8 +7197,12 @@ function renderRestockCards() {
   grid.querySelectorAll('.reorder-row-chk').forEach((chk) => {
     chk.addEventListener('change', (e) => {
       const idx = Number(e.target.dataset.idx);
-      if (state.restockPlan?.[idx]) state.restockPlan[idx].selected = e.target.checked;
+      if (state.restockPlan?.[idx]) {
+        state.restockPlan[idx].selected = e.target.checked;
+        syncQuickPickFromPlanRow(state.restockPlan[idx]);
+      }
       renderRestockCards();
+      if (state.activeInvTool === 'restock') renderInventory();
     });
   });
 
@@ -6795,10 +7214,14 @@ function renderRestockCards() {
       if (state.restockPlan?.[idx]) {
         state.restockPlan[idx].qty = val;
         if (val === 0) state.restockPlan[idx].selected = false;
+        syncQuickPickFromPlanRow(state.restockPlan[idx]);
       }
       renderRestockCards();
+      if (state.activeInvTool === 'restock') renderInventory();
     });
   });
+
+  renderQuickRestockBar();
 
   grid.querySelectorAll('.restock-save-cost-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -8614,13 +9037,16 @@ async function createSavedOrderFromDraft(opts = {}) {
     initialStatus = 'Sent to Supplier',
     excludeUnchecked = false,
     openInPreview = false,
+    ignoreBudgetCap = false,
   } = opts || {};
+  mergeQuickPicksIntoRestockPlan();
   if (!state.restockPlan) buildRestockDraftPlan();
   let draftSelected = (state.restockPlan || []).filter(
     (r) => r.selected && Number(r.qty) > 0 && (!excludeUnchecked || !state.previewUncheckedKeys?.has(r.key))
   );
-  // Enforce the Net Order Budget cap at save time so a plan can never exceed it (e.g. ₱200,000)
-  const budgetCap = parseMoneyInput(document.getElementById('restockBudgetInput')?.value);
+  // Enforce the Net Order Budget cap at save time so a budgeted plan can never exceed it (skip for manual card-click picks)
+  const hasQuickPick = draftSelected.some((r) => r.isQuickPick);
+  const budgetCap = ignoreBudgetCap || hasQuickPick ? 0 : parseMoneyInput(document.getElementById('restockBudgetInput')?.value);
   let trimmedNote = '';
   if (budgetCap > 0) {
     let spent = 0;
@@ -9770,11 +10196,79 @@ document.getElementById('previewRestockPlanBtn')?.addEventListener('click', () =
   state.previewOrderOverride = null;
   state.previewUncheckedKeys = new Set();
   if (!state.restockPlan) buildRestockDraftPlan();
+  mergeQuickPicksIntoRestockPlan();
   renderReorderPreviewModal();
   document.getElementById('reorderPreviewModal')?.classList.remove('hidden');
 });
 
+document.getElementById('copyRestockPlanBtn')?.addEventListener('click', (e) => {
+  copyCurrentRestockPlan(document.getElementById('restockQuickStatus'), e.currentTarget);
+});
+
 document.getElementById('saveNewRestockOrderBtn')?.addEventListener('click', () => createSavedOrderFromDraft());
+
+document.getElementById('restockQuickPickToggle')?.addEventListener('change', (e) => {
+  state.quickRestockEnabled = Boolean(e.target.checked);
+  renderInventory();
+});
+
+document.querySelectorAll('#restockQuickSupplierBtns .restock-quick-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.supplierMode || 'LOWEST';
+    const radio = document.querySelector(`input[name="restockSupplierMode"][value="${mode}"]`);
+    if (radio) radio.checked = true;
+    renderQuickRestockBar();
+    renderInventory();
+  });
+});
+
+document.querySelectorAll('#restockQuickBranchBtns .restock-quick-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const bId = btn.dataset.branchId || 'br-molave';
+    state.quickRestockBranchId = bId;
+    const globalSel = document.getElementById('globalBranch');
+    if (globalSel && globalSel.value && globalSel.value !== bId) {
+      globalSel.value = bId;
+    }
+    renderQuickRestockBar();
+    renderInventory();
+  });
+});
+
+document.getElementById('quickRestockPreviewBtn')?.addEventListener('click', () => {
+  state.previewOrderOverride = null;
+  state.previewUncheckedKeys = new Set();
+  mergeQuickPicksIntoRestockPlan();
+  renderReorderPreviewModal();
+  document.getElementById('reorderPreviewModal')?.classList.remove('hidden');
+});
+
+document.getElementById('quickRestockCopyBtn')?.addEventListener('click', (e) => {
+  copyCurrentRestockPlan(document.getElementById('restockQuickStatus'), e.currentTarget);
+});
+
+document.getElementById('quickRestockSaveBtn')?.addEventListener('click', () => {
+  createSavedOrderFromDraft({ ignoreBudgetCap: true });
+});
+
+document.getElementById('quickRestockClearBtn')?.addEventListener('click', () => {
+  if (state.quickRestockPicks instanceof Map) state.quickRestockPicks.clear();
+  for (const r of state.restockPlan || []) {
+    if (r.isQuickPick || r.selected) {
+      r.selected = false;
+      r.qty = 0;
+      r.isQuickPick = false;
+    }
+  }
+  const stEl = document.getElementById('restockQuickStatus');
+  if (stEl) {
+    stEl.style.color = 'var(--muted)';
+    stEl.textContent = 'Cleared selected restock items.';
+  }
+  renderQuickRestockBar();
+  renderRestockCards();
+  renderInventory();
+});
 
 document.getElementById('restockPriorityMode')?.addEventListener('change', () => {
   buildRestockDraftPlan();
@@ -9792,6 +10286,8 @@ document.querySelectorAll('input[name="restockSupplierMode"]').forEach((r) => {
     state.previewUncheckedKeys = new Set();
     buildRestockDraftPlan();
     renderRestockCards();
+    renderQuickRestockBar();
+    renderInventory();
   });
 });
 

@@ -594,9 +594,55 @@
             <div class="restock-budget-btns">
               <button type="button" id="buildRestockPlanBtn">BUILD PLAN</button>
               <button type="button" id="previewRestockPlanBtn" class="secondary">PREVIEW / EXPORT</button>
+              <button type="button" id="copyRestockPlanBtn" class="secondary" title="Copy Reorder Request text to clipboard">📋 COPY</button>
               <button type="button" id="saveNewRestockOrderBtn" class="secondary" title="Save selected items as an order on the main screen to edit supplier-approved prices and quantities">SAVE ORDER</button>
             </div>
           </div>
+        </div>
+
+        <div id="restockQuickPickCard" class="sub-panel restock-quick-card">
+          <div class="restock-quick-head">
+            <div>
+              <strong style="font-size:12px;letter-spacing:0.6px;color:var(--gold-bright);">⚡ QUICK CARD-CLICK RESTOCK</strong>
+              <div class="small muted" style="margin-top:2px;">Select supplier &amp; branch, then click any product card below to auto-add (+1 pc).</div>
+            </div>
+            <label class="restock-check-chip" title="When checked, clicking product cards in Inventory below auto-adds them to Restock instead of opening the photo editor">
+              <input type="checkbox" id="restockQuickPickToggle" checked />
+              <span>Tap Cards to Add</span>
+            </label>
+          </div>
+          <div class="restock-quick-controls">
+            <div class="restock-quick-group">
+              <span class="restock-quick-label">PURCHASE FROM:</span>
+              <div class="restock-quick-pills" id="restockQuickSupplierBtns">
+                <button type="button" class="restock-quick-pill" data-supplier-mode="AB">AB Main</button>
+                <button type="button" class="restock-quick-pill" data-supplier-mode="AK">A&amp;K</button>
+                <button type="button" class="restock-quick-pill" data-supplier-mode="ONLINE">Online</button>
+                <button type="button" class="restock-quick-pill active" data-supplier-mode="LOWEST">Lowest Price</button>
+              </div>
+            </div>
+            <div class="restock-quick-group">
+              <span class="restock-quick-label">FOR BRANCH:</span>
+              <div class="restock-quick-pills" id="restockQuickBranchBtns">
+                <button type="button" class="restock-quick-pill active" data-branch-id="br-molave">Molave</button>
+                <button type="button" class="restock-quick-pill" data-branch-id="br-tambulig">Tambulig</button>
+                <button type="button" class="restock-quick-pill" data-branch-id="br-bonifacio">Bonifacio</button>
+              </div>
+            </div>
+          </div>
+          <div class="restock-quick-actions">
+            <div class="restock-quick-meta">
+              <span id="restockQuickSummary" class="small">0 items • 0 pcs • ₱0.00</span>
+              <span id="restockQuickStatus" class="small"></span>
+            </div>
+            <div class="restock-budget-btns">
+              <button type="button" id="quickRestockPreviewBtn">PREVIEW / EXPORT</button>
+              <button type="button" id="quickRestockCopyBtn" class="secondary">📋 COPY</button>
+              <button type="button" id="quickRestockSaveBtn" class="secondary">SAVE ORDER</button>
+              <button type="button" id="quickRestockClearBtn" class="secondary">CLEAR</button>
+            </div>
+          </div>
+          <div id="restockQuickList" class="restock-quick-list hidden"></div>
         </div>
 
         <div class="restock-toolbar-wrap">
