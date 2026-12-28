@@ -1538,7 +1538,11 @@ assert(
   stylesCss.includes('.model-card-restock-bar') &&
   !indexHtml.includes('id="cashierSwapRequestsCard"') &&
   !indexHtml.includes('id="cashierWebSwapsMirrorWrap"') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v35'),
+  fs.existsSync(path.join(rootDir, 'public/og-catalog-preview.jpg')) &&
+  catHtml.includes('og-catalog-preview.jpg') &&
+  buildMjs.includes('og-catalog-preview.jpg') &&
+  buildMjs.includes('buildBranchCatalogHtml') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v36'),
   'Quick Card-Click Restock (short-dash copy, brand+cost sorting, editable supplier cost, collapsed Pending Orders, Phaseout/Hide, SW v32) is wired end-to-end'
 );
 

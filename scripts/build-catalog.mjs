@@ -1919,7 +1919,7 @@ async function main() {
   fs.rmSync(distDir, { recursive: true, force: true });
   fs.mkdirSync(path.join(distDir, 'data'), { recursive: true });
 
-  for (const file of ['styles.css', 'math-core.js', 'sw.js', 'qr-inventory.js', 'catalog.js', 'app.js', 'ab-logo.png', 'ab-logo-square.png', 'manifest.webmanifest']) {
+  for (const file of ['styles.css', 'math-core.js', 'sw.js', 'qr-inventory.js', 'catalog.js', 'app.js', 'ab-logo.png', 'ab-logo-square.png', 'og-catalog-preview.jpg', 'manifest.webmanifest']) {
     if (fs.existsSync(path.join(publicDir, file))) {
       fs.copyFileSync(path.join(publicDir, file), path.join(distDir, file));
     }
@@ -1944,6 +1944,19 @@ async function main() {
   }
 
   const rawHtml = fs.readFileSync(path.join(publicDir, 'catalog.html'), 'utf8');
+  const buildBranchCatalogHtml = (branchObj) => {
+    const branchTitle = `AB Gadgetz ${branchObj.name} — Available Phones &amp; Installment Catalog`;
+    const branchDesc = `Browse available smartphones, ${branchObj.cash_discount_pct}% cash discount &amp; easy monthly installments at AB Gadgetz ${branchObj.name}. Official branch catalog.`;
+    const branchUrl = `https://ab-gadgetz.github.io/${branchObj.slug}/`;
+    return rawHtml
+      .replace(/<title>[\s\S]*?<\/title>/, `<title>${branchTitle}</title>`)
+      .replace(/(<meta property="og:title" content=")[^"]*(")/, `$1${branchTitle}$2`)
+      .replace(/(<meta property="og:description" content=")[^"]*(")/, `$1${branchDesc}$2`)
+      .replace(/(<meta name="description" content=")[^"]*(")/, `$1${branchDesc}$2`)
+      .replace(/(<meta name="twitter:title" content=")[^"]*(")/, `$1${branchTitle}$2`)
+      .replace(/(<meta name="twitter:description" content=")[^"]*(")/, `$1${branchDesc}$2`)
+      .replace('</head>', `  <meta property="og:url" content="${branchUrl}" />\n</head>`);
+  };
   const photoOverridesPath = path.join(publicDir, 'product-photos.json');
   const filePhotoOverrides = fs.existsSync(photoOverridesPath)
     ? (JSON.parse(fs.readFileSync(photoOverridesPath, 'utf8'))?.photos || {})
@@ -2083,7 +2096,7 @@ async function main() {
       const bDir = path.join(distDir, b.slug);
       fs.writeFileSync(path.join(distDir, 'data', b.slug + '.json'), JSON.stringify(pcBranch));
       fs.mkdirSync(bDir, { recursive: true });
-      fs.writeFileSync(path.join(bDir, 'index.html'), rawHtml);
+      fs.writeFileSync(path.join(bDir, 'index.html'), buildBranchCatalogHtml(b));
       continue;
     }
     const discountRate = b.cash_discount_pct / 100;
@@ -2176,7 +2189,7 @@ async function main() {
     fs.writeFileSync(path.join(distDir, 'data', `${b.slug}.json`), JSON.stringify(payload));
     const branchDir = path.join(distDir, b.slug);
     fs.mkdirSync(branchDir, { recursive: true });
-    fs.writeFileSync(path.join(branchDir, 'index.html'), rawHtml);
+    fs.writeFileSync(path.join(branchDir, 'index.html'), buildBranchCatalogHtml(b));
     console.log(`Built ${b.name}: ${catalog.length} available models`);
   }
 
@@ -2696,7 +2709,20 @@ async function main() {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Branch Catalogs</title>
+  <title>AB Gadgetz — Official Branch Smartphone Catalog</title>
+  <meta name="description" content="Browse available smartphones, cash discounts &amp; easy monthly installments at AB Gadgetz Molave, Tambulig &amp; Bonifacio." />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="AB Gadgetz" />
+  <meta property="og:url" content="https://ab-gadgetz.github.io/" />
+  <meta property="og:title" content="AB Gadgetz — Official Branch Smartphone Catalog" />
+  <meta property="og:description" content="Browse available smartphones, cash discounts &amp; easy monthly installments at AB Gadgetz Molave, Tambulig &amp; Bonifacio." />
+  <meta property="og:image" content="https://ab-gadgetz.github.io/og-catalog-preview.jpg" />
+  <meta property="og:image:secure_url" content="https://ab-gadgetz.github.io/og-catalog-preview.jpg" />
+  <meta property="og:image:type" content="image/jpeg" />
+  <meta property="og:image:width" content="1376" />
+  <meta property="og:image:height" content="768" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://ab-gadgetz.github.io/og-catalog-preview.jpg" />
   <link rel="icon" href="./ab-logo-square.png" type="image/png" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
