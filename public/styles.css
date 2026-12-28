@@ -149,6 +149,7 @@ button.danger { background: #a33a35; color: #fff; }
 @media (max-width: 780px) {
   .nav-kpis { margin-left: 0; width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .mini-kpi { min-width: 0; overflow: hidden; }
+  .mini-kpi:only-child { grid-column: 1 / -1; }
   .mini-kpi-top { flex-wrap: wrap; gap: 2px 6px; }
   .mini-kpi-val { font-size: clamp(12px, 3.6vw, 15px) !important; }
   .mini-kpi-sub { white-space: normal; line-height: 1.25; overflow-wrap: anywhere; }
@@ -1751,6 +1752,62 @@ body.role-cashier input[type="date"] {
   body.role-cashier .inv-cashier-filters select {
     width: 100% !important;
     min-width: 0;
+  }
+  body.role-cashier #cashierHeaderActions {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-left: 0 !important;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  body.role-cashier #cashierQuickSwapBtn {
+    white-space: nowrap;
+    min-height: 32px !important;
+    padding: 5px 12px !important;
+    font-size: 11.5px !important;
+    flex-shrink: 0;
+  }
+  body.role-cashier #cashierHeaderActions .inv-date-pdf-wrap {
+    flex: 1 0 100%;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 6px !important;
+    flex-wrap: nowrap !important;
+    width: 100% !important;
+    margin-left: 0 !important;
+  }
+  body.role-cashier #cashierHeaderActions .inv-date-pdf-wrap input[type="date"] {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 165px;
+    min-height: 34px;
+    padding: 5px 8px !important;
+    font-size: 12px !important;
+  }
+  body.role-cashier #cashierHeaderActions .download-actions {
+    display: flex !important;
+    align-items: center !important;
+    gap: 5px !important;
+    flex-wrap: nowrap !important;
+    flex-shrink: 0;
+  }
+  body.role-cashier #cashierHeaderActions .inv-dl-icon-only {
+    min-height: 34px !important;
+    padding: 5px 7px !important;
+  }
+  body.role-cashier #invFilterBar.inv-compact-row {
+    grid-template-columns: 1fr 1fr !important;
+    gap: 6px !important;
+  }
+  body.role-cashier #invFilterBar.inv-compact-row .inv-group-wrap select,
+  body.role-cashier #invFilterBar.inv-compact-row .inv-stockview-wrap select {
+    min-height: 34px;
+    font-size: 11.5px !important;
+    padding: 6px 8px !important;
   }
   body.role-cashier .inv-date-pdf-wrap {
     grid-column: 1 / -1;
