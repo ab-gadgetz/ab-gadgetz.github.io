@@ -1505,6 +1505,7 @@ assert(
   indexHtml.includes('id="autoSuggestRestockBtn"') &&
   indexHtml.includes('id="restockAutoSuggestWrap"') &&
   indexHtml.includes('id="restockQuickSearchInput"') &&
+  indexHtml.includes('id="restockHideOldToggle"') &&
   indexHtml.includes('id="restockQuickSupplierBtns"') &&
   indexHtml.includes('id="restockQuickBranchBtns"') &&
   indexHtml.includes('id="quickRestockPreviewBtn"') &&
@@ -1517,6 +1518,8 @@ assert(
   !indexHtml.includes('id="orderFundsToggle"') &&
   indexHtml.includes('id="savedOrdersBody" class="hidden"') &&
   appJs.includes('restockAutoSuggestActive') &&
+  appJs.includes('restockHideOldLduRepaired') &&
+  appJs.includes('isHiddenOldOrSpecialRestockItem') &&
   appJs.includes('applyLifecycleOverridesToInventory') &&
   appJs.includes('saveLifecycleOverrides') &&
   appJs.includes('isRestockCardBrowse') &&
@@ -1535,7 +1538,7 @@ assert(
   stylesCss.includes('.model-card-restock-bar') &&
   !indexHtml.includes('id="cashierSwapRequestsCard"') &&
   !indexHtml.includes('id="cashierWebSwapsMirrorWrap"') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v34'),
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v35'),
   'Quick Card-Click Restock (short-dash copy, brand+cost sorting, editable supplier cost, collapsed Pending Orders, Phaseout/Hide, SW v32) is wired end-to-end'
 );
 

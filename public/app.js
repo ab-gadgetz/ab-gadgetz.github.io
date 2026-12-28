@@ -22,6 +22,7 @@ const state = {
   userRole: 'ADMIN',
   userBranchId: '',
   quickRestockEnabled: true,
+  restockHideOldLduRepaired: true,
   restockAutoSuggestActive: false,
   quickRestockBranchId: 'br-molave',
   quickRestockPicks: new Map(),
@@ -4054,6 +4055,8 @@ function renderInventory() {
     : branches;
 
   const isRestockCardBrowse = state.userRole === 'ADMIN' && state.activeInvTool === 'restock' && state.quickRestockEnabled !== false;
+  const hideOldActive = isRestockCardBrowse && state.restockHideOldLduRepaired !== false;
+  const hideOldDemandIdx = hideOldActive && typeof buildRestockDemandIndex === 'function' ? buildRestockDemandIndex() : null;
   const quickRestockSearch = isRestockCardBrowse ? (document.getElementById('restockQuickSearchInput')?.value || '').trim().toLowerCase() : '';
   const search = quickRestockSearch || document.getElementById('invSearch').value.trim().toLowerCase();
   const cat = document.getElementById('invCategory').value;
@@ -4103,9 +4106,18 @@ function renderInventory() {
 
     let matchView = true;
     if (stockView === 'available') {
-      matchView = isRestockCardBrowse
-        ? (item.lifecycle_status || 'Active') === 'Active'
-        : itemAvail > 0;
+      if (isRestockCardBrowse) {
+        const isAct = (item.lifecycle_status || 'Active') === 'Active';
+        if (!isAct) {
+          matchView = false;
+        } else if (hideOldActive && typeof isHiddenOldOrSpecialRestockItem === 'function') {
+          matchView = !isHiddenOldOrSpecialRestockItem(item, branches, hideOldDemandIdx);
+        } else {
+          matchView = true;
+        }
+      } else {
+        matchView = itemAvail > 0;
+      }
     } else if (stockView === 'missing_cost') matchView = itemAvail > 0 && (Number(item.cost_price) || 0) <= 0;
     else if (stockView === 'subject_phaseout') matchView = item.lifecycle_status === 'Subject to Phaseout';
     else if (stockView === 'phaseout') matchView = item.lifecycle_status !== 'Active';
@@ -6251,6 +6263,23 @@ function getProductMovementSummary(item, demandIdx) {
   return { sold: 0, sold90: 0, sold30: 0, restocked: 0, totalMovements: 0 };
 }
 
+function isHiddenOldOrSpecialRestockItem(item, branches, demandIdx) {
+  if (!item) return true;
+  const label = `${item.name || ''} ${item.model || ''} ${item.sku || ''}`;
+  if (/\bLDU\b|\bREPAIRED\b/i.test(label)) return true;
+  let totalAvail = 0;
+  for (const b of branches || []) totalAvail += Number(item.byBranch?.[b.id]?.qtyAvailable) || 0;
+  if (totalAvail > 0) return false;
+  const hasAnyCost =
+    Number(item.cost_price) > 0 ||
+    Number(item.cost_ab) > 0 ||
+    Number(item.cost_ak) > 0 ||
+    Number(item.cost_online) > 0;
+  if (hasAnyCost) return false;
+  const mv = getProductMovementSummary(item, demandIdx);
+  return mv.sold === 0 && mv.sold90 === 0 && mv.restocked === 0;
+}
+
 function isObsoleteOrNonMoving(item, branches, demandIdx) {
   let totalAvail = 0;
   for (const b of branches) totalAvail += Number(item.byBranch?.[b.id]?.qtyAvailable) || 0;
@@ -7014,6 +7043,8 @@ function renderQuickRestockBar() {
 
   const toggleEl = document.getElementById('restockQuickPickToggle');
   if (toggleEl) toggleEl.checked = state.quickRestockEnabled !== false;
+  const hideOldEl = document.getElementById('restockHideOldToggle');
+  if (hideOldEl) hideOldEl.checked = state.restockHideOldLduRepaired !== false;
 
   card.querySelectorAll('#restockQuickSupplierBtns .restock-quick-pill').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.supplierMode === supMode);
@@ -10401,6 +10432,11 @@ document.getElementById('saveNewRestockOrderBtn')?.addEventListener('click', () 
 
 document.getElementById('restockQuickPickToggle')?.addEventListener('change', (e) => {
   state.quickRestockEnabled = Boolean(e.target.checked);
+  renderInventory();
+});
+
+document.getElementById('restockHideOldToggle')?.addEventListener('change', (e) => {
+  state.restockHideOldLduRepaired = Boolean(e.target.checked);
   renderInventory();
 });
 

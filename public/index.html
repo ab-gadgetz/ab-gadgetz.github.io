@@ -564,10 +564,16 @@
               <strong style="font-size:12px;letter-spacing:0.6px;color:var(--gold-bright);">⚡ QUICK CARD-CLICK RESTOCK</strong>
               <div class="small muted" style="margin-top:2px;">Select supplier &amp; branch, then click any product card below (each click adds +1 pc).</div>
             </div>
-            <label class="restock-check-chip" title="When checked, clicking product cards in Inventory below auto-adds them to Restock instead of opening the photo editor">
-              <input type="checkbox" id="restockQuickPickToggle" checked />
-              <span>Tap Cards to Add</span>
-            </label>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <label class="restock-check-chip" title="Automatically hide LDU, Repaired units, and 0-stock / 0-sales / 0-cost old models from clickable cards">
+                <input type="checkbox" id="restockHideOldToggle" checked />
+                <span>Hide Old / LDU / Repaired</span>
+              </label>
+              <label class="restock-check-chip" title="When checked, clicking product cards in Inventory below auto-adds them to Restock instead of opening the photo editor">
+                <input type="checkbox" id="restockQuickPickToggle" checked />
+                <span>Tap Cards to Add</span>
+              </label>
+            </div>
           </div>
           <div class="restock-quick-controls">
             <div class="restock-quick-group">
