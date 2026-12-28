@@ -24,6 +24,7 @@ const state = {
   quickRestockEnabled: true,
   restockHideOldLduRepaired: true,
   restockAutoSuggestActive: false,
+  cashierSwapType: 'Cellphones',
   quickRestockBranchId: 'br-molave',
   quickRestockPicks: new Map(),
 };
@@ -5567,6 +5568,19 @@ function syncCashierStockSwapShortcutBtn() {
 
 async function loadCashierStockSwapTab(force = false) {
   await Promise.all([loadInventory(force), loadDemandIndexForSwaps(), loadStockSwapRequests(force)]);
+  const dayInfo = getClientManilaDayInfo();
+  if (dayInfo.isMonday) {
+    const branchId = state.userBranchId || 'br-molave';
+    const typeFilter = state.cashierSwapType || 'Cellphones';
+    const list = computeStockSwapSuggestions({
+      typeFilter,
+      targetBranchId: 'ALL',
+      modeFilter: 'DEMAND_AND_ZERO',
+      enforceMonday: true,
+    }).filter((s) => s.fromBranchId === branchId);
+    state.cashierSwapSuggestions = list;
+    state.cashierSwapSuggestedOnce = true;
+  }
   renderCashierStockSwapTab();
 }
 
@@ -5888,12 +5902,11 @@ async function handleCashierSuggestSwapsClick() {
     await loadDemandIndexForSwaps();
     await loadStockSwapRequests(true);
     const branchId = state.userBranchId || 'br-molave';
-    const typeFilter = document.getElementById('cashierSwapTypeFilter')?.value || 'Cellphones';
-    const modeFilter = document.getElementById('cashierSwapModeFilter')?.value || 'DEMAND_AND_ZERO';
+    const typeFilter = state.cashierSwapType || 'Cellphones';
     const list = computeStockSwapSuggestions({
       typeFilter,
       targetBranchId: 'ALL',
-      modeFilter,
+      modeFilter: 'DEMAND_AND_ZERO',
       enforceMonday: true,
     }).filter((s) => s.fromBranchId === branchId);
     state.cashierSwapSuggestions = list;
@@ -5997,9 +6010,9 @@ async function submitCashierStockSwapRequests() {
     if (document.getElementById('cashierSwapNoteInput')) document.getElementById('cashierSwapNoteInput').value = '';
     // Recompute outgoing transfer suggestions with updated reserved quantities
     state.cashierSwapSuggestions = computeStockSwapSuggestions({
-      typeFilter: document.getElementById('cashierSwapTypeFilter')?.value || 'Cellphones',
+      typeFilter: state.cashierSwapType || 'Cellphones',
       targetBranchId: 'ALL',
-      modeFilter: document.getElementById('cashierSwapModeFilter')?.value || 'DEMAND_AND_ZERO',
+      modeFilter: 'DEMAND_AND_ZERO',
       enforceMonday: true,
     }).filter((s) => s.fromBranchId === branchId);
     if (msgEl) {
@@ -6015,11 +6028,14 @@ document.getElementById('cashierQuickSwapBtn')?.addEventListener('click', () => 
   switchTab('stockswap');
 });
 document.getElementById('cashierSwapRefreshBtn')?.addEventListener('click', () => loadCashierStockSwapTab(true));
-document.getElementById('cashierSwapTypeFilter')?.addEventListener('change', () => {
-  if (state.cashierSwapSuggestedOnce && getClientManilaDayInfo().isMonday) handleCashierSuggestSwapsClick();
-});
-document.getElementById('cashierSwapModeFilter')?.addEventListener('change', () => {
-  if (state.cashierSwapSuggestedOnce && getClientManilaDayInfo().isMonday) handleCashierSuggestSwapsClick();
+document.querySelectorAll('#cashierSwapTypeBtns .cashier-swap-type-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.cashierSwapType = btn.dataset.swapType || 'Cellphones';
+    document.querySelectorAll('#cashierSwapTypeBtns .cashier-swap-type-btn').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+    });
+    if (getClientManilaDayInfo().isMonday) handleCashierSuggestSwapsClick();
+  });
 });
 document.getElementById('adminSwapPrintAllBtn')?.addEventListener('click', () => {
   openCashierSwapPrintPreview(state.lastStockSwaps || [], 'Stockswap Print Preview');

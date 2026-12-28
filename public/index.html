@@ -2145,26 +2145,17 @@
     <!-- TAB 9B: CASHIER MONDAY STOCKSWAP SUGGESTIONS & REQUESTS -->
     <section id="tab-stockswap" class="tab-panel card">
       <div class="bir-header-row">
-        <div>
-          <h2 style="margin:0;">🔄 Branch Stockswaps</h2>
-          <p class="muted small" id="cashierSwapBranchSub" style="margin:4px 0 0;"></p>
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h2 style="margin:0;">🔄 Branch Stockswaps</h2>
+            <p class="muted small" id="cashierSwapBranchSub" style="margin:4px 0 0;"></p>
+          </div>
+          <div class="bir-subnav" id="cashierSwapTypeBtns" style="margin:0;">
+            <button type="button" class="bir-sub-btn cashier-swap-type-btn active" data-swap-type="Cellphones">📱 Cellphones</button>
+            <button type="button" class="bir-sub-btn cashier-swap-type-btn" data-swap-type="Accessories">🎧 Accessories</button>
+          </div>
         </div>
         <div class="bir-controls-bar">
-          <div class="field-group">
-            <label for="cashierSwapTypeFilter">Product Type</label>
-            <select id="cashierSwapTypeFilter">
-              <option value="Cellphones">Cellphones</option>
-              <option value="Accessories">Accessories</option>
-              <option value="ALL">All Products</option>
-            </select>
-          </div>
-          <div class="field-group">
-            <label for="cashierSwapModeFilter">Priority</label>
-            <select id="cashierSwapModeFilter">
-              <option value="DEMAND_AND_ZERO">Demand + 0-Stock</option>
-              <option value="DEMAND_ONLY">Demand Shortages Only</option>
-            </select>
-          </div>
           <button type="button" id="cashierSwapRefreshBtn" class="secondary">🔄 Refresh</button>
         </div>
       </div>
