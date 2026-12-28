@@ -1514,6 +1514,7 @@ assert(
   indexHtml.includes('id="quickRestockPhaseoutBtn"') &&
   indexHtml.includes('id="quickRestockClearBtn"') &&
   indexHtml.includes('id="bulkPhaseoutBtn"') &&
+  !indexHtml.includes('id="orderFundsToggle"') &&
   appJs.includes('restockAutoSuggestActive') &&
   appJs.includes('applyLifecycleOverridesToInventory') &&
   appJs.includes('saveLifecycleOverrides') &&
@@ -1527,8 +1528,8 @@ assert(
   stylesCss.includes('.restock-quick-search-row') &&
   stylesCss.includes('.restock-pick-mode') &&
   stylesCss.includes('.model-card-restock-bar') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v27'),
-  'Quick Card-Click Restock (opt-in Auto-Suggest, 0-stock Active models, Phaseout/Hide buttons, Copy, Preview/Export & SW v27) is wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v28'),
+  'Quick Card-Click Restock (opt-in Auto-Suggest, 0-stock Active models, Phaseout/Hide buttons, Order Funds removed & SW v28) is wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

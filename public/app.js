@@ -9984,8 +9984,8 @@ function updateOrderFundsSummaryUI(syncToInput = true) {
     `;
   }
   const budgetInp = document.getElementById('restockBudgetInput');
-  // Never wipe a budget the owner typed manually (e.g. ₱200,000) with the auto Net Order Budget (often ₱0)
-  if (budgetInp && syncToInput && !state.budgetManual) {
+  // Only sync Net Order Budget into #restockBudgetInput when the Order Funds panel is present
+  if (budgetInp && sumGrid && syncToInput && !state.budgetManual) {
     budgetInp.value = formatMoneyInput(Math.max(0, t.netOrderBudget));
   }
 }
