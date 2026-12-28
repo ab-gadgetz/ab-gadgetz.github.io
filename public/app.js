@@ -3451,6 +3451,15 @@ function renderAdminActionAlerts() {
       pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="restock" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(96,165,250,0.45);color:#bfdbfe;">📦 ${fmtNum(lowActiveCnt)} Low/Out Models</button>`);
     }
   }
+  // 4. Unapproved Web AB Stock Deductions (DAMAGE / FREE / REPLACEMENT on Cellphones or Acc >= ₱300)
+  const auditMovements = ghBundleCache?.allMovements || state.activity?.allMovements || [];
+  if (auditMovements.length && typeof getStockDeductionAuditRows === 'function') {
+    const pendingHighVal = getStockDeductionAuditRows(auditMovements, { risk: 'HIGH_VALUE', status: 'PENDING', allDates: true });
+    if (pendingHighVal.length > 0) {
+      const valSum = pendingHighVal.reduce((s, r) => s + r.totalValue, 0);
+      pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="deductions" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(239,68,68,0.65);color:#fecaca;background:rgba(153,27,27,0.4);">🚨 ${fmtNum(pendingHighVal.length)} Unapproved Stock Out (${fmtCurrency(valSum)})</button>`);
+    }
+  }
 
   if (!pills.length) {
     bar.classList.add('hidden');
@@ -3489,6 +3498,11 @@ function renderAdminActionAlerts() {
         switchTab('inventory');
         const swBtn = document.querySelector('.inv-tool-btn[data-tool="stockswap"]');
         if (swBtn && state.activeInvTool !== 'stockswap') swBtn.click();
+      } else if (act === 'deductions') {
+        switchTab('activity');
+        setTimeout(() => {
+          document.getElementById('stockDeductionAuditPanel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 120);
       }
     });
   });
@@ -12905,6 +12919,14 @@ async function loadActivity() {
   if (globalBranch) state.actBranchFilter = globalBranch;
   const seq = ++activeActivityReqSeq;
 
+  if (IS_STATIC_GH && typeof ensureGhChunk === 'function') {
+    ensureGhChunk('movements').then(() => {
+      if (state.activeTab === 'activity') renderStockDeductionAudit();
+      renderAdminActionAlerts();
+    }).catch(() => {});
+  }
+  loadRemoteStockDeductionAudits().catch(() => {});
+
   // 1. Load and render Activity Log IMMEDIATELY without waiting on external view counters
   const activity = await api(`/api/activity?start=${start}&end=${end}`);
   if (seq !== activeActivityReqSeq) return;
@@ -13087,7 +13109,207 @@ function renderActivity() {
           .join('')
       : '<tr><td colspan="6" class="muted">No activity recorded for this filter.</td></tr>';
   }
+  renderStockDeductionAudit();
 }
+
+const STOCK_DEDUCTION_AUDITS_KEY = 'ab_deduction_audits_v1';
+let deductionAuditsRemoteLoaded = false;
+
+function getStockDeductionAuditsMap() {
+  const raw = readLocalJson(STOCK_DEDUCTION_AUDITS_KEY, {});
+  return raw && typeof raw === 'object' ? raw : {};
+}
+
+async function loadRemoteStockDeductionAudits() {
+  if (deductionAuditsRemoteLoaded) return;
+  deductionAuditsRemoteLoaded = true;
+  try {
+    const remote = await getWorkerState('stock_deduction_audits');
+    const rMap = remote?.entries && typeof remote.entries === 'object' ? remote.entries : {};
+    const lMap = getStockDeductionAuditsMap();
+    const merged = { ...rMap, ...lMap };
+    if (Object.keys(merged).length) {
+      writeLocalJson(STOCK_DEDUCTION_AUDITS_KEY, merged);
+      if (state.activeTab === 'activity') renderStockDeductionAudit();
+      renderAdminActionAlerts();
+    }
+  } catch {}
+}
+
+async function saveStockDeductionAudit(key, status, note = '') {
+  const map = getStockDeductionAuditsMap();
+  const nowIso = new Date().toISOString();
+  map[key] = { status, note: String(note || '').trim(), updatedAt: nowIso };
+  writeLocalJson(STOCK_DEDUCTION_AUDITS_KEY, map);
+  putWorkerState('stock_deduction_audits', { updatedAt: nowIso, entries: map }).catch(() => {});
+  renderStockDeductionAudit();
+  renderAdminActionAlerts();
+}
+
+function getStockDeductionAuditRows(movements, opts = {}) {
+  const audits = getStockDeductionAuditsMap();
+  const risk = opts.risk || 'HIGH_VALUE';
+  const typeFilter = opts.type || 'ALL';
+  const statusFilter = opts.status || 'ALL';
+  const branchFilter = opts.branch || 'ALL';
+  const allDates = opts.allDates !== false;
+  const start = document.getElementById('actStart')?.value || '';
+  const end = document.getElementById('actEnd')?.value || '';
+
+  const rows = [];
+  for (const m of movements || []) {
+    const dq = Number(m?.delta_qty) || 0;
+    if (dq >= 0) continue;
+    const mt = String(m?.movement_type || '').toUpperCase();
+    let kind = '';
+    if (mt.includes('DAMAGE')) kind = 'DAMAGE';
+    else if (mt.includes('REPLACEMENT')) kind = 'REPLACEMENT';
+    else if (mt.includes('FREE')) kind = 'FREE';
+    else if (mt.includes('STOCK UPDATE')) kind = 'STOCK UPDATE';
+    if (!kind) continue;
+
+    const pType = m.product_type || 'Cellphones';
+    const srp = Number(m.base_price) || 0;
+    const isHighVal = pType === 'Cellphones' || srp >= 300;
+    if (risk === 'HIGH_VALUE' && !isHighVal) continue;
+    if (risk === 'CELLPHONES' && pType !== 'Cellphones') continue;
+    if (typeFilter !== 'ALL' && kind !== typeFilter) continue;
+    if (branchFilter !== 'ALL' && m.branch_id !== branchFilter) continue;
+
+    const dt = String(m.recorded_at || '').slice(0, 10);
+    if (!allDates && ((start && dt < start) || (end && dt > end))) continue;
+
+    const key = String(m.id || `${m.branch_id}::${m.product_id}::${dt}::${kind}::${Math.abs(dq)}`);
+    const audit = audits[key] || null;
+    const reviewStatus = audit?.status || 'PENDING';
+    if (statusFilter !== 'ALL' && reviewStatus !== statusFilter) continue;
+
+    const qtyOut = Math.abs(dq);
+    rows.push({
+      key,
+      date: dt,
+      branchId: m.branch_id || '',
+      branchName: m.branch_name || m.branch_id || '',
+      kind,
+      productName: m.product_name || m.model || '',
+      sku: m.sku || '',
+      productType: pType,
+      srp,
+      qtyOut,
+      totalValue: srp * qtyOut,
+      isHighVal,
+      refNo: m.ref_no || '',
+      remarks: m.remarks || '',
+      reviewStatus,
+      ownerNote: audit?.note || '',
+    });
+  }
+  return rows.sort((a, b) => b.date.localeCompare(a.date) || b.totalValue - a.totalValue);
+}
+
+function renderStockDeductionAudit() {
+  const panel = document.getElementById('stockDeductionAuditPanel');
+  const tbody = document.querySelector('#deductionAuditTable tbody');
+  const kpiGrid = document.getElementById('deductionAuditKpiGrid');
+  if (!panel || !tbody || state.userRole !== 'ADMIN') return;
+
+  const srcMovements = ghBundleCache?.allMovements?.length ? ghBundleCache.allMovements : (state.activity?.allMovements || []);
+  const risk = document.getElementById('dedAuditRiskFilter')?.value || 'HIGH_VALUE';
+  const type = document.getElementById('dedAuditTypeFilter')?.value || 'ALL';
+  const status = document.getElementById('dedAuditStatusFilter')?.value || 'ALL';
+  const branch = document.getElementById('dedAuditBranchFilter')?.value || 'ALL';
+  const allDates = document.getElementById('dedAuditAllDatesChk')?.checked !== false;
+
+  const allInScope = getStockDeductionAuditRows(srcMovements, { risk, type, status: 'ALL', branch, allDates });
+  const pendingRows = allInScope.filter((r) => r.reviewStatus === 'PENDING');
+  const approvedRows = allInScope.filter((r) => r.reviewStatus === 'APPROVED');
+  const flaggedRows = allInScope.filter((r) => r.reviewStatus === 'FLAGGED');
+  const sumVal = (arr) => arr.reduce((s, r) => s + r.totalValue, 0);
+
+  if (kpiGrid) {
+    kpiGrid.innerHTML = `
+      <div class="summary-box" style="border-color:rgba(239,68,68,0.5);">
+        ⏳ PENDING APPROVAL
+        <strong style="color:#fca5a5;">${fmtNum(pendingRows.length)}</strong>
+        <span class="summary-note">${fmtCurrency(sumVal(pendingRows))} unreviewed</span>
+      </div>
+      <div class="summary-box">
+        📱 TOTAL IN FILTER
+        <strong>${fmtNum(allInScope.length)}</strong>
+        <span class="summary-note">${fmtCurrency(sumVal(allInScope))} SRP value</span>
+      </div>
+      <div class="summary-box">
+        ✓ APPROVED
+        <strong style="color:var(--green);">${fmtNum(approvedRows.length)}</strong>
+        <span class="summary-note">${fmtCurrency(sumVal(approvedRows))}</span>
+      </div>
+      <div class="summary-box" style="border-color:rgba(245,158,11,0.5);">
+        🚨 FLAGGED / CHARGE
+        <strong style="color:#fbbf24;">${fmtNum(flaggedRows.length)}</strong>
+        <span class="summary-note">${fmtCurrency(sumVal(flaggedRows))}</span>
+      </div>
+    `;
+  }
+
+  const visible = status === 'ALL' ? allInScope : allInScope.filter((r) => r.reviewStatus === status);
+  tbody.innerHTML = visible.length
+    ? visible.slice(0, 150).map((r) => {
+        const escKey = r.key.replace(/"/g, '&quot;');
+        const kindBadge = r.kind === 'DAMAGE'
+          ? '<span class="badge badge-danger">DAMAGE</span>'
+          : r.kind === 'REPLACEMENT'
+            ? '<span class="badge badge-warn">REPLACEMENT</span>'
+            : `<span class="badge" style="background:rgba(239,68,68,0.18);color:#fca5a5;border:1px solid rgba(239,68,68,0.45);">${r.kind}</span>`;
+        const stBadge = r.reviewStatus === 'APPROVED'
+          ? '<span class="badge badge-ok">✓ Approved</span>'
+          : r.reviewStatus === 'FLAGGED'
+            ? '<span class="badge badge-danger">🚨 Flagged / Charge</span>'
+            : '<span class="badge badge-warn">⏳ Pending Review</span>';
+        return `
+          <tr>
+            <td style="white-space:nowrap;">${r.date}</td>
+            <td>${r.branchName}</td>
+            <td>${kindBadge}</td>
+            <td>
+              <strong>${r.productName}</strong>
+              ${r.isHighVal ? '<span class="badge badge-danger" style="font-size:9px;margin-left:4px;">HIGH VALUE</span>' : ''}
+              <div class="small muted">${r.sku}${r.srp > 0 ? ` • SRP ${fmtCurrency(r.srp)} (Total ${fmtCurrency(r.totalValue)})` : ''}</div>
+              ${r.remarks ? `<div class="small" style="color:#93c5fd;">Web AB Note: ${r.remarks}</div>` : ''}
+            </td>
+            <td><strong>-${fmtNum(r.qtyOut)}</strong></td>
+            <td>
+              ${stBadge}
+              ${r.ownerNote ? `<div class="small muted" style="margin-top:2px;">Owner: ${r.ownerNote}</div>` : ''}
+            </td>
+            <td style="white-space:nowrap;">
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                <button type="button" class="secondary ded-audit-act-btn" data-key="${escKey}" data-status="APPROVED" style="padding:3px 7px;font-size:11px;min-height:0;border-color:rgba(52,211,153,0.55);color:#86efac;">✓ Approve</button>
+                <button type="button" class="danger ded-audit-act-btn" data-key="${escKey}" data-status="FLAGGED" style="padding:3px 7px;font-size:11px;min-height:0;">🚨 Flag</button>
+              </div>
+            </td>
+          </tr>`;
+      }).join('')
+    : '<tr><td colspan="7" class="muted">No stock deductions match the selected filters.</td></tr>';
+
+  tbody.querySelectorAll('.ded-audit-act-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const k = btn.dataset.key;
+      const st = btn.dataset.status;
+      const row = visible.find((x) => x.key === k);
+      const defaultNote = st === 'FLAGGED' ? 'Unapproved deduction — verify / charge to branch' : 'Verified by Owner';
+      const note = prompt(
+        `${st === 'APPROVED' ? 'Approve' : 'Flag / Charge'} ${row?.productName || 'deduction'} (${row?.branchName || ''}):\nOptional note:`,
+        row?.ownerNote || defaultNote
+      );
+      if (note === null) return;
+      saveStockDeductionAudit(k, st, note);
+    });
+  });
+}
+
+['dedAuditRiskFilter', 'dedAuditTypeFilter', 'dedAuditStatusFilter', 'dedAuditBranchFilter', 'dedAuditAllDatesChk'].forEach((id) => {
+  document.getElementById(id)?.addEventListener('change', () => renderStockDeductionAudit());
+});
 
 document.querySelectorAll('.act-type-btn').forEach((btn) => {
   btn.addEventListener('click', () => {

@@ -2093,6 +2093,62 @@
           </table>
         </div>
       </div>
+
+      <div id="stockDeductionAuditPanel" class="sub-panel admin-only-el" style="margin-top:14px;border-color:rgba(239,68,68,0.45);">
+        <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+          <div>
+            <h3 style="margin:0;color:#fca5a5;">🛡️ Inventory Deduction Control &amp; Audit (Damaged / Free / Replacement)</h3>
+            <p class="muted small" style="margin:3px 0 0;">Tracks all Web AB stock-card deductions (<code>DAMAGE</code>, <code>FREE</code>, <code>REPLACEMENT</code>, <code>STOCK UPDATE</code>) with no owner approval in Web AB. Review, Approve, or Flag/Charge shortages here.</p>
+          </div>
+          <label class="restock-check-chip" style="margin:0;">
+            <input type="checkbox" id="dedAuditAllDatesChk" checked />
+            <span>All Synced Dates</span>
+          </label>
+        </div>
+        <div class="summary-grid" id="deductionAuditKpiGrid" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:10px;"></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+          <select id="dedAuditRiskFilter" style="width:auto;min-height:34px;font-size:12px;">
+            <option value="HIGH_VALUE">High-Value Only (Cellphones + Acc ≥ ₱300)</option>
+            <option value="CELLPHONES">Cellphones Only</option>
+            <option value="ALL">All Items (incl. Freebies/Low-Cost)</option>
+          </select>
+          <select id="dedAuditTypeFilter" style="width:auto;min-height:34px;font-size:12px;">
+            <option value="ALL">All Deduction Types</option>
+            <option value="DAMAGE">DAMAGE</option>
+            <option value="FREE">FREE</option>
+            <option value="REPLACEMENT">REPLACEMENT</option>
+            <option value="STOCK UPDATE">STOCK UPDATE (-)</option>
+          </select>
+          <select id="dedAuditStatusFilter" style="width:auto;min-height:34px;font-size:12px;">
+            <option value="ALL">All Review Statuses</option>
+            <option value="PENDING">⏳ Pending Approval</option>
+            <option value="APPROVED">✓ Approved</option>
+            <option value="FLAGGED">🚨 Flagged / Charge Branch</option>
+          </select>
+          <select id="dedAuditBranchFilter" style="width:auto;min-height:34px;font-size:12px;">
+            <option value="ALL">All Branches</option>
+            <option value="br-molave">Molave</option>
+            <option value="br-tambulig">Tambulig</option>
+            <option value="br-bonifacio">Bonifacio</option>
+          </select>
+        </div>
+        <div class="table-wrap" style="max-height:420px;overflow-y:auto;">
+          <table class="data-table" id="deductionAuditTable">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Branch</th>
+                <th>Type</th>
+                <th>Item &amp; SRP Value</th>
+                <th>Qty Out</th>
+                <th>Owner Control Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <!-- TAB 8: STAFF PINS (ADMIN ONLY) -->

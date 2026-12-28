@@ -501,7 +501,8 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
       if (!Number.isFinite(oldQty) || !Number.isFinite(newQty)) continue;
       const deltaQty = newQty - oldQty;
       if (deltaQty === 0) continue;
-      entries.push({ dateStr, ref: tds[1] || '', txType, oldQty, newQty, deltaQty });
+      const remarks = String(tds[6] || '').trim();
+      entries.push({ dateStr, ref: tds[1] || '', txType, oldQty, newQty, deltaQty, remarks });
     }
     return entries;
   };
@@ -1855,6 +1856,7 @@ async function main() {
             base_price: branchPrice.get(`${branchId}::${prod.id}`) ?? prod.base_price,
             delta_qty: ce.deltaQty,
             ref_no: String(ce.ref || '').trim(),
+            remarks: ce.remarks || '',
             movement_type: mType,
             recorded_at: `${ce.dateStr}T12:00:00.000Z`,
           });
