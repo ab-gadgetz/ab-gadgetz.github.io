@@ -1,4 +1,4 @@
-const SW_CACHE = 'ab-gadgetz-shell-v29';
+const SW_CACHE = 'ab-gadgetz-shell-v30';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

@@ -2091,6 +2091,23 @@ body.role-cashier input[type="date"] {
   min-height: 26px;
   font-size: 11px;
 }
+.quick-chip-cost-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--gold-bright);
+  font-weight: 700;
+}
+.quick-chip-cost-inp {
+  width: 82px !important;
+  padding: 2px 6px !important;
+  min-height: 26px !important;
+  font-size: 11.5px !important;
+  font-weight: 700;
+  text-align: right;
+  color: var(--gold-bright) !important;
+}
 .restock-quick-stepper {
   display: inline-flex;
   align-items: center;

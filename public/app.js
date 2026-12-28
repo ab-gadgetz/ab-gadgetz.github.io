@@ -3312,11 +3312,21 @@ async function saveProductSupplierCosts(productId, { costAb, costAk, costOnline 
   // Sync any active restock plan rows for this product
   if (state.restockPlan?.length && prod) {
     const mode = document.querySelector('input[name="restockSupplierMode"]:checked')?.value || 'LOWEST';
-    const sup = resolveSupplierForProduct(prod, mode);
     for (const r of state.restockPlan) {
-      if (r.productId === productId && sup) {
-        r.supplier = sup.supplier;
-        r.unitCost = sup.unitCost;
+      if (r.productId !== productId) continue;
+      if (r.isQuickPick) {
+        const sup = resolveQuickRestockSupplier(prod, r.supplier);
+        if (sup) {
+          r.supplier = sup.supplier;
+          r.unitCost = sup.unitCost;
+          r.isEstimatedCost = sup.isEstimatedCost;
+        }
+      } else {
+        const sup = resolveSupplierForProduct(prod, mode);
+        if (sup) {
+          r.supplier = sup.supplier;
+          r.unitCost = sup.unitCost;
+        }
       }
     }
   }
@@ -6921,6 +6931,34 @@ function updateQuickRestockSupplier(key, newSupplierName) {
   renderInventory();
 }
 
+async function updateQuickRestockCost(key, rawVal) {
+  const row = (state.restockPlan || []).find((r) => r.key === key);
+  if (!row) return;
+  const parsed = Math.max(0, Number(rawVal) || 0);
+  row.unitCost = parsed;
+  row.isEstimatedCost = false;
+  row.isQuickPick = true;
+  if (!(state.quickRestockPicks instanceof Map)) state.quickRestockPicks = new Map();
+  state.quickRestockPicks.set(key, { ...row });
+
+  const supPayload = {};
+  if (row.supplier === 'A&K') supPayload.costAk = parsed;
+  else if (row.supplier === 'Online Purchase') supPayload.costOnline = parsed;
+  else supPayload.costAb = parsed;
+
+  try {
+    await saveProductSupplierCosts(row.productId, supPayload);
+  } catch {}
+
+  const stEl = document.getElementById('restockQuickStatus');
+  if (stEl) {
+    stEl.style.color = '#34d399';
+    stEl.textContent = `Saved ${row.displayModel} (${getSupplierShortLabel(row.supplier)}) cost: ${fmtCurrency(parsed)}.`;
+  }
+  renderQuickRestockBar();
+  renderRestockCards();
+}
+
 async function copyCurrentRestockPlan(statusEl, triggerBtn = null) {
   mergeQuickPicksIntoRestockPlan();
   const text = buildReorderCopyText(null);
@@ -6984,12 +7022,13 @@ function renderQuickRestockBar() {
   listEl.innerHTML = selected
     .map((r) => {
       const escKey = String(r.key || '').replace(/"/g, '&quot;');
-      const costTag = r.unitCost > 0 ? `${fmtCurrency(r.unitCost)}${r.isEstimatedCost ? ' (est)' : ''}` : '₱0.00';
+      const costNum = Number(r.unitCost) || 0;
+      const estTag = r.isEstimatedCost ? ' (est)' : '';
       return `<div class="restock-quick-chip">
         <div class="restock-quick-chip-top">
           <div style="min-width:0;">
             <div class="restock-quick-chip-title">${r.displayModel}</div>
-            <div class="small muted">${r.branchName} • ${costTag}</div>
+            <div class="small muted">${r.branchName}${estTag} • Line: ${fmtCurrency(costNum * (Number(r.qty) || 0))}</div>
           </div>
           <button type="button" class="secondary quick-chip-rm-btn" data-key="${escKey}" style="min-height:22px;padding:0 6px;font-size:11px;" title="Remove">✕</button>
         </div>
@@ -6997,6 +7036,10 @@ function renderQuickRestockBar() {
           <select class="quick-chip-sup-sel" data-key="${escKey}">
             ${SUPPLIER_ORDER.map((s) => `<option value="${s}" ${r.supplier === s ? 'selected' : ''}>${getSupplierShortLabel(s)}</option>`).join('')}
           </select>
+          <label class="quick-chip-cost-wrap" title="Edit unit cost for ${getSupplierShortLabel(r.supplier)}">
+            <span>₱</span>
+            <input type="number" step="0.01" min="0" class="quick-chip-cost-inp" data-key="${escKey}" value="${costNum}" />
+          </label>
           <span class="restock-quick-stepper">
             <button type="button" class="secondary quick-chip-dec-btn" data-pid="${r.productId}" data-bid="${r.branchId}">−</button>
             <strong style="min-width:20px;text-align:center;font-size:12px;">${fmtNum(r.qty)}</strong>
@@ -7010,6 +7053,11 @@ function renderQuickRestockBar() {
   listEl.querySelectorAll('.quick-chip-sup-sel').forEach((sel) => {
     sel.addEventListener('change', (e) => {
       updateQuickRestockSupplier(e.target.dataset.key, e.target.value);
+    });
+  });
+  listEl.querySelectorAll('.quick-chip-cost-inp').forEach((inp) => {
+    inp.addEventListener('change', (e) => {
+      updateQuickRestockCost(e.target.dataset.key, e.target.value);
     });
   });
   listEl.querySelectorAll('.quick-chip-dec-btn').forEach((btn) => {
