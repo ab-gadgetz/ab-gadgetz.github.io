@@ -14177,6 +14177,9 @@ async function loadReceivables(forceRefresh = false) {
   if (!forceRefresh && state.receivables && state._recLoadedBranch === branchId && Date.now() - (state._recLoadedAt || 0) < 120000) {
     return;
   }
+  if (IS_STATIC_GH && typeof ensureGhChunk === 'function') {
+    await ensureGhChunk('history-installments', forceRefresh);
+  }
   state.receivables = await api(`/api/receivables/summary?branchId=${branchId}${forceRefresh ? '&refresh=1' : ''}`);
   state._recLoadedBranch = branchId;
   state._recLoadedAt = Date.now();
@@ -18889,6 +18892,74 @@ function renderReceivables() {
       <span class="summary-note">${fmtNum(t.dueAccountsCount)} past-due (${fmtCurrency(aging.totalPastDue)}) • Click to audit</span>
     </div>
   `;
+
+  const yearlyTbody = document.querySelector('#receivablesYearlyTable tbody');
+  const yearlyBadge = document.getElementById('receivablesYearlySummaryBadge');
+  if (yearlyTbody) {
+    const byYr = new Map();
+    const scopedInst = (data.installments || []).filter((r) => !globalBranchId || r.branch_id === globalBranchId);
+    for (const r of scopedInst) {
+      const yr = /^\d{4}/.test(String(r.sale_date || '')) ? String(r.sale_date).slice(0, 4) : 'Unknown';
+      if (!byYr.has(yr)) byYr.set(yr, { total: 0, paid: 0, open: 0, closedOther: 0, totalContract: 0, openBal: 0 });
+      const b = byYr.get(yr);
+      b.total += 1;
+      b.totalContract += Number(r.amount) || 0;
+      const st = String(r.status || '').trim().toLowerCase();
+      const bal = Number(r.balance) || 0;
+      if (/^(paid|fully paid|completed|closed)$/i.test(st)) {
+        b.paid += 1;
+      } else if (/^(repo|repossessed|canceled|cancelled|void)$/i.test(st)) {
+        b.closedOther += 1;
+      } else if (bal <= 0 && !/^(active|partially paid|deposited)$/i.test(st)) {
+        b.paid += 1;
+      } else {
+        b.open += 1;
+        b.openBal += Math.max(0, bal);
+      }
+    }
+    const years = [...byYr.keys()].sort((a, b) => b.localeCompare(a));
+    const totals = years.reduce(
+      (acc, yr) => {
+        const y = byYr.get(yr);
+        acc.total += y.total;
+        acc.paid += y.paid;
+        acc.open += y.open;
+        acc.closedOther += y.closedOther;
+        acc.totalContract += y.totalContract;
+        acc.openBal += y.openBal;
+        return acc;
+      },
+      { total: 0, paid: 0, open: 0, closedOther: 0, totalContract: 0, openBal: 0 }
+    );
+    if (yearlyBadge) {
+      yearlyBadge.textContent = `${fmtNum(totals.total)} total • ${fmtNum(totals.paid)} paid • ${fmtNum(totals.open)} outstanding`;
+    }
+    yearlyTbody.innerHTML = years.length
+      ? years
+          .map((yr) => {
+            const y = byYr.get(yr);
+            const paidPct = y.total > 0 ? Math.round((y.paid / y.total) * 100) : 0;
+            return `
+              <tr>
+                <td><strong>${yr}</strong></td>
+                <td><strong>${fmtNum(y.total)}</strong> <span class="small muted">(${fmtCurrency(y.totalContract)})</span></td>
+                <td><strong style="color:var(--green);">${fmtNum(y.paid)}</strong> <span class="small muted">(${paidPct}%)</span></td>
+                <td><strong style="color:#fbbf24;">${fmtNum(y.open)}</strong></td>
+                <td class="small muted">${fmtNum(y.closedOther)}</td>
+                <td><strong style="color:var(--gold-bright);">${fmtCurrency(y.openBal)}</strong></td>
+              </tr>`;
+          })
+          .join('') +
+        `<tr style="background:rgba(255,255,255,0.04);font-weight:700;">
+          <td>ALL YEARS</td>
+          <td>${fmtNum(totals.total)} <span class="small muted">(${fmtCurrency(totals.totalContract)})</span></td>
+          <td style="color:var(--green);">${fmtNum(totals.paid)} (${totals.total > 0 ? Math.round((totals.paid / totals.total) * 100) : 0}%)</td>
+          <td style="color:#fbbf24;">${fmtNum(totals.open)}</td>
+          <td class="small muted">${fmtNum(totals.closedOther)}</td>
+          <td style="color:var(--gold-bright);">${fmtCurrency(totals.openBal)}</td>
+        </tr>`
+      : '<tr><td colspan="6" class="muted">No installment orders found for this branch.</td></tr>';
+  }
 
   const agingPill = document.getElementById('receivablesAgingSummaryPill');
   if (agingPill) {

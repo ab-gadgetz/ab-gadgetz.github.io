@@ -1612,6 +1612,31 @@
         <div class="summary-grid" id="receivablesKpiGrid" style="grid-template-columns:repeat(4,minmax(0,1fr));"></div>
       </div>
 
+      <div class="sub-panel" id="receivablesYearlyPanel">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <h3 style="margin:0;">📅 Yearly Installment Orders (Total • Fully Paid • Still Outstanding)</h3>
+            <p class="muted small" style="margin:3px 0 0;">Complete historical &amp; active installment contracts grouped by release year (respects Branch filter above).</p>
+          </div>
+          <span class="badge badge-info" id="receivablesYearlySummaryBadge">Loading years...</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="receivablesYearlyTable">
+            <thead>
+              <tr>
+                <th>Year</th>
+                <th>Total Installment Orders</th>
+                <th>Fully Paid</th>
+                <th>Still Outstanding</th>
+                <th>Repo / Canceled</th>
+                <th>Outstanding Balance</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="sub-panel" id="receivablesAgingPanel">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
           <div>
