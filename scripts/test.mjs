@@ -1352,6 +1352,7 @@ assert(
   appJs.includes('adminSwapPrintAllBtn') &&
   appJs.includes('cashier-branch-copy-btn') &&
   appJs.includes('cashier-branch-print-btn') &&
+  appJs.includes('filter((s) => s.fromBranchId === branchId)') &&
   appJs.includes('printing-swap-slip') &&
   stylesCss.includes('.calc-modal,') &&
   stylesCss.includes('.pos-modal {'),
@@ -1533,7 +1534,7 @@ assert(
   stylesCss.includes('.restock-quick-search-row') &&
   stylesCss.includes('.restock-pick-mode') &&
   stylesCss.includes('.model-card-restock-bar') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v32'),
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v33'),
   'Quick Card-Click Restock (short-dash copy, brand+cost sorting, editable supplier cost, collapsed Pending Orders, Phaseout/Hide, SW v32) is wired end-to-end'
 );
 

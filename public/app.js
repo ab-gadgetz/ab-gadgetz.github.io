@@ -5558,11 +5558,11 @@ async function loadCashierStockSwapTab(force = false) {
   renderCashierStockSwapTab();
 }
 
-function getCashierSelectedSwapRows(fromBranchFilter = '') {
+function getCashierSelectedSwapRows(toBranchFilter = '') {
   const items = state.cashierSwapSuggestions || [];
   const rows = [];
   items.forEach((s, idx) => {
-    if (fromBranchFilter && s.fromBranch !== fromBranchFilter) return;
+    if (toBranchFilter && s.toBranch !== toBranchFilter) return;
     const chk = document.querySelector(`#cashierSwapSuggestionsList .cashier-swap-chk[data-idx="${idx}"]`);
     if (chk && !chk.checked) return;
     const qtyInp = document.querySelector(`#cashierSwapSuggestionsList .cashier-swap-qty[data-idx="${idx}"]`);
@@ -5672,28 +5672,28 @@ function renderCashierStockSwapTab() {
       if (!items.length) {
         sugListEl.innerHTML = `<div class="muted small" style="padding:10px 0;">No stockswaps available.</div>`;
       } else {
-        const byFrom = new Map();
+        const byTo = new Map();
         items.forEach((s, idx) => {
-          if (!byFrom.has(s.fromBranch)) byFrom.set(s.fromBranch, []);
-          byFrom.get(s.fromBranch).push({ s, idx });
+          if (!byTo.has(s.toBranch)) byTo.set(s.toBranch, []);
+          byTo.get(s.toBranch).push({ s, idx });
         });
         const sections = [];
-        for (const [fromBranch, entries] of byFrom.entries()) {
+        for (const [toBranch, entries] of byTo.entries()) {
           sections.push(`
             <div class="sub-panel" style="margin-top:8px;padding:12px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <strong style="color:var(--gold-bright);font-size:14px;">${fromBranch} Branch</strong>
+                <strong style="color:var(--gold-bright);font-size:14px;">${branchName} Branch → ${toBranch}</strong>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                  <button type="button" class="btn btn-secondary btn-compact cashier-branch-copy-btn" data-branch="${fromBranch}" title="Copy ${fromBranch} Branch stockswap">
+                  <button type="button" class="btn btn-secondary btn-compact cashier-branch-copy-btn" data-branch="${toBranch}" title="Copy Stockswap to ${toBranch}">
                     ${copyIconSvg} <span>Copy</span>
                   </button>
-                  <button type="button" class="btn btn-secondary btn-compact cashier-branch-print-btn" data-branch="${fromBranch}" title="Print Preview ${fromBranch} Branch stockswap">
+                  <button type="button" class="btn btn-secondary btn-compact cashier-branch-print-btn" data-branch="${toBranch}" title="Print Preview Stockswap to ${toBranch}">
                     🖨️ Print Preview
                   </button>
                 </div>
               </div>
               <div style="margin-top:8px;">
-                <div style="font-weight:700;font-size:13px;color:var(--text);margin-bottom:4px;">Stockswap to ${branchName}:</div>
+                <div style="font-weight:700;font-size:13px;color:var(--text);margin-bottom:4px;">Stockswap to ${toBranch}:</div>
                 ${entries
                   .map(({ s, idx }) => {
                     const disabledAttr = s.alreadyRequestedThisWeek ? 'disabled' : '';
@@ -5720,17 +5720,17 @@ function renderCashierStockSwapTab() {
 
         sugListEl.querySelectorAll('.cashier-branch-copy-btn').forEach((btn) => {
           btn.addEventListener('click', async () => {
-            const fromBranch = btn.dataset.branch;
-            const text = buildBranchSwapCopyText(fromBranch, getCashierSelectedSwapRows(fromBranch));
+            const toBranch = btn.dataset.branch;
+            const text = buildBranchSwapCopyText(branchName, getCashierSelectedSwapRows(toBranch));
             const msgEl = document.getElementById('cashierSwapActionMsg');
             if (!text) {
-              if (msgEl) msgEl.innerHTML = `<span style="color:#fcd34d;">Select at least 1 item from ${fromBranch} Branch to copy.</span>`;
+              if (msgEl) msgEl.innerHTML = `<span style="color:#fcd34d;">Select at least 1 item to transfer to ${toBranch} to copy.</span>`;
               return;
             }
             const ok = await copyTextToClipboard(text);
             if (msgEl) {
               msgEl.innerHTML = ok
-                ? `<span style="color:var(--gold-bright);">Copied ${fromBranch} Branch swaps.</span>`
+                ? `<span style="color:var(--gold-bright);">Copied Stockswap to ${toBranch}.</span>`
                 : `<span style="color:var(--danger);">Unable to copy automatically.</span>`;
             }
           });
@@ -5738,8 +5738,8 @@ function renderCashierStockSwapTab() {
 
         sugListEl.querySelectorAll('.cashier-branch-print-btn').forEach((btn) => {
           btn.addEventListener('click', () => {
-            const fromBranch = btn.dataset.branch;
-            openCashierSwapPrintPreview(getCashierSelectedSwapRows(fromBranch), `${fromBranch} Branch Stockswap`);
+            const toBranch = btn.dataset.branch;
+            openCashierSwapPrintPreview(getCashierSelectedSwapRows(toBranch), `${branchName} → ${toBranch} Stockswap`);
           });
         });
       }
@@ -5880,10 +5880,10 @@ async function handleCashierSuggestSwapsClick() {
     const modeFilter = document.getElementById('cashierSwapModeFilter')?.value || 'DEMAND_AND_ZERO';
     const list = computeStockSwapSuggestions({
       typeFilter,
-      targetBranchId: branchId,
+      targetBranchId: 'ALL',
       modeFilter,
       enforceMonday: true,
-    });
+    }).filter((s) => s.fromBranchId === branchId);
     state.cashierSwapSuggestions = list;
     state.cashierSwapSuggestedOnce = true;
     if (msgEl) {
@@ -5983,13 +5983,13 @@ async function submitCashierStockSwapRequests() {
     });
 
     if (document.getElementById('cashierSwapNoteInput')) document.getElementById('cashierSwapNoteInput').value = '';
-    // Recompute suggestions with updated reserved quantities
+    // Recompute outgoing transfer suggestions with updated reserved quantities
     state.cashierSwapSuggestions = computeStockSwapSuggestions({
       typeFilter: document.getElementById('cashierSwapTypeFilter')?.value || 'Cellphones',
-      targetBranchId: branchId,
+      targetBranchId: 'ALL',
       modeFilter: document.getElementById('cashierSwapModeFilter')?.value || 'DEMAND_AND_ZERO',
       enforceMonday: true,
-    });
+    }).filter((s) => s.fromBranchId === branchId);
     if (msgEl) {
       msgEl.innerHTML = `<span style="color:#86efac;">✓ Submitted ${addedCount} Monday stockswap request${addedCount === 1 ? '' : 's'} for ${branchName} to Owner!</span>`;
     }
