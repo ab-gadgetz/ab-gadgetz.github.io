@@ -1538,9 +1538,9 @@ assert(
   stylesCss.includes('.model-card-restock-bar') &&
   !indexHtml.includes('id="cashierSwapRequestsCard"') &&
   !indexHtml.includes('id="cashierWebSwapsMirrorWrap"') &&
-  fs.existsSync(path.join(rootDir, 'public/og-catalog-preview.jpg')) &&
-  catHtml.includes('og-catalog-preview.jpg') &&
-  buildMjs.includes('og-catalog-preview.jpg') &&
+  fs.existsSync(path.join(rootDir, 'public/og-android-catalog.jpg')) &&
+  catHtml.includes('og-android-catalog.jpg') &&
+  buildMjs.includes('og-android-catalog.jpg') &&
   buildMjs.includes('buildBranchCatalogHtml') &&
   !indexHtml.includes('id="cashierSwapTypeBtns"') &&
   !indexHtml.includes('id="cashierSwapModeFilter"') &&
@@ -1557,7 +1557,7 @@ assert(
   stylesCss.includes('.mini-kpi:only-child') &&
   stylesCss.includes('body.role-cashier #cashierHeaderActions .inv-date-pdf-wrap') &&
   stylesCss.includes('body.role-cashier #repoDepositedSection') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v44'),
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v45'),
   'Quick Card-Click Restock (short-dash copy, brand+cost sorting, editable supplier cost, collapsed Pending Orders, Phaseout/Hide, SW v32) is wired end-to-end'
 );
 

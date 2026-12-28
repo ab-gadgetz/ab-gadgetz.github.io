@@ -1921,7 +1921,7 @@ async function main() {
   fs.rmSync(distDir, { recursive: true, force: true });
   fs.mkdirSync(path.join(distDir, 'data'), { recursive: true });
 
-  for (const file of ['styles.css', 'math-core.js', 'sw.js', 'qr-inventory.js', 'catalog.js', 'app.js', 'ab-logo.png', 'ab-logo-square.png', 'og-catalog-preview.jpg', 'manifest.webmanifest']) {
+  for (const file of ['styles.css', 'math-core.js', 'sw.js', 'qr-inventory.js', 'catalog.js', 'app.js', 'ab-logo.png', 'ab-logo-square.png', 'og-catalog-preview.jpg', 'og-android-catalog.jpg', 'manifest.webmanifest']) {
     if (fs.existsSync(path.join(publicDir, file))) {
       fs.copyFileSync(path.join(publicDir, file), path.join(distDir, file));
     }
@@ -2718,13 +2718,13 @@ async function main() {
   <meta property="og:url" content="https://ab-gadgetz.github.io/" />
   <meta property="og:title" content="AB Gadgetz — Official Branch Smartphone Catalog" />
   <meta property="og:description" content="Browse available smartphones, cash discounts &amp; easy monthly installments at AB Gadgetz Molave, Tambulig &amp; Bonifacio." />
-  <meta property="og:image" content="https://ab-gadgetz.github.io/og-catalog-preview.jpg" />
-  <meta property="og:image:secure_url" content="https://ab-gadgetz.github.io/og-catalog-preview.jpg" />
+  <meta property="og:image" content="https://ab-gadgetz.github.io/og-android-catalog.jpg" />
+  <meta property="og:image:secure_url" content="https://ab-gadgetz.github.io/og-android-catalog.jpg" />
   <meta property="og:image:type" content="image/jpeg" />
-  <meta property="og:image:width" content="1376" />
-  <meta property="og:image:height" content="768" />
+  <meta property="og:image:width" content="1344" />
+  <meta property="og:image:height" content="756" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:image" content="https://ab-gadgetz.github.io/og-catalog-preview.jpg" />
+  <meta name="twitter:image" content="https://ab-gadgetz.github.io/og-android-catalog.jpg" />
   <link rel="icon" href="./ab-logo-square.png" type="image/png" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
