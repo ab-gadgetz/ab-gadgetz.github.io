@@ -6985,6 +6985,27 @@ async function copyCurrentRestockPlan(statusEl, triggerBtn = null) {
   return ok;
 }
 
+function compareRestockRowsByBrandAndCost(a, b) {
+  const getBrandKey = (r) => {
+    const raw = String(r?.brand || '').trim().toLowerCase();
+    if (raw) return raw;
+    const first = String(r?.displayModel || r?.model || '').trim().split(/\s+/)[0] || '';
+    return first.toLowerCase();
+  };
+  const ba = getBrandKey(a);
+  const bb = getBrandKey(b);
+  const ra = INVENTORY_BRAND_ORDER.indexOf(ba);
+  const rb = INVENTORY_BRAND_ORDER.indexOf(bb);
+  const oa = ra < 0 ? INVENTORY_BRAND_ORDER.length : ra;
+  const ob = rb < 0 ? INVENTORY_BRAND_ORDER.length : rb;
+  if (oa !== ob) return oa - ob;
+  if (ba !== bb) return ba.localeCompare(bb);
+  const ca = Number(a?.unitCost) || 0;
+  const cb = Number(b?.unitCost) || 0;
+  if (ca !== cb) return ca - cb;
+  return String(a?.displayModel || a?.model || '').localeCompare(String(b?.displayModel || b?.model || ''));
+}
+
 function renderQuickRestockBar() {
   const card = document.getElementById('restockQuickPickCard');
   if (!card) return;
@@ -7002,7 +7023,9 @@ function renderQuickRestockBar() {
   });
 
   mergeQuickPicksIntoRestockPlan();
-  const selected = (state.restockPlan || []).filter((r) => r.selected && Number(r.qty) > 0);
+  const selected = (state.restockPlan || [])
+    .filter((r) => r.selected && Number(r.qty) > 0)
+    .sort(compareRestockRowsByBrandAndCost);
   const totalPcs = selected.reduce((s, r) => s + (Number(r.qty) || 0), 0);
   const totalCost = selected.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.unitCost) || 0), 0);
 
@@ -9312,13 +9335,14 @@ function getGroupedReorderPlan(overrideOrder = null, filterPreviewUnchecked = fa
       ? state.previewOrderOverride
       : null;
 
-  const selected = activeOrd
+  const selected = (activeOrd
     ? activeOrd.items
         .map((r, idx) => ({ ...r, _itemIdx: idx }))
         .filter((r) => r.approved !== false && Number(r.qty) > 0)
     : (state.restockPlan || []).filter(
         (r) => r.selected && Number(r.qty) > 0 && (!filterPreviewUnchecked || !state.previewUncheckedKeys?.has(r.key))
-      );
+      )
+  ).slice().sort(compareRestockRowsByBrandAndCost);
 
   const bySupplier = new Map();
   for (const sup of SUPPLIER_ORDER) bySupplier.set(sup, new Map());
@@ -9342,7 +9366,8 @@ function getGroupedReorderPlan(overrideOrder = null, filterPreviewUnchecked = fa
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
     });
     for (const bName of sortedBranchNames) {
-      branchesOut.push({ branchName: bName, rows: branchMap.get(bName) });
+      const bRows = branchMap.get(bName).slice().sort(compareRestockRowsByBrandAndCost);
+      branchesOut.push({ branchName: bName, rows: bRows });
     }
     ordered.push({ supplier, branches: branchesOut });
   }

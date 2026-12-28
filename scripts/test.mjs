@@ -1524,6 +1524,7 @@ assert(
   appJs.includes('resolveQuickRestockSupplier') &&
   appJs.includes('mergeQuickPicksIntoRestockPlan') &&
   appJs.includes('updateQuickRestockCost') &&
+  appJs.includes('compareRestockRowsByBrandAndCost') &&
   appJs.includes('renderQuickRestockBar') &&
   appJs.includes('copyCurrentRestockPlan') &&
   stylesCss.includes('.restock-quick-card') &&
@@ -1531,8 +1532,8 @@ assert(
   stylesCss.includes('.restock-quick-search-row') &&
   stylesCss.includes('.restock-pick-mode') &&
   stylesCss.includes('.model-card-restock-bar') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v30'),
-  'Quick Card-Click Restock (editable supplier cost, collapsed Pending Orders, Phaseout/Hide, SW v30) is wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v31'),
+  'Quick Card-Click Restock (brand+cost sorting, editable supplier cost, collapsed Pending Orders, Phaseout/Hide, SW v31) is wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
