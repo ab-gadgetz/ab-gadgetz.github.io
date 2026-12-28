@@ -195,6 +195,41 @@ const parsedR2 = qrApi.parseQrPayload(supRepo2.stickers[0].payload);
 assert.equal(qrApi.verifyQrSecurity(parsedR1, supRepo2.registry, { expectedBranchId: 'br-molave' }).code, 'SUPERSEDED_STICKER');
 assert.equal(qrApi.verifyQrSecurity(parsedR2, supRepo2.registry, { expectedBranchId: 'br-molave' }).ok, true);
 
+// IMEI + Supplier Binding, Brand-New Scan-to-Sell & Warranty Lookup pure VM tests
+const parsedUnitNew = qrApi.parseQrPayload(qrApi.encodeQrPayload('unit', { branchId: 'br-molave', productId: 'p-redmi-a7', batchId: 'B9', serial: 1, signed: true }));
+assert.equal(qrApi.verifyQrSecurity(parsedUnitNew, reg0, { expectedBranchId: 'br-molave', expectedScope: '', actionMode: 'mark_sold' }).ok, true);
+assert.equal(qrApi.verifyQrSecurity(parsedUnitNew, reg0, { expectedBranchId: 'br-molave', expectedScope: '', actionMode: 'bind_imei' }).ok, true);
+assert.equal(qrApi.verifyQrSecurity(parsedUnitNew, reg0, { expectedBranchId: 'br-molave', expectedScope: '', actionMode: 'warranty' }).ok, true);
+const parsedShelfTest = qrApi.parseQrPayload(qrApi.encodeQrPayload('shelf', { branchId: 'br-molave', productId: 'acc-1', batchId: 'B9', signed: true }));
+assert.equal(qrApi.verifyQrSecurity(parsedShelfTest, reg0, { expectedBranchId: 'br-molave', actionMode: 'bind_imei' }).code, 'UNIT_QR_REQUIRED');
+
+const uKey1 = qrApi.buildUnitRegistryKey(parsedUnitNew);
+assert.equal(uKey1, 'unit::br-molave::p-redmi-a7::B9::1');
+let imeiReg = qrApi.defaultUnitImeiRegistry();
+imeiReg = qrApi.upsertUnitImeiRecord(imeiReg, {
+  unitKey: uKey1,
+  kind: 'unit',
+  branchId: 'br-molave',
+  productId: 'p-redmi-a7',
+  modelLabel: 'Redmi A7 Pro 4/64gb',
+  batchId: 'B9',
+  serial: '1',
+  imei1: '861234567890123',
+  supplier: 'A&K',
+  receivedDate: '2026-12-28',
+});
+assert.equal(imeiReg.entries[uKey1].status, 'ON_HAND');
+assert.equal(imeiReg.entries[uKey1].supplier, 'A&K');
+const soldRes = qrApi.markUnitRegistrySold(imeiReg, { parsed: parsedUnitNew, modelLabel: 'Redmi A7 Pro 4/64gb', orderNo: 'MO-999', customer: 'Juan Dela Cruz', byRole: 'cashier' });
+assert.equal(soldRes.ok, true);
+assert.equal(soldRes.alreadySold, false);
+assert.equal(soldRes.record.status, 'SOLD');
+assert.equal(soldRes.record.imei1, '861234567890123');
+assert.equal(soldRes.record.supplier, 'A&K');
+const foundByImei = qrApi.lookupUnitRegistry(soldRes.registry, '861234567890123', { supplier: 'A&K', status: 'SOLD' });
+assert.equal(foundByImei.length, 1);
+assert.equal(foundByImei[0].soldCustomer, 'Juan Dela Cruz');
+
 // Multi-phone scan merge preserves scans from both devices without loss
 const mergedPhones = qrApi.mergeScanPayloads(
   { sessionId: 'S1', startedAt: '2026-12-17T08:00:00Z', verifiedRepos: { 'br-molave::A1': { dev: 'P1' } }, verifiedUnits: { 'p-1': { 'br-molave#B1#1': { dev: 'P1' } } }, issues: [] },
@@ -1558,8 +1593,14 @@ assert(
   stylesCss.includes('body.role-cashier #cashierHeaderActions .inv-date-pdf-wrap') &&
   stylesCss.includes('body.role-cashier #repoDepositedSection') &&
   indexHtml.includes('<th>Web AB Remarks</th>') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v46'),
-  'Quick Card-Click Restock (short-dash copy, brand+cost sorting, editable supplier cost, collapsed Pending Orders, Phaseout/Hide, SW v32) is wired end-to-end'
+  indexHtml.includes('id="qrImeiBindPanel"') &&
+  indexHtml.includes('id="qrWarrantyResultPanel"') &&
+  indexHtml.includes('id="qrScanWarrantyView"') &&
+  indexHtml.includes('value="bind_imei"') &&
+  indexHtml.includes('value="warranty"') &&
+  fs.readFileSync(path.join(rootDir, 'public/qr-inventory.js'), 'utf8').includes('qr_unit_imei_registry') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v47'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding & Warranty Lookup + SW v47 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

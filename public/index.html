@@ -2946,6 +2946,7 @@
 
       <div id="qrScanViewTabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
         <button type="button" class="secondary qr-sm-tab active" data-qrm="scanner" style="padding:5px 10px;font-size:11.5px;min-height:0;">📷 Live Count</button>
+        <button type="button" class="secondary qr-sm-tab" data-qrm="warranty" id="qrWarrantyViewTabBtn" style="padding:5px 10px;font-size:11.5px;min-height:0;">🛡️ IMEI / Warranty</button>
         <button type="button" class="secondary qr-sm-tab" data-qrm="alerts" id="qrAlertsViewTabBtn" style="padding:5px 10px;font-size:11.5px;min-height:0;">🚨 Security Log</button>
         <button type="button" class="secondary qr-sm-tab" data-qrm="history" style="padding:5px 10px;font-size:11.5px;min-height:0;">📜 Audit History</button>
       </div>
@@ -2965,7 +2966,9 @@
             <label class="small muted" for="qrScanActionMode">SCAN ACTION</label>
             <select id="qrScanActionMode" style="width:100%;padding:6px 8px;font-size:12px;">
               <option value="count">📋 Verify On-Hand Count</option>
-              <option value="mark_sold">✅ Quick Mark Repo as Sold</option>
+              <option value="bind_imei">🏷️ Bind IMEI + Supplier (Receive)</option>
+              <option value="mark_sold">✅ Mark Unit as Sold (Brand New &amp; Repo)</option>
+              <option value="warranty">🛡️ Warranty &amp; Supplier Lookup</option>
             </select>
           </div>
           <div style="display:flex;align-items:flex-end;gap:6px;">
@@ -2988,6 +2991,60 @@
 
         <div id="qrScanFeedbackBanner" class="hidden" style="padding:8px 11px;border-radius:9px;margin-bottom:8px;font-size:12px;font-weight:700;"></div>
         <div id="qrScanFeedbackAction" class="hidden" style="margin-bottom:8px;"></div>
+
+        <div id="qrImeiBindPanel" class="hidden" style="padding:11px 12px;border-radius:10px;margin-bottom:10px;background:rgba(56,189,248,0.09);border:1.5px solid rgba(56,189,248,0.45);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <div>
+              <div id="qrImeiBindTitle" style="font-size:12.5px;font-weight:900;color:#e0f2fe;">🏷️ Bind IMEI &amp; Supplier</div>
+              <div id="qrImeiBindSub" class="small muted" style="font-size:11px;"></div>
+            </div>
+            <button type="button" id="qrImeiBindCloseBtn" class="secondary" style="padding:3px 8px;font-size:11px;min-height:0;">✕ Close</button>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;margin-bottom:8px;">
+            <div>
+              <label class="small muted" for="qrBindImei1Input">IMEI 1 (15 digits) *</label>
+              <div style="display:flex;gap:4px;">
+                <input type="text" id="qrBindImei1Input" placeholder="Scan or type IMEI 1..." maxlength="24" style="flex:1;min-width:0;padding:6px 8px;font-size:12px;" />
+                <button type="button" id="qrScanImei1CamBtn" class="secondary" style="padding:5px 8px;font-size:11px;min-height:0;" title="Scan box IMEI 1 barcode with camera">📷</button>
+              </div>
+            </div>
+            <div>
+              <label class="small muted" for="qrBindImei2Input">IMEI 2 (Optional)</label>
+              <div style="display:flex;gap:4px;">
+                <input type="text" id="qrBindImei2Input" placeholder="Dual-SIM IMEI 2..." maxlength="24" style="flex:1;min-width:0;padding:6px 8px;font-size:12px;" />
+                <button type="button" id="qrScanImei2CamBtn" class="secondary" style="padding:5px 8px;font-size:11px;min-height:0;" title="Scan box IMEI 2 barcode with camera">📷</button>
+              </div>
+            </div>
+            <div>
+              <label class="small muted" for="qrBindSupplierSelect">SUPPLIER SOURCE *</label>
+              <select id="qrBindSupplierSelect" style="width:100%;padding:6px 8px;font-size:12px;">
+                <option value="AB Main Supplier">AB Main Supplier</option>
+                <option value="A&K">A&amp;K</option>
+                <option value="Online Purchase">Online Purchase</option>
+                <option value="Repo / Trade-In">Repo / Trade-In</option>
+              </select>
+            </div>
+            <div>
+              <label class="small muted" for="qrBindReceivedDateInput">RECEIVED DATE</label>
+              <input type="date" id="qrBindReceivedDateInput" style="width:100%;padding:6px 8px;font-size:12px;" />
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:8px;">
+            <div>
+              <label class="small muted" for="qrBindOrderNoInput">ORDER # / INVOICE (Optional)</label>
+              <input type="text" id="qrBindOrderNoInput" placeholder="e.g. INV-1024 or MO-123..." maxlength="40" style="width:100%;padding:6px 8px;font-size:12px;" />
+            </div>
+            <div>
+              <label class="small muted" for="qrBindCustomerInput">CUSTOMER / NOTES (Optional)</label>
+              <input type="text" id="qrBindCustomerInput" placeholder="Customer name or warranty note..." maxlength="80" style="width:100%;padding:6px 8px;font-size:12px;" />
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+            <button type="button" id="qrImeiBindSaveBtn" style="padding:7px 12px;font-size:12px;font-weight:800;min-height:0;">💾 Save IMEI &amp; Supplier</button>
+          </div>
+        </div>
+
+        <div id="qrWarrantyResultPanel" class="hidden" style="padding:11px 12px;border-radius:10px;margin-bottom:10px;background:rgba(16,185,129,0.09);border:1.5px solid rgba(52,211,153,0.45);"></div>
 
         <div id="qrSpotCheckBanner" class="hidden" style="padding:10px 12px;border-radius:10px;margin-bottom:10px;background:rgba(214,190,122,0.12);border:1.5px solid rgba(214,190,122,0.65);">
           <div style="font-size:11.5px;font-weight:900;color:#f3e2a2;margin-bottom:4px;">🎯 RANDOM PHYSICAL BOX SPOT-CHECK (ANTI-EMPTY-BOX SECURITY)</div>
@@ -3033,6 +3090,30 @@
           <button type="button" id="qrRefreshHistoryBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;">🔄 Refresh</button>
         </div>
         <div id="qrAuditHistoryList" style="max-height:52vh;overflow-y:auto;border:1px solid #243040;border-radius:9px;padding:6px;background:#0d1218;display:grid;gap:6px;"></div>
+      </div>
+
+      <div id="qrScanWarrantyView" class="hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div class="small muted">Search any bound IMEI, Model, Supplier, Order # or Customer for after-sales warranty &amp; supplier tracking.</div>
+          <button type="button" id="qrRefreshWarrantyBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;">🔄 Sync</button>
+        </div>
+        <div id="qrWarrantyKpiRow" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:8px;"></div>
+        <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px;margin-bottom:8px;">
+          <input type="text" id="qrWarrantySearchInput" placeholder="Search IMEI, model, serial, order #, customer..." style="padding:6px 9px;font-size:12px;" />
+          <select id="qrWarrantySupplierFilter" style="padding:6px 8px;font-size:12px;">
+            <option value="ALL">All Suppliers</option>
+            <option value="AB Main Supplier">AB Main Supplier</option>
+            <option value="A&K">A&amp;K</option>
+            <option value="Online Purchase">Online Purchase</option>
+            <option value="Repo / Trade-In">Repo / Trade-In</option>
+          </select>
+          <select id="qrWarrantyStatusFilter" style="padding:6px 8px;font-size:12px;">
+            <option value="ALL">All Status</option>
+            <option value="ON_HAND">On Hand</option>
+            <option value="SOLD">Sold</option>
+          </select>
+        </div>
+        <div id="qrWarrantyListWrap" style="max-height:46vh;overflow-y:auto;border:1px solid #243040;border-radius:9px;padding:6px;background:#0d1218;display:grid;gap:6px;"></div>
       </div>
     </div>
   </div>
