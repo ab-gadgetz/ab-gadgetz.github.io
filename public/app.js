@@ -3346,9 +3346,12 @@ async function loadInventory(forceRefresh = false) {
           item.cost_online = ov.cost_online;
         }
         const lov = lcOverrides[item.id];
-        if (lov) {
-          item.lifecycle_status = lov.lifecycle_status || item.lifecycle_status;
-          item.supplier_missing_since = lov.supplier_missing_since ?? item.supplier_missing_since;
+        const lovStatus = typeof lov === 'string' ? lov : lov?.lifecycle_status;
+        if (lovStatus) {
+          item.lifecycle_status = lovStatus;
+          if (lov && typeof lov === 'object' && lov.supplier_missing_since !== undefined) {
+            item.supplier_missing_since = lov.supplier_missing_since;
+          }
         }
         if (item.lifecycle_status === 'Subject to Phaseout' && item.supplier_missing_since && hasThreeMonthsPassedClient(item.supplier_missing_since, todayIso)) {
           item.lifecycle_status = 'Phaseout / Do Not Reorder';
@@ -3357,6 +3360,7 @@ async function loadInventory(forceRefresh = false) {
     }
     populateSelects();
     loadSupplierCatalog().catch(() => {});
+    if (IS_STATIC_GH) loadRemoteLifecycleOverrides().catch(() => {});
   }
   if (state.activeTab === 'inventory') {
     renderInventory();
@@ -4031,6 +4035,7 @@ function renderModelCard(item, visibleBranches) {
 function renderInventory() {
   const data = state.inventory;
   if (!data) return;
+  if (typeof applyLifecycleOverridesToInventory === 'function') applyLifecycleOverridesToInventory();
 
   const { branches, items } = data;
   const globalBranchId = document.getElementById('globalBranch').value;
@@ -6252,17 +6257,88 @@ function isObsoleteOrNonMoving(item, branches, demandIdx) {
   return { status: 'ACTIVE_MOVING', label: 'Active / Moving', totalAvail, mv };
 }
 
-async function markProductsPhaseout(productIds) {
-  if (!productIds || !productIds.length) return;
-  for (const id of productIds) {
-    const prod = state.inventory?.items?.find((i) => i.id === id);
-    if (prod) prod.lifecycle_status = 'Phaseout / Do Not Reorder';
+const LIFECYCLE_OVERRIDES_STORAGE_KEY = 'ab_lifecycle_overrides_v1';
+let lifecycleOverridesLoadedRemote = false;
+
+function getLifecycleOverrides() {
+  const local = readLocalJson(LIFECYCLE_OVERRIDES_STORAGE_KEY, {});
+  return local && typeof local === 'object' ? local : {};
+}
+
+function applyLifecycleOverridesToInventory() {
+  const items = state.inventory?.items;
+  if (!items || !items.length) return;
+  const map = getLifecycleOverrides();
+  const keys = Object.keys(map);
+  if (!keys.length) return;
+  for (const it of items) {
+    const ov = map[it.id];
+    const st = typeof ov === 'string' ? ov : ov?.lifecycle_status;
+    if (st) it.lifecycle_status = st;
   }
+}
+
+async function loadRemoteLifecycleOverrides() {
+  if (lifecycleOverridesLoadedRemote) return;
+  lifecycleOverridesLoadedRemote = true;
+  try {
+    const remote = await getWorkerState('product_lifecycle_overrides');
+    const remoteMap = remote?.overrides && typeof remote.overrides === 'object' ? remote.overrides : {};
+    const localMap = getLifecycleOverrides();
+    const merged = { ...remoteMap, ...localMap };
+    if (Object.keys(merged).length) {
+      writeLocalJson(LIFECYCLE_OVERRIDES_STORAGE_KEY, merged);
+      applyLifecycleOverridesToInventory();
+      if (state.activeTab === 'inventory') renderInventory();
+    }
+  } catch {}
+}
+
+async function saveLifecycleOverrides(productIds, status = 'Phaseout / Do Not Reorder') {
+  if (!productIds || !productIds.length) return;
+  const map = getLifecycleOverrides();
+  const nowIso = new Date().toISOString();
+  for (const id of productIds) {
+    if (status === 'Active') {
+      map[id] = { lifecycle_status: 'Active', updatedAt: nowIso };
+    } else {
+      map[id] = { lifecycle_status: status, updatedAt: nowIso };
+    }
+  }
+  writeLocalJson(LIFECYCLE_OVERRIDES_STORAGE_KEY, map);
+  putWorkerState('product_lifecycle_overrides', {
+    updatedAt: nowIso,
+    overrides: map,
+  }).catch(() => {});
+}
+
+async function markProductsPhaseout(productIds, status = 'Phaseout / Do Not Reorder') {
+  const ids = [...new Set((productIds || []).filter(Boolean))];
+  if (!ids.length) return;
+  const idSet = new Set(ids);
+  for (const id of ids) {
+    const prod = state.inventory?.items?.find((i) => i.id === id);
+    if (prod) prod.lifecycle_status = status;
+  }
+  if (status !== 'Active') {
+    if (state.quickRestockPicks instanceof Map) {
+      for (const [k, v] of state.quickRestockPicks.entries()) {
+        if (idSet.has(v?.productId)) state.quickRestockPicks.delete(k);
+      }
+    }
+    if (Array.isArray(state.restockPlan)) {
+      state.restockPlan = state.restockPlan.filter((r) => !idSet.has(r.productId));
+    }
+    if (state.selectedProducts instanceof Set) {
+      for (const id of ids) state.selectedProducts.delete(id);
+    }
+  }
+  await saveLifecycleOverrides(ids, status);
   if (!IS_STATIC_GH) {
     try {
       await api('/api/products/lifecycle', {
         method: 'PATCH',
-        body: JSON.stringify({ productIds, status: 'Phaseout / Do Not Reorder' }),
+        body: JSON.stringify({ productIds: ids, status }),
       });
     } catch (err) {
       alert(err.message);
@@ -6270,6 +6346,7 @@ async function markProductsPhaseout(productIds) {
   }
   buildRestockDraftPlan();
   renderRestockCards();
+  renderQuickRestockBar();
   renderInventory();
 }
 
@@ -10293,6 +10370,29 @@ document.getElementById('quickRestockSaveBtn')?.addEventListener('click', () => 
   createSavedOrderFromDraft({ ignoreBudgetCap: true });
 });
 
+document.getElementById('quickRestockPhaseoutBtn')?.addEventListener('click', async () => {
+  const pickedIds = [...new Set(
+    (state.restockPlan || [])
+      .filter((r) => r.selected && Number(r.qty) > 0 && r.productId)
+      .map((r) => r.productId)
+  )];
+  const checkedIds = [...(state.selectedProducts || [])];
+  const ids = [...new Set([...pickedIds, ...checkedIds])];
+  const stEl = document.getElementById('restockQuickStatus');
+  if (!ids.length) {
+    if (stEl) {
+      stEl.style.color = '#fbbf24';
+      stEl.textContent = 'Click or check at least one product card first to mark as Phaseout / Hide.';
+    }
+    return;
+  }
+  await markProductsPhaseout(ids, 'Phaseout / Do Not Reorder');
+  if (stEl) {
+    stEl.style.color = '#34d399';
+    stEl.textContent = `✓ Marked ${ids.length} model${ids.length === 1 ? '' : 's'} as Phaseout & hidden from cards.`;
+  }
+});
+
 document.getElementById('quickRestockClearBtn')?.addEventListener('click', () => {
   state.restockAutoSuggestActive = false;
   if (state.quickRestockPicks instanceof Map) state.quickRestockPicks.clear();
@@ -13009,6 +13109,11 @@ document.getElementById('bulkSetBrandBtn').addEventListener('click', () => {
     document.getElementById('bulkBrandInput').value = '';
   }
 });
+document.getElementById('bulkPhaseoutBtn')?.addEventListener('click', async () => {
+  const ids = [...(state.selectedProducts || [])];
+  if (!ids.length) return;
+  await markProductsPhaseout(ids, 'Phaseout / Do Not Reorder');
+});
 document.getElementById('bulkClearBtn').addEventListener('click', () => {
   state.selectedProducts.clear();
   renderInventory();
@@ -13025,9 +13130,8 @@ document.getElementById('saveLifecycleBtn').addEventListener('click', async () =
   const status = document.getElementById('lifecycleStatus').value;
   const msg = document.getElementById('lifecycleMsg');
   try {
-    await api('/api/products/lifecycle', { method: 'PATCH', body: JSON.stringify({ productIds: [productId], status }) });
+    await markProductsPhaseout([productId], status);
     msg.textContent = `Updated lifecycle to ${status}.`;
-    await Promise.all([loadInventory(), loadPlanning()]);
   } catch (err) { msg.textContent = err.message; }
 });
 

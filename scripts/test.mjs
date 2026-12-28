@@ -1511,8 +1511,12 @@ assert(
   indexHtml.includes('id="quickRestockCopyBtn"') &&
   indexHtml.includes('id="copyRestockPlanBtn"') &&
   indexHtml.includes('id="quickRestockSaveBtn"') &&
+  indexHtml.includes('id="quickRestockPhaseoutBtn"') &&
   indexHtml.includes('id="quickRestockClearBtn"') &&
+  indexHtml.includes('id="bulkPhaseoutBtn"') &&
   appJs.includes('restockAutoSuggestActive') &&
+  appJs.includes('applyLifecycleOverridesToInventory') &&
+  appJs.includes('saveLifecycleOverrides') &&
   appJs.includes('isRestockCardBrowse') &&
   appJs.includes('quickAdjustRestockProduct') &&
   appJs.includes('resolveQuickRestockSupplier') &&
@@ -1523,8 +1527,8 @@ assert(
   stylesCss.includes('.restock-quick-search-row') &&
   stylesCss.includes('.restock-pick-mode') &&
   stylesCss.includes('.model-card-restock-bar') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v26'),
-  'Quick Card-Click Restock (opt-in Auto-Suggest, 0-stock Active models, Copy, Preview/Export & SW v26) is wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v27'),
+  'Quick Card-Click Restock (opt-in Auto-Suggest, 0-stock Active models, Phaseout/Hide buttons, Copy, Preview/Export & SW v27) is wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
