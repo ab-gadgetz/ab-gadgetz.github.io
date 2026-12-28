@@ -1342,15 +1342,20 @@ assert.equal(unchangedLive.deliveriesChanged, false);
 // Strict-mode parse/run check of math-core.js + Cash Flow concurrency/negative-adjustment guards
 new Function('"use strict";\n' + fs.readFileSync(path.join(rootDir, 'public/math-core.js'), 'utf8'))();
 assert(
-  indexHtml.includes('id="cashierSwapPrintModal"') &&
+  indexHtml.includes('id="cashierSwapPrintModal" class="calc-modal hidden"') &&
+  indexHtml.includes('id="adminSwapPrintAllBtn"') &&
   indexHtml.includes('id="cashierSwapPrintSheet"') &&
   indexHtml.includes('id="cashierSwapPrintAllBtn"') &&
   !indexHtml.includes('Transferring branch keeps its full 30-day demand buffer') &&
   appJs.includes('openCashierSwapPrintPreview') &&
+  appJs.includes('swap-print-btn') &&
+  appJs.includes('adminSwapPrintAllBtn') &&
   appJs.includes('cashier-branch-copy-btn') &&
   appJs.includes('cashier-branch-print-btn') &&
-  appJs.includes('printing-swap-slip'),
-  'Cashier Stockswap removes verbose details and includes per-branch Copy + Print Preview'
+  appJs.includes('printing-swap-slip') &&
+  stylesCss.includes('.calc-modal,') &&
+  stylesCss.includes('.pos-modal {'),
+  'Admin & Cashier Stockswap include working centered Copy + Print Preview modal'
 );
 assert(
   indexHtml.includes('id="cfPrevDayBtn"') &&

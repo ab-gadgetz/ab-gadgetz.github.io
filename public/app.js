@@ -5184,9 +5184,14 @@ function renderStockSwapTool() {
           <div class="summary-box" style="display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;">
             <span class="small muted">${b.name} &middot; IN / OUT / NET</span>
             <strong style="font-size:15px;">${st.inQty} / ${st.outQty} / ${net} pcs</strong>
-            <button type="button" class="btn btn-secondary btn-compact swap-copy-btn" data-branch="${b.name}" title="Copy ${b.name} Branch stockswap message" ${st.outQty === 0 ? 'disabled style="opacity:0.45;"' : ''}>
-              ${copyIconSvg}
-            </button>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button type="button" class="btn btn-secondary btn-compact swap-copy-btn" data-branch="${b.name}" title="Copy ${b.name} Branch stockswap message" ${st.outQty === 0 ? 'disabled style="opacity:0.45;"' : ''}>
+                ${copyIconSvg}
+              </button>
+              <button type="button" class="btn btn-secondary btn-compact swap-print-btn" data-branch="${b.name}" title="Print Preview ${b.name} Branch stockswap" ${st.outQty === 0 ? 'disabled style="opacity:0.45;"' : ''}>
+                🖨️
+              </button>
+            </div>
           </div>
         `;
       })
@@ -5208,6 +5213,16 @@ function renderStockSwapTool() {
             : `Unable to copy automatically. Please copy from the list above.`;
           statusEl.style.color = ok ? 'var(--gold-bright)' : 'var(--danger)';
         }
+      });
+    });
+
+    sumEl.querySelectorAll('.swap-print-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const branchName = btn.dataset.branch;
+        openCashierSwapPrintPreview(
+          (state.lastStockSwaps || []).filter((s) => s.fromBranch === branchName),
+          `${branchName} Branch Stockswap`
+        );
       });
     });
   }
@@ -5257,11 +5272,16 @@ function renderStockSwapTool() {
     }
     sections.push(`
       <div class="sub-panel" style="margin-top:8px;padding:12px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <strong style="color:var(--gold-bright);font-size:14px;">${fromBranch} Branch (Transferring Out — Demand Protected)</strong>
-          <button type="button" class="btn btn-secondary btn-compact swap-copy-btn" data-branch="${fromBranch}" title="Copy ${fromBranch} Branch stockswap">
-            ${copyIconSvg} <span>Copy</span>
-          </button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn-secondary btn-compact swap-copy-btn" data-branch="${fromBranch}" title="Copy ${fromBranch} Branch stockswap">
+              ${copyIconSvg} <span>Copy</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-compact swap-print-btn" data-branch="${fromBranch}" title="Print Preview ${fromBranch} Branch stockswap">
+              🖨️ Print Preview
+            </button>
+          </div>
         </div>
         ${destHtml.join('')}
       </div>
@@ -5281,6 +5301,16 @@ function renderStockSwapTool() {
           : `Unable to copy automatically.`;
         statusEl.style.color = ok ? 'var(--gold-bright)' : 'var(--danger)';
       }
+    });
+  });
+
+  listEl.querySelectorAll('.swap-print-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const branchName = btn.dataset.branch;
+      openCashierSwapPrintPreview(
+        (state.lastStockSwaps || []).filter((s) => s.fromBranch === branchName),
+        `${branchName} Branch Stockswap`
+      );
     });
   });
 }
@@ -5468,9 +5498,13 @@ function buildSwapsCopyBlocks(swaps) {
 
 function openCashierSwapPrintPreview(swaps, titleLabel = 'Stockswap Print Preview') {
   const blocks = buildSwapsCopyBlocks(swaps);
-  const msgEl = document.getElementById('cashierSwapActionMsg');
+  const msgEl = state.activeTab === 'inventory'
+    ? document.getElementById('stockSwapCopyStatus')
+    : document.getElementById('cashierSwapActionMsg');
   if (!blocks.length) {
-    if (msgEl) msgEl.innerHTML = `<span style="color:#fcd34d;">Select at least 1 item to preview.</span>`;
+    if (msgEl) {
+      msgEl.innerHTML = `<span style="color:#fcd34d;">Select at least 1 item to preview.</span>`;
+    }
     return;
   }
   const modal = document.getElementById('cashierSwapPrintModal');
@@ -5885,6 +5919,9 @@ document.getElementById('cashierSwapTypeFilter')?.addEventListener('change', () 
 });
 document.getElementById('cashierSwapModeFilter')?.addEventListener('change', () => {
   if (state.cashierSwapSuggestedOnce && getClientManilaDayInfo().isMonday) handleCashierSuggestSwapsClick();
+});
+document.getElementById('adminSwapPrintAllBtn')?.addEventListener('click', () => {
+  openCashierSwapPrintPreview(state.lastStockSwaps || [], 'Stockswap Print Preview');
 });
 document.getElementById('cashierSwapPrintAllBtn')?.addEventListener('click', () => {
   openCashierSwapPrintPreview(getCashierSelectedSwapRows(''), 'Stockswap Print Preview');

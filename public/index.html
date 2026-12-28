@@ -321,6 +321,7 @@
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span id="adminSwapWindowNote" class="bir-badge-info">Monday Check...</span>
+            <button type="button" id="adminSwapPrintAllBtn" class="secondary btn-compact" title="Print Preview All Branches">🖨️ Print Preview</button>
             <button type="button" id="stockSwapPdfBtn" class="download-icon" title="Download Stock Swap Plan PDF" aria-label="Download Stock Swap Plan PDF">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path fill="#bd3b32" d="M4 2h11l5 5v15H4z"/>
@@ -3486,9 +3487,9 @@
   </div>
 
   <!-- CASHIER STOCKSWAP PRINT PREVIEW MODAL -->
-  <div id="cashierSwapPrintModal" class="pos-modal hidden" role="dialog" aria-modal="true" aria-labelledby="cashierSwapPrintTitle">
-    <div class="pos-modal-sheet" style="max-width:560px;">
-      <div class="pos-modal-head">
+  <div id="cashierSwapPrintModal" class="calc-modal hidden" role="dialog" aria-modal="true" aria-labelledby="cashierSwapPrintTitle">
+    <div class="calc-modal-sheet" style="max-width:560px;">
+      <div class="calc-modal-head">
         <h3 id="cashierSwapPrintTitle" style="margin:0;color:var(--gold-bright);">🖨️ Print Preview</h3>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button type="button" id="cashierSwapPrintCopyBtn" class="secondary btn-compact">📋 Copy</button>
