@@ -5571,9 +5571,8 @@ async function loadCashierStockSwapTab(force = false) {
   const dayInfo = getClientManilaDayInfo();
   if (dayInfo.isMonday) {
     const branchId = state.userBranchId || 'br-molave';
-    const typeFilter = state.cashierSwapType || 'Cellphones';
     const list = computeStockSwapSuggestions({
-      typeFilter,
+      typeFilter: 'Cellphones',
       targetBranchId: 'ALL',
       modeFilter: 'DEMAND_AND_ZERO',
       enforceMonday: true,
@@ -5902,9 +5901,8 @@ async function handleCashierSuggestSwapsClick() {
     await loadDemandIndexForSwaps();
     await loadStockSwapRequests(true);
     const branchId = state.userBranchId || 'br-molave';
-    const typeFilter = state.cashierSwapType || 'Cellphones';
     const list = computeStockSwapSuggestions({
-      typeFilter,
+      typeFilter: 'Cellphones',
       targetBranchId: 'ALL',
       modeFilter: 'DEMAND_AND_ZERO',
       enforceMonday: true,
@@ -6010,7 +6008,7 @@ async function submitCashierStockSwapRequests() {
     if (document.getElementById('cashierSwapNoteInput')) document.getElementById('cashierSwapNoteInput').value = '';
     // Recompute outgoing transfer suggestions with updated reserved quantities
     state.cashierSwapSuggestions = computeStockSwapSuggestions({
-      typeFilter: state.cashierSwapType || 'Cellphones',
+      typeFilter: 'Cellphones',
       targetBranchId: 'ALL',
       modeFilter: 'DEMAND_AND_ZERO',
       enforceMonday: true,
@@ -6028,15 +6026,6 @@ document.getElementById('cashierQuickSwapBtn')?.addEventListener('click', () => 
   switchTab('stockswap');
 });
 document.getElementById('cashierSwapRefreshBtn')?.addEventListener('click', () => loadCashierStockSwapTab(true));
-document.querySelectorAll('#cashierSwapTypeBtns .cashier-swap-type-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    state.cashierSwapType = btn.dataset.swapType || 'Cellphones';
-    document.querySelectorAll('#cashierSwapTypeBtns .cashier-swap-type-btn').forEach((b) => {
-      b.classList.toggle('active', b === btn);
-    });
-    if (getClientManilaDayInfo().isMonday) handleCashierSuggestSwapsClick();
-  });
-});
 document.getElementById('adminSwapPrintAllBtn')?.addEventListener('click', () => {
   openCashierSwapPrintPreview(state.lastStockSwaps || [], 'Stockswap Print Preview');
 });
