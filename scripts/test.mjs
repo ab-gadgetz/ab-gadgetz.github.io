@@ -1550,7 +1550,8 @@ assert(
   appJs.includes('validWebDate') &&
   stylesCss.includes('.mini-kpi:only-child') &&
   stylesCss.includes('body.role-cashier #cashierHeaderActions .inv-date-pdf-wrap') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v41'),
+  stylesCss.includes('body.role-cashier #repoDepositedSection') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v42'),
   'Quick Card-Click Restock (short-dash copy, brand+cost sorting, editable supplier cost, collapsed Pending Orders, Phaseout/Hide, SW v32) is wired end-to-end'
 );
 

@@ -1578,6 +1578,9 @@ body.role-cashier #cashierHeaderActions label[for="inventoryReportDate"],
 body.role-cashier #cashierRepoHeaderActions label[for="repoReportDate"] {
   display: none;
 }
+body.role-cashier #repoDepositedSection {
+  display: none !important;
+}
 body.role-cashier select,
 body.role-cashier input[type="date"] {
   color-scheme: dark;
