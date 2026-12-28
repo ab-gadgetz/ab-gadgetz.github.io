@@ -911,7 +911,7 @@ assert(
 for (const id of [
   'tab-stockswap', 'cashierQuickSwapBtn', 'cashierSwapMondayBanner',
   'cashierSwapSuggestionsCard', 'cashierSwapSuggestionsList', 'cashierSubmitSwapsBtn',
-  'cashierSwapRequestsList', 'adminSwapRequestsPanel', 'adminSwapWindowNote',
+  'adminSwapRequestsPanel', 'adminSwapWindowNote',
 ]) {
   assert(indexHtml.includes(`id="${id}"`), `index.html missing #${id}`);
 }
@@ -1124,8 +1124,7 @@ assert.equal(recOut.summary.candidateMatch, 1);
 assert.equal(recOut.summary.notInWebAb, 2);
 
 for (const id of [
-  'adminWebSwapsMirrorWrap', 'cashierWebSwapsMirrorWrap',
-  'cashierWebSwapMatchSummary', 'webSwapDetailModal',
+  'adminWebSwapsMirrorWrap', 'webSwapDetailModal',
 ]) {
   assert(indexHtml.includes(`id="${id}"`), `index.html missing #${id}`);
 }
@@ -1534,7 +1533,9 @@ assert(
   stylesCss.includes('.restock-quick-search-row') &&
   stylesCss.includes('.restock-pick-mode') &&
   stylesCss.includes('.model-card-restock-bar') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v33'),
+  !indexHtml.includes('id="cashierSwapRequestsCard"') &&
+  !indexHtml.includes('id="cashierWebSwapsMirrorWrap"') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v34'),
   'Quick Card-Click Restock (short-dash copy, brand+cost sorting, editable supplier cost, collapsed Pending Orders, Phaseout/Hide, SW v32) is wired end-to-end'
 );
 
