@@ -19170,6 +19170,7 @@ function renderBelow30kSharingPanel() {
   const cardGrid = document.getElementById('b30kCardGrid');
   const syncPill = document.getElementById('b30kSyncSourcePill');
   if (!cardGrid || !sumGrid) return;
+  try {
 
   const cfg = getBelow30kConfig();
   const branchId = document.getElementById('b30kBranchSel')?.value || 'ALL';
@@ -19317,6 +19318,10 @@ function renderBelow30kSharingPanel() {
       openIncentivePayslipModal();
     });
   });
+  } catch (err) {
+    if (syncPill) syncPill.textContent = 'Error';
+    cardGrid.innerHTML = `<div class="error-msg" style="padding:12px;">Could not render Per-100 Accounts: ${err?.message || err}</div>`;
+  }
 }
 
 function buildIncentivePayslipData() {
