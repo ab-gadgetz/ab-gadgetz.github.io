@@ -2138,6 +2138,9 @@
 
     const groupMap = new Map();
     const branchesFromWeb = new Set();
+    const groups = [];
+    const branchSummary = {};
+    let grandTotalToPay = 0;
 
     for (const [bId, rows] of Object.entries(webGroupsByBranch)) {
       if (!Array.isArray(rows) || rows.length === 0) continue;
@@ -2218,10 +2221,6 @@
       }
       row.status = row.activeAccounts > 0 ? 'ACTIVE' : 'PAID';
     }
-
-    const groups = [];
-    const branchSummary = {};
-    let grandTotalToPay = 0;
 
     for (const row of groupMap.values()) {
       const brackets = thresholds.map((t) => {

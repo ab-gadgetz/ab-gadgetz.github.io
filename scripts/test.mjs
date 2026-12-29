@@ -1545,8 +1545,11 @@ assert.equal(grpB.groupLabel, 'CY 2026 (401-500)');
 const b30kSum = mathCore.summarize100AccountGroups([
   { branch_id: 'br-molave', account_no: 'MO-001-01-24', sale_date: '2024-01-10', balance: 4823, status: 'active' },
   { branch_id: 'br-molave', account_no: 'MO-002-01-24', sale_date: '2024-01-11', balance: 0, status: 'paid' },
+  { branch_id: 'br-molave', account_no: '', sale_date: '2024-01-12', balance: 1200, status: 'active' },
 ]);
 assert.equal(b30kSum.groups.length, 1);
+assert.equal(b30kSum.branchSummary['br-molave'].nogCount, 1);
+assert.equal(b30kSum.branchSummary['br-molave'].nogBalance, 1200);
 assert.equal(b30kSum.groups[0].toClaimCount, 1);
 assert.equal(b30kSum.groups[0].totalToPay, 1000);
 assert.equal(b30kSum.grandTotalToPay, 1000);
@@ -1666,8 +1669,8 @@ assert(
   indexHtml.includes('id="incentivePayslipModal"') &&
   indexHtml.includes('Memo 0125-110926') &&
   appJs.includes('const escHtml =') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v56'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Anti-Double-Payment Payslip + SW v56 wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v57'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Anti-Double-Payment Payslip + SW v57 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
