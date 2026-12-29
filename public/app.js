@@ -18975,19 +18975,14 @@ function renderQuotaFinalReportModal() {
         <span style="font-size:15px;font-weight:900;color:${r.branchCommission > 0 ? '#6ee7b7' : '#94a3b8'};">${fmtCurrency(r.branchCommission)}</span>
       </div>
       ${(() => {
-        const scheme = qfrState.scheme === 'below30k' ? 'below30k' : 'collection';
         const sh = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
-          ? ABMathCore.computeIncentiveSharing(r.branchCommission, { scheme, ciCount: r.ciCount, soloOrNoManager: r.soloOrNoManager })
-          : { scheme, collectorPct: 0.70, collectorPool: r.branchCommission * 0.70, perCollector: (r.branchCommission * 0.70) / r.ciCount, supervisorPct: 0.10, supervisor: r.branchCommission * 0.10, managerPct: 0.15, manager: r.branchCommission * 0.15, cashierPct: 0.05, cashier: r.branchCommission * 0.05, combinedMgrCashier: r.branchCommission * 0.20, soloOrNoManager: r.soloOrNoManager };
+          ? ABMathCore.computeIncentiveSharing(r.branchCommission, { scheme: 'collection', ciCount: r.ciCount, soloOrNoManager: r.soloOrNoManager })
+          : { collectorPct: 0.70, collectorPool: r.branchCommission * 0.70, perCollector: (r.branchCommission * 0.70) / r.ciCount, supervisorPct: 0.10, supervisor: r.branchCommission * 0.10, managerPct: 0.15, manager: r.branchCommission * 0.15, cashierPct: 0.05, cashier: r.branchCommission * 0.05, combinedMgrCashier: r.branchCommission * 0.20, soloOrNoManager: r.soloOrNoManager };
         const valColor = r.branchCommission > 0 ? '#f3e2a2' : '#94a3b8';
         return `
-          <div style="display:flex;gap:5px;flex-wrap:wrap;margin:6px 0 8px;">
-            <button type="button" class="qfr-branch-pill qfr-scheme-btn ${scheme === 'collection' ? 'active' : ''}" data-qfr-scheme="collection" style="font-size:10px;padding:3px 8px;">Collection Quota (70/15/10/5)</button>
-            <button type="button" class="qfr-branch-pill qfr-scheme-btn ${scheme === 'below30k' ? 'active' : ''}" data-qfr-scheme="below30k" style="font-size:10px;padding:3px 8px;">Below ₱30k / 100 Accts (75/15/5/5)</button>
-          </div>
           <div style="padding-top:6px;border-top:1px dashed rgba(214,190,122,0.28);display:grid;gap:3px;">
             <div class="qfr-kv-row">
-              <span style="color:#cbd5e1;">Collector (${Math.round(sh.collectorPct * 100)}%)${r.ciCount > 1 ? ` • ÷ ${r.ciCount} CIs = <strong style="color:${valColor};">${fmtCurrency(sh.perCollector)}</strong> ea` : ''}</span>
+              <span style="color:#cbd5e1;">Collector (70%)${r.ciCount > 1 ? ` • ÷ ${r.ciCount} CIs = <strong style="color:${valColor};">${fmtCurrency(sh.perCollector)}</strong> ea` : ''}</span>
               <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.collectorPool)}</span>
             </div>
             ${sh.soloOrNoManager ? `
@@ -18997,16 +18992,16 @@ function renderQuotaFinalReportModal() {
               </div>
             ` : `
               <div class="qfr-kv-row">
-                <span style="color:#cbd5e1;">Manager (${Math.round(sh.managerPct * 100)}%)</span>
+                <span style="color:#cbd5e1;">Manager (15%)</span>
                 <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.manager)}</span>
               </div>
               <div class="qfr-kv-row">
-                <span style="color:#cbd5e1;">Cashier (${Math.round(sh.cashierPct * 100)}%)</span>
+                <span style="color:#cbd5e1;">Cashier (5%)</span>
                 <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.cashier)}</span>
               </div>
             `}
             <div class="qfr-kv-row">
-              <span style="color:#cbd5e1;">Supervisor (${Math.round(sh.supervisorPct * 100)}%)</span>
+              <span style="color:#cbd5e1;">Supervisor (10%)</span>
               <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.supervisor)}</span>
             </div>
           </div>`;
@@ -19018,13 +19013,69 @@ function renderQuotaFinalReportModal() {
       <span>${todayStr}</span>
     </div>
   `;
-  cardEl.querySelectorAll('.qfr-scheme-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      qfrState.scheme = btn.dataset.qfrScheme === 'below30k' ? 'below30k' : 'collection';
-      renderQuotaFinalReportModal();
-    });
-  });
 }
+
+function renderBelow30kSharingPanel() {
+  const grid = document.getElementById('b30kResultGrid');
+  if (!grid) return;
+  const pool = Math.max(0, Number(document.getElementById('b30kPoolInp')?.value) || 0);
+  const ciCount = Math.max(1, parseInt(document.getElementById('b30kCiSel')?.value || '1', 10) || 1);
+  const soloOrNoManager = Boolean(document.getElementById('b30kNoMgrChk')?.checked);
+  const sh = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
+    ? ABMathCore.computeIncentiveSharing(pool, { scheme: 'below30k', ciCount, soloOrNoManager })
+    : { collectorPool: pool * 0.75, perCollector: (pool * 0.75) / ciCount, manager: pool * 0.15, cashier: pool * 0.05, supervisor: pool * 0.05, combinedMgrCashier: pool * 0.20, soloOrNoManager };
+  grid.innerHTML = `
+    <div class="kpi"><div class="label">COLLECTOR (75%)</div><div class="val" style="color:#86efac;">${fmtCurrency(sh.collectorPool)}</div>${ciCount > 1 ? `<div class="small muted">${fmtCurrency(sh.perCollector)} each (${ciCount} CIs)</div>` : ''}</div>
+    ${sh.soloOrNoManager
+      ? `<div class="kpi"><div class="label">MGR + CASHIER (20% COMBINED)</div><div class="val" style="color:#fde68a;">${fmtCurrency(sh.combinedMgrCashier)}</div><div class="small muted">Retained / Reallocated</div></div>`
+      : `<div class="kpi"><div class="label">MANAGER (15%)</div><div class="val" style="color:#f3e2a2;">${fmtCurrency(sh.manager)}</div></div>
+         <div class="kpi"><div class="label">CASHIER (5%)</div><div class="val" style="color:#93c5fd;">${fmtCurrency(sh.cashier)}</div></div>`}
+    <div class="kpi"><div class="label">SUPERVISOR (5%)</div><div class="val" style="color:#cbd5e1;">${fmtCurrency(sh.supervisor)}</div></div>
+  `;
+}
+
+document.getElementById('below30kToggleBtn')?.addEventListener('click', () => {
+  const body = document.getElementById('below30kBody');
+  const caret = document.getElementById('below30kCaret');
+  if (!body) return;
+  const hidden = body.classList.toggle('hidden');
+  if (caret) caret.textContent = hidden ? '+' : '−';
+  if (!hidden) renderBelow30kSharingPanel();
+});
+['b30kPoolInp', 'b30kCiSel', 'b30kNoMgrChk', 'b30kBranchSel', 'b30kTierSel'].forEach((id) => {
+  document.getElementById(id)?.addEventListener('input', renderBelow30kSharingPanel);
+  document.getElementById(id)?.addEventListener('change', renderBelow30kSharingPanel);
+});
+document.getElementById('b30kCopyBtn')?.addEventListener('click', async () => {
+  const btn = document.getElementById('b30kCopyBtn');
+  const branch = document.getElementById('b30kBranchSel')?.value || 'Molave';
+  const grp = document.getElementById('b30kGroupInp')?.value.trim() || '100-Account Group';
+  const tier = document.getElementById('b30kTierSel')?.value || 'Below ₱30,000';
+  const pool = Math.max(0, Number(document.getElementById('b30kPoolInp')?.value) || 0);
+  const ciCount = Math.max(1, parseInt(document.getElementById('b30kCiSel')?.value || '1', 10) || 1);
+  const soloOrNoManager = Boolean(document.getElementById('b30kNoMgrChk')?.checked);
+  const sh = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
+    ? ABMathCore.computeIncentiveSharing(pool, { scheme: 'below30k', ciCount, soloOrNoManager })
+    : { collectorPool: pool * 0.75, perCollector: (pool * 0.75) / ciCount, manager: pool * 0.15, cashier: pool * 0.05, supervisor: pool * 0.05, combinedMgrCashier: pool * 0.20, soloOrNoManager };
+  const txt = [
+    `${branch} Branch — Below ₱30k (100 Accounts) Incentive Sharing`,
+    `Group: ${grp} | Milestone: ${tier}`,
+    `Total Pool: ${fmtCurrency(pool)}`,
+    `• Collector (75%): ${fmtCurrency(sh.collectorPool)}${ciCount > 1 ? ` (${fmtCurrency(sh.perCollector)} each × ${ciCount} CIs)` : ''}`,
+    sh.soloOrNoManager
+      ? `• Mgr + Cashier Combined (20% Retained/Reallocated): ${fmtCurrency(sh.combinedMgrCashier)}`
+      : `• Manager (15%): ${fmtCurrency(sh.manager)}\n• Cashier (5%): ${fmtCurrency(sh.cashier)}`,
+    `• Supervisor (5%): ${fmtCurrency(sh.supervisor)}`,
+  ].join('\n');
+  try {
+    await navigator.clipboard.writeText(txt);
+    if (btn) {
+      const orig = btn.textContent;
+      btn.textContent = '✓ Copied';
+      setTimeout(() => { btn.textContent = orig; }, 1500);
+    }
+  } catch {}
+});
 
 function openQuotaFinalReportModal(branchId = '', ym = '') {
   const modal = document.getElementById('quotaFinalReportModal');
