@@ -2048,9 +2048,170 @@
     };
   }
 
+  const DEFAULT_B30K_BRACKET_REWARDS = {
+    30000: 1000,
+    20000: 1000,
+    10000: 1000,
+    5000: 1000,
+    1: 1000,
+  };
+
+  function parseInstallmentAccountGroup(accountNo, saleDate) {
+    const raw = String(accountNo || '').trim().toUpperCase();
+    const sdYear = /^\d{4}/.test(String(saleDate || '')) ? parseInt(String(saleDate).slice(0, 4), 10) : 0;
+    const sdMo = /^\d{4}-\d{2}/.test(String(saleDate || '')) ? parseInt(String(saleDate).slice(5, 7), 10) : 0;
+    const m = raw.match(/^[A-Z]{1,4}-(\d+)-(\d+)-(\d{2,4})/);
+    let serial = 0;
+    let year = sdYear;
+    if (m) {
+      const p1 = parseInt(m[1], 10) || 0;
+      const p2 = parseInt(m[2], 10) || 0;
+      const p3 = parseInt(m[3], 10) || 0;
+      const yr = p3 < 100 ? 2000 + p3 : p3;
+      if (yr >= 2020 && yr <= 2099) year = yr;
+      if (p1 >= 1 && p1 <= 12 && (p2 > 12 || (sdMo > 0 && p1 === sdMo && p2 !== sdMo))) {
+        serial = p2;
+      } else {
+        serial = p1;
+      }
+    }
+    if (!serial || !year) {
+      return { year: year || 0, serial: 0, bracketStart: 0, bracketEnd: 0, groupKey: 'NOG', groupLabel: 'Not on Group' };
+    }
+    const bracketStart = Math.floor((serial - 1) / 100) * 100 + 1;
+    const bracketEnd = bracketStart + 99;
+    const pad = (n) => String(n).padStart(3, '0');
+    return {
+      year,
+      serial,
+      bracketStart,
+      bracketEnd,
+      groupKey: `${year}::${pad(bracketStart)}-${pad(bracketEnd)}`,
+      groupLabel: `CY ${year} (${pad(bracketStart)}-${pad(bracketEnd)})`,
+    };
+  }
+
+  function summarize100AccountGroups(installments, opts = {}) {
+    const branchFilter = String(opts.branchId || '').trim();
+    const rewardsIn = opts.bracketRewards || {};
+    const bracketRewards = {
+      30000: Number(rewardsIn[30000] ?? DEFAULT_B30K_BRACKET_REWARDS[30000]) || 0,
+      20000: Number(rewardsIn[20000] ?? DEFAULT_B30K_BRACKET_REWARDS[20000]) || 0,
+      10000: Number(rewardsIn[10000] ?? DEFAULT_B30K_BRACKET_REWARDS[10000]) || 0,
+      5000: Number(rewardsIn[5000] ?? DEFAULT_B30K_BRACKET_REWARDS[5000]) || 0,
+      1: Number(rewardsIn[1] ?? DEFAULT_B30K_BRACKET_REWARDS[1]) || 0,
+    };
+    const claimedMap = (opts.claimedMap && typeof opts.claimedMap === 'object') ? opts.claimedMap : {};
+    const thresholds = [
+      { threshold: 30000, label: '₱30,000' },
+      { threshold: 20000, label: '₱20,000' },
+      { threshold: 10000, label: '₱10,000' },
+      { threshold: 5000, label: '₱5,000' },
+      { threshold: 1, label: '₱1.00' },
+    ];
+
+    const groupMap = new Map();
+    for (const inst of installments || []) {
+      const bId = String(inst?.branch_id || '').trim();
+      if (!bId) continue;
+      if (branchFilter && branchFilter !== 'ALL' && bId !== branchFilter) continue;
+      const g = parseInstallmentAccountGroup(inst.account_no, inst.sale_date);
+      if (g.groupKey === 'NOG') continue;
+      const mapKey = `${bId}::${g.groupKey}`;
+      if (!groupMap.has(mapKey)) {
+        groupMap.set(mapKey, {
+          branchId: bId,
+          year: g.year,
+          bracketStart: g.bracketStart,
+          bracketEnd: g.bracketEnd,
+          groupKey: g.groupKey,
+          groupLabel: g.groupLabel,
+          totalAccounts: 0,
+          activeAccounts: 0,
+          paidAccounts: 0,
+          balance: 0,
+        });
+      }
+      const row = groupMap.get(mapKey);
+      row.totalAccounts += 1;
+      const bal = Math.max(0, Number(inst.balance) || 0);
+      const st = String(inst.status || '').toLowerCase();
+      const isPaid = st === 'paid' || bal <= 0.01;
+      if (isPaid) {
+        row.paidAccounts += 1;
+      } else {
+        row.activeAccounts += 1;
+        row.balance += bal;
+      }
+    }
+
+    const groups = [];
+    const branchSummary = {};
+    let grandTotalToPay = 0;
+
+    for (const row of groupMap.values()) {
+      const brackets = thresholds.map((t) => {
+        const qualified = row.totalAccounts > 0 && row.balance <= t.threshold;
+        const claimKey = `${row.branchId}::${row.groupKey}::${t.threshold}`;
+        const claimed = Boolean(claimedMap[claimKey]);
+        const status = claimed ? 'claimed' : (qualified ? 'to_claim' : 'no');
+        const reward = bracketRewards[t.threshold] || 0;
+        const payable = status === 'to_claim' ? reward : 0;
+        return {
+          threshold: t.threshold,
+          label: t.label,
+          claimKey,
+          qualified,
+          claimed,
+          status,
+          reward,
+          payable,
+        };
+      });
+      const totalToPay = brackets.reduce((s, b) => s + b.payable, 0);
+      const totalClaimed = brackets.reduce((s, b) => s + (b.claimed ? b.reward : 0), 0);
+      const toClaimCount = brackets.filter((b) => b.status === 'to_claim').length;
+      const fullRow = { ...row, brackets, totalToPay, totalClaimed, toClaimCount };
+      groups.push(fullRow);
+
+      if (!branchSummary[row.branchId]) {
+        branchSummary[row.branchId] = {
+          branchId: row.branchId,
+          groupCount: 0,
+          toClaimCount: 0,
+          totalToPay: 0,
+          byBracket: {
+            30000: { count: 0, amount: 0 },
+            20000: { count: 0, amount: 0 },
+            10000: { count: 0, amount: 0 },
+            5000: { count: 0, amount: 0 },
+            1: { count: 0, amount: 0 },
+          },
+        };
+      }
+      const bs = branchSummary[row.branchId];
+      bs.groupCount += 1;
+      bs.toClaimCount += toClaimCount;
+      bs.totalToPay += totalToPay;
+      for (const b of brackets) {
+        if (b.status === 'to_claim') {
+          bs.byBracket[b.threshold].count += 1;
+          bs.byBracket[b.threshold].amount += b.payable;
+        }
+      }
+      grandTotalToPay += totalToPay;
+    }
+
+    groups.sort((a, b) => a.branchId.localeCompare(b.branchId) || a.year - b.year || a.bracketStart - b.bracketStart);
+    return { groups, branchSummary, grandTotalToPay, bracketRewards };
+  }
+
   return {
     INCENTIVE_SHARING_SCHEMES,
     computeIncentiveSharing,
+    DEFAULT_B30K_BRACKET_REWARDS,
+    parseInstallmentAccountGroup,
+    summarize100AccountGroups,
     roundToNearest50,
     suggestedDownPayment,
     calc4MoAmortization,

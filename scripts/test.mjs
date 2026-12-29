@@ -1537,6 +1537,23 @@ assert.equal(shBelow.supervisor, 500);
 assert.equal(shBelow.combinedMgrCashier, 2000);
 assert.equal(shBelow.soloOrNoManager, true);
 
+// Per-100 Account Groups & Bracket Summary pure unit tests
+const grpA = mathCore.parseInstallmentAccountGroup('MO-613-08-25', '2025-08-29');
+assert.equal(grpA.groupLabel, 'CY 2025 (601-700)');
+const grpB = mathCore.parseInstallmentAccountGroup('TM-09-486-26', '2026-09-12');
+assert.equal(grpB.groupLabel, 'CY 2026 (401-500)');
+const b30kSum = mathCore.summarize100AccountGroups([
+  { branch_id: 'br-molave', account_no: 'MO-001-01-24', sale_date: '2024-01-10', balance: 4823, status: 'active' },
+  { branch_id: 'br-molave', account_no: 'MO-002-01-24', sale_date: '2024-01-11', balance: 0, status: 'paid' },
+], {
+  bracketRewards: { 30000: 1000, 20000: 1000, 10000: 1000, 5000: 1000, 1: 1000 },
+  claimedMap: { 'br-molave::2024::001-100::30000': '2026-01-01', 'br-molave::2024::001-100::20000': '2026-02-01', 'br-molave::2024::001-100::10000': '2026-03-01' },
+});
+assert.equal(b30kSum.groups.length, 1);
+assert.equal(b30kSum.groups[0].toClaimCount, 1);
+assert.equal(b30kSum.groups[0].totalToPay, 1000);
+assert.equal(b30kSum.grandTotalToPay, 1000);
+
 const catHtml = fs.readFileSync(path.join(rootDir, 'public/catalog.html'), 'utf8');
 const catJs = fs.readFileSync(path.join(rootDir, 'public/catalog.js'), 'utf8');
 assert(
@@ -1621,10 +1638,12 @@ assert(
   appJs.includes('q-no-mgr-chk') &&
   !appJs.includes('qfr-scheme-btn') &&
   appJs.includes('renderBelow30kSharingPanel') &&
+  appJs.includes('renderIncentivePayslipModal') &&
   indexHtml.includes('id="below30kSharingPanel"') &&
+  indexHtml.includes('id="incentivePayslipModal"') &&
   indexHtml.includes('Memo 0125-110926') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v51'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Incentive Sharing (Memo 0125-110926) + SW v51 wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v52'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Per-100 Accounts Summary & Incentive Payslip + SW v52 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
