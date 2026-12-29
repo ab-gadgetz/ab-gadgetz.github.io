@@ -1545,14 +1545,15 @@ assert.equal(grpB.groupLabel, 'CY 2026 (401-500)');
 const b30kSum = mathCore.summarize100AccountGroups([
   { branch_id: 'br-molave', account_no: 'MO-001-01-24', sale_date: '2024-01-10', balance: 4823, status: 'active' },
   { branch_id: 'br-molave', account_no: 'MO-002-01-24', sale_date: '2024-01-11', balance: 0, status: 'paid' },
-], {
-  bracketRewards: { 30000: 1000, 20000: 1000, 10000: 1000, 5000: 1000, 1: 1000 },
-  claimedMap: { 'br-molave::2024::001-100::30000': '2026-01-01', 'br-molave::2024::001-100::20000': '2026-02-01', 'br-molave::2024::001-100::10000': '2026-03-01' },
-});
+]);
 assert.equal(b30kSum.groups.length, 1);
 assert.equal(b30kSum.groups[0].toClaimCount, 1);
 assert.equal(b30kSum.groups[0].totalToPay, 1000);
 assert.equal(b30kSum.grandTotalToPay, 1000);
+assert.equal(mathCore.DEFAULT_B30K_BRACKET_REWARDS[20000], 1500);
+assert.equal(mathCore.DEFAULT_B30K_BRACKET_REWARDS[10000], 2000);
+assert.equal(mathCore.DEFAULT_B30K_BRACKET_REWARDS[1], 0);
+assert.equal(mathCore.PRE_SEEDED_B30K_CLAIMED['br-molave::2025::001-100::30000'], 'February 2026');
 
 const catHtml = fs.readFileSync(path.join(rootDir, 'public/catalog.html'), 'utf8');
 const catJs = fs.readFileSync(path.join(rootDir, 'public/catalog.js'), 'utf8');
@@ -1642,8 +1643,8 @@ assert(
   indexHtml.includes('id="below30kSharingPanel"') &&
   indexHtml.includes('id="incentivePayslipModal"') &&
   indexHtml.includes('Memo 0125-110926') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v52'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Per-100 Accounts Summary & Incentive Payslip + SW v52 wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v53'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Per-100 Accounts Summary & Incentive Payslip + SW v53 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

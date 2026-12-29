@@ -2050,10 +2050,32 @@
 
   const DEFAULT_B30K_BRACKET_REWARDS = {
     30000: 1000,
-    20000: 1000,
-    10000: 1000,
+    20000: 1500,
+    10000: 2000,
     5000: 1000,
-    1: 1000,
+    1: 0, // Remains as is (Bugas)
+  };
+
+  const PRE_SEEDED_B30K_CLAIMED = {
+    'br-molave::2024::001-100::30000': 'January 2025',
+    'br-molave::2024::001-100::20000': 'January 2025',
+    'br-molave::2024::001-100::10000': 'February 2025',
+    'br-molave::2024::101-200::30000': 'March 2025',
+    'br-molave::2024::101-200::20000': 'June 2025',
+    'br-molave::2024::101-200::10000': 'September 2025',
+    'br-molave::2024::201-300::30000': 'May 2025',
+    'br-molave::2024::201-300::20000': 'June 2025',
+    'br-molave::2024::201-300::10000': 'October 2025',
+    'br-molave::2024::301-400::30000': 'December 2025',
+    'br-molave::2024::401-500::30000': 'August 2025',
+    'br-molave::2024::401-500::20000': 'October 2025',
+    'br-molave::2024::401-500::10000': 'December 2025',
+    'br-molave::2024::501-600::30000': 'September 2025',
+    'br-molave::2024::501-600::20000': 'November 2025',
+    'br-molave::2024::701-800::30000': 'September 2025',
+    'br-molave::2024::701-800::20000': 'October 2025',
+    'br-molave::2024::701-800::10000': 'November 2025',
+    'br-molave::2025::001-100::30000': 'February 2026',
   };
 
   function parseInstallmentAccountGroup(accountNo, saleDate) {
@@ -2101,13 +2123,16 @@
       5000: Number(rewardsIn[5000] ?? DEFAULT_B30K_BRACKET_REWARDS[5000]) || 0,
       1: Number(rewardsIn[1] ?? DEFAULT_B30K_BRACKET_REWARDS[1]) || 0,
     };
-    const claimedMap = (opts.claimedMap && typeof opts.claimedMap === 'object') ? opts.claimedMap : {};
+    const claimedMap = {
+      ...PRE_SEEDED_B30K_CLAIMED,
+      ...((opts.claimedMap && typeof opts.claimedMap === 'object') ? opts.claimedMap : {}),
+    };
     const thresholds = [
-      { threshold: 30000, label: '₱30,000' },
-      { threshold: 20000, label: '₱20,000' },
-      { threshold: 10000, label: '₱10,000' },
-      { threshold: 5000, label: '₱5,000' },
-      { threshold: 1, label: '₱1.00' },
+      { threshold: 30000, label: '₱30k' },
+      { threshold: 20000, label: '₱20k' },
+      { threshold: 10000, label: '₱10k' },
+      { threshold: 5000, label: '₱5k' },
+      { threshold: 1, label: '₱0 (Bugas)' },
     ];
 
     const groupMap = new Map();
@@ -2153,7 +2178,8 @@
       const brackets = thresholds.map((t) => {
         const qualified = row.totalAccounts > 0 && row.balance <= t.threshold;
         const claimKey = `${row.branchId}::${row.groupKey}::${t.threshold}`;
-        const claimed = Boolean(claimedMap[claimKey]);
+        const claimedVal = claimedMap[claimKey];
+        const claimed = Boolean(claimedVal);
         const status = claimed ? 'claimed' : (qualified ? 'to_claim' : 'no');
         const reward = bracketRewards[t.threshold] || 0;
         const payable = status === 'to_claim' ? reward : 0;
@@ -2163,6 +2189,7 @@
           claimKey,
           qualified,
           claimed,
+          claimedNote: typeof claimedVal === 'string' ? claimedVal : '',
           status,
           reward,
           payable,
@@ -2210,6 +2237,7 @@
     INCENTIVE_SHARING_SCHEMES,
     computeIncentiveSharing,
     DEFAULT_B30K_BRACKET_REWARDS,
+    PRE_SEEDED_B30K_CLAIMED,
     parseInstallmentAccountGroup,
     summarize100AccountGroups,
     roundToNearest50,

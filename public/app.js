@@ -19024,10 +19024,15 @@ function getBelow30kConfig() {
   try { local = JSON.parse(localStorage.getItem(B30K_STORAGE_KEY) || 'null'); } catch {}
   const defRewards = typeof ABMathCore !== 'undefined' && ABMathCore.DEFAULT_B30K_BRACKET_REWARDS
     ? { ...ABMathCore.DEFAULT_B30K_BRACKET_REWARDS }
-    : { 30000: 1000, 20000: 1000, 10000: 1000, 5000: 1000, 1: 1000 };
+    : { 30000: 1000, 20000: 1500, 10000: 2000, 5000: 1000, 1: 0 };
+  const preClaimed = typeof ABMathCore !== 'undefined' && ABMathCore.PRE_SEEDED_B30K_CLAIMED
+    ? { ...ABMathCore.PRE_SEEDED_B30K_CLAIMED }
+    : {};
+  const useLocalRewards = local && Number(local.rewardsVersion) >= 2 && local.rewards;
   below30kConfigCache = {
-    rewards: { ...defRewards, ...((local && local.rewards) || {}) },
-    claimed: { ...((local && local.claimed) || {}) },
+    rewardsVersion: 2,
+    rewards: useLocalRewards ? { ...defRewards, ...local.rewards } : defRewards,
+    claimed: { ...preClaimed, ...((local && local.claimed) || {}) },
   };
   return below30kConfigCache;
 }
@@ -19038,8 +19043,10 @@ async function syncBelow30kConfig(force = false) {
     if (typeof fetchWorkerState === 'function') {
       const remote = await fetchWorkerState('below30k_config', force);
       if (remote && typeof remote === 'object') {
+        const useRemoteRewards = Number(remote.rewardsVersion) >= 2 && remote.rewards;
         below30kConfigCache = {
-          rewards: { ...cur.rewards, ...(remote.rewards || {}) },
+          rewardsVersion: 2,
+          rewards: useRemoteRewards ? { ...cur.rewards, ...remote.rewards } : cur.rewards,
           claimed: { ...cur.claimed, ...(remote.claimed || {}) },
         };
         try { localStorage.setItem(B30K_STORAGE_KEY, JSON.stringify(below30kConfigCache)); } catch {}
@@ -19050,10 +19057,10 @@ async function syncBelow30kConfig(force = false) {
 }
 
 function saveBelow30kConfig(next) {
-  below30kConfigCache = next;
-  try { localStorage.setItem(B30K_STORAGE_KEY, JSON.stringify(next)); } catch {}
+  below30kConfigCache = { ...next, rewardsVersion: 2 };
+  try { localStorage.setItem(B30K_STORAGE_KEY, JSON.stringify(below30kConfigCache)); } catch {}
   if (typeof putWorkerState === 'function') {
-    putWorkerState('below30k_config', next).catch(() => {});
+    putWorkerState('below30k_config', below30kConfigCache).catch(() => {});
   }
 }
 
@@ -19065,10 +19072,10 @@ function getB30kRewardsFromUi() {
   };
   return {
     30000: readVal('b30kRew30k', cfg.rewards[30000] ?? 1000),
-    20000: readVal('b30kRew20k', cfg.rewards[20000] ?? 1000),
-    10000: readVal('b30kRew10k', cfg.rewards[10000] ?? 1000),
+    20000: readVal('b30kRew20k', cfg.rewards[20000] ?? 1500),
+    10000: readVal('b30kRew10k', cfg.rewards[10000] ?? 2000),
     5000: readVal('b30kRew5k', cfg.rewards[5000] ?? 1000),
-    1: readVal('b30kRew1', cfg.rewards[1] ?? 1000),
+    1: readVal('b30kRew1', cfg.rewards[1] ?? 0),
   };
 }
 
@@ -19076,7 +19083,7 @@ function syncB30kRewardInputs(rewards) {
   const map = { b30kRew30k: 30000, b30kRew20k: 20000, b30kRew10k: 10000, b30kRew5k: 5000, b30kRew1: 1 };
   for (const [id, k] of Object.entries(map)) {
     const el = document.getElementById(id);
-    if (el && document.activeElement !== el) el.value = rewards[k] ?? 1000;
+    if (el && document.activeElement !== el) el.value = rewards[k] ?? (k === 1 ? 0 : 1000);
   }
 }
 
@@ -19160,7 +19167,9 @@ function renderBelow30kSharingPanel() {
         : b.status === 'to_claim'
           ? 'background:rgba(245,158,11,0.22);border-color:rgba(245,158,11,0.65);color:#fde68a;font-weight:800;'
           : 'background:rgba(52,211,153,0.10);border-color:rgba(52,211,153,0.25);color:#6ee7b7;opacity:0.65;';
-      const lbl = b.status === 'claimed' ? 'claimed' : (b.status === 'to_claim' ? 'to claim' : 'no');
+      const lbl = b.status === 'claimed'
+        ? `claimed${b.claimedNote ? ` (${escHtml(b.claimedNote)})` : ''}`
+        : (b.status === 'to_claim' ? (b.threshold === 1 && b.reward === 0 ? 'Bugas' : 'to claim') : 'no');
       return `<button type="button" class="secondary b30k-claim-pill" data-ck="${escHtml(b.claimKey)}" style="padding:2px 6px;font-size:10px;min-height:0;border-radius:6px;${style}" title="Click to toggle Claimed / To Claim">${b.label}: ${lbl}</button>`;
     }).join(' ');
     return `
@@ -19235,7 +19244,7 @@ function buildIncentivePayslipData() {
       soloOrNoManager: qReport.soloOrNoManager,
     });
     const rPick = pickRole(sh, false);
-    const label = th === 1 ? '₱1.00 / Paid' : `< ₱${th.toLocaleString('en-PH')}`;
+    const label = th === 1 ? '₱0 (Bugas)' : `< ₱${th.toLocaleString('en-PH')}`;
     return { threshold: th, label, count: info.count, pool: info.amount, sharePct: rPick.pct, shareAmount: rPick.amount };
   });
   const b30kRoleTotal = bracketRows.reduce((s, r) => s + r.shareAmount, 0);
