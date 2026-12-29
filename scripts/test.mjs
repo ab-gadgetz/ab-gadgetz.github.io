@@ -1546,10 +1546,14 @@ const b30kSum = mathCore.summarize100AccountGroups([
   { branch_id: 'br-molave', account_no: 'MO-001-01-24', sale_date: '2024-01-10', balance: 4823, status: 'active' },
   { branch_id: 'br-molave', account_no: 'MO-002-01-24', sale_date: '2024-01-11', balance: 0, status: 'paid' },
   { branch_id: 'br-molave', account_no: '', sale_date: '2024-01-12', balance: 1200, status: 'active' },
-]);
+], { skipPreSeededWebGroups: true });
 assert.equal(b30kSum.groups.length, 1);
 assert.equal(b30kSum.branchSummary['br-molave'].nogCount, 1);
 assert.equal(b30kSum.branchSummary['br-molave'].nogBalance, 1200);
+const preSum = mathCore.summarize100AccountGroups([]);
+assert.equal(preSum.branchSummary['br-molave'].totalToPay, 3000);
+assert.equal(preSum.branchSummary['br-tambulig'].totalToPay, 0);
+assert.equal(preSum.groups.some((g) => g.groupLabel === 'CY 2024 (701-756)'), true);
 assert.equal(b30kSum.groups[0].toClaimCount, 1);
 assert.equal(b30kSum.groups[0].totalToPay, 1000);
 assert.equal(b30kSum.grandTotalToPay, 1000);
@@ -1561,7 +1565,7 @@ assert.equal(mathCore.PRE_SEEDED_B30K_CLAIMED['br-molave::2023::001-100::30000']
 assert.equal(mathCore.parseInstallmentAccountGroup('TM-01-405-35', '2025-06-01').year, 2025);
 const tamPre = mathCore.summarize100AccountGroups([
   { branch_id: 'br-tambulig', account_no: 'TM-001-01-24', sale_date: '2024-12-01', balance: 500, status: 'active' },
-]);
+], { skipPreSeededWebGroups: true });
 assert.equal(tamPre.groups.length, 0);
 
 // Web AB Account Group sync & anti-double-payment check
@@ -1675,8 +1679,8 @@ assert(
   indexHtml.includes('id="incentivePayslipModal"') &&
   indexHtml.includes('Memo 0125-110926') &&
   appJs.includes('const escHtml =') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v58'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Anti-Double-Payment Payslip + SW v58 wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v59'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Anti-Double-Payment Payslip + SW v59 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

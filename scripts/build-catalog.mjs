@@ -616,7 +616,52 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
       const acctRes = await fetchWithRetry(`${PORTAL_BASE}/panel/accounts/branch/${b.portalId}`, { headers: { Cookie: cookieHeader(jar) } });
       if (acctRes.ok) {
         const acctHtml = await acctRes.text();
-        const grpRows = parseWebAccountGroupsHtml(acctHtml);
+        let grpRows = parseWebAccountGroupsHtml(acctHtml);
+        if (grpRows.length === 0) {
+          const ajaxRes = await fetchWithRetry(`${PORTAL_BASE}/panel/accounts/branch/${b.portalId}?draw=1&start=0&length=500`, {
+            headers: {
+              Cookie: cookieHeader(jar),
+              'X-Requested-With': 'XMLHttpRequest',
+              Accept: 'application/json, text/javascript, */*; q=0.01',
+            },
+          });
+          if (ajaxRes.ok) {
+            const ajaxTxt = await ajaxRes.text();
+            try {
+              const j = JSON.parse(ajaxTxt);
+              const list = Array.isArray(j?.data) ? j.data : [];
+              for (const row of list) {
+                const cells = Array.isArray(row) ? row : Object.values(row || {});
+                const txtCells = cells.map((c) => String(c || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim());
+                const gLbl = txtCells.find((c) => /CY\s*\d{4}/i.test(c)) || '';
+                if (!gLbl) continue;
+                const incText = txtCells.find((c) => /30,000\.00/i.test(c)) || '';
+                const parseInc = (amtRe) => {
+                  const m = incText.match(new RegExp(`${amtRe}\\s*(claimed|to\\s*claim|no)`, 'i'));
+                  if (!m) return 'no';
+                  const st = m[1].toLowerCase().replace(/\s+/g, '_');
+                  return st === 'claimed' ? 'claimed' : (st === 'to_claim' ? 'to_claim' : 'no');
+                };
+                grpRows.push({
+                  groupLabel: gLbl,
+                  year: parseInt(txtCells[2], 10) || parseInt(gLbl.match(/\d{4}/)?.[0] || '0', 10) || 0,
+                  totalAccounts: parseInt(String(txtCells[3] || '').replace(/,/g, ''), 10) || 0,
+                  activeAccounts: parseInt(String(txtCells[4] || '').replace(/,/g, ''), 10) || 0,
+                  paidAccounts: parseInt(String(txtCells[5] || '').replace(/,/g, ''), 10) || 0,
+                  balance: parseNum(txtCells[6]),
+                  incentiveStates: {
+                    30000: parseInc('30,000\\.00'),
+                    20000: parseInc('20,000\\.00'),
+                    10000: parseInc('10,000\\.00'),
+                    5000: parseInc('5,000\\.00'),
+                    1: parseInc('1\\.00'),
+                  },
+                });
+              }
+            } catch {}
+          }
+        }
+        console.log(`[Web Account Groups] ${b.id}: ${grpRows.length} groups`);
         if (grpRows.length > 0) liveWebAccountGroups[b.id] = grpRows;
       }
     } catch {}

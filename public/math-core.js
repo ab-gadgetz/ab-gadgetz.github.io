@@ -2080,10 +2080,42 @@
     'br-molave::2024::401-500::10000': 'December 2025',
     'br-molave::2024::501-600::30000': 'September 2025',
     'br-molave::2024::501-600::20000': 'November 2025',
-    'br-molave::2024::701-800::30000': 'September 2025',
-    'br-molave::2024::701-800::20000': 'October 2025',
-    'br-molave::2024::701-800::10000': 'November 2025',
+    'br-molave::2024::701-756::30000': 'September 2025',
+    'br-molave::2024::701-756::20000': 'October 2025',
+    'br-molave::2024::701-756::10000': 'November 2025',
     'br-molave::2025::001-100::30000': 'February 2026',
+  };
+
+  const PRE_SEEDED_WEB_ACCOUNT_GROUPS = {
+    'br-molave': [
+      { groupLabel: 'CY 2023 (001-100)', year: 2023, totalAccounts: 3, activeAccounts: 2, paidAccounts: 1, balance: 7570, incentiveStates: { 30000: 'claimed', 20000: 'claimed', 10000: 'claimed', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2023 (101-200)', year: 2023, totalAccounts: 6, activeAccounts: 6, paidAccounts: 0, balance: 19600, incentiveStates: { 30000: 'claimed', 20000: 'claimed', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2023 (201-300)', year: 2023, totalAccounts: 9, activeAccounts: 7, paidAccounts: 2, balance: 55100, incentiveStates: { 30000: 'no', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2023 (301-400)', year: 2023, totalAccounts: 17, activeAccounts: 2, paidAccounts: 15, balance: 8125, incentiveStates: { 30000: 'claimed', 20000: 'claimed', 10000: 'claimed', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2024 (001-100)', year: 2024, totalAccounts: 28, activeAccounts: 4, paidAccounts: 24, balance: 4823, incentiveStates: { 30000: 'claimed', 20000: 'claimed', 10000: 'claimed', 5000: 'to_claim', 1: 'no' } },
+      { groupLabel: 'CY 2024 (101-200)', year: 2024, totalAccounts: 57, activeAccounts: 8, paidAccounts: 49, balance: 6600, incentiveStates: { 30000: 'claimed', 20000: 'claimed', 10000: 'claimed', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2024 (201-300)', year: 2024, totalAccounts: 85, activeAccounts: 4, paidAccounts: 81, balance: 4379, incentiveStates: { 30000: 'claimed', 20000: 'claimed', 10000: 'claimed', 5000: 'to_claim', 1: 'no' } },
+      { groupLabel: 'CY 2024 (301-400)', year: 2024, totalAccounts: 97, activeAccounts: 12, paidAccounts: 85, balance: 25193, incentiveStates: { 30000: 'claimed', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2024 (401-500)', year: 2024, totalAccounts: 100, activeAccounts: 10, paidAccounts: 90, balance: 9975, incentiveStates: { 30000: 'claimed', 20000: 'claimed', 10000: 'claimed', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2024 (501-600)', year: 2024, totalAccounts: 100, activeAccounts: 8, paidAccounts: 92, balance: 19301, incentiveStates: { 30000: 'claimed', 20000: 'claimed', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2024 (601-700)', year: 2024, totalAccounts: 100, activeAccounts: 19, paidAccounts: 81, balance: 38454, incentiveStates: { 30000: 'no', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2024 (701-756)', year: 2024, totalAccounts: 56, activeAccounts: 8, paidAccounts: 48, balance: 4250, incentiveStates: { 30000: 'claimed', 20000: 'claimed', 10000: 'claimed', 5000: 'to_claim', 1: 'no' } },
+      { groupLabel: 'CY 2025 (001-100)', year: 2025, totalAccounts: 100, activeAccounts: 16, paidAccounts: 84, balance: 22252, incentiveStates: { 30000: 'claimed', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2025 (101-200)', year: 2025, totalAccounts: 100, activeAccounts: 25, paidAccounts: 75, balance: 38988, incentiveStates: { 30000: 'no', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+    ],
+    'br-tambulig': [
+      { groupLabel: 'CY 2025 (001-100)', year: 2025, totalAccounts: 100, activeAccounts: 19, paidAccounts: 81, balance: 34470, incentiveStates: { 30000: 'no', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2025 (101-200)', year: 2025, totalAccounts: 100, activeAccounts: 18, paidAccounts: 82, balance: 51517, incentiveStates: { 30000: 'no', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2025 (201-300)', year: 2025, totalAccounts: 100, activeAccounts: 14, paidAccounts: 86, balance: 33073, incentiveStates: { 30000: 'no', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2025 (301-400)', year: 2025, totalAccounts: 100, activeAccounts: 20, paidAccounts: 80, balance: 90268, incentiveStates: { 30000: 'no', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2025 (401-500)', year: 2025, totalAccounts: 100, activeAccounts: 10, paidAccounts: 90, balance: 32881, incentiveStates: { 30000: 'no', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2026 (001-100)', year: 2026, totalAccounts: 100, activeAccounts: 22, paidAccounts: 78, balance: 47728, incentiveStates: { 30000: 'no', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2026 (101-200)', year: 2026, totalAccounts: 100, activeAccounts: 21, paidAccounts: 79, balance: 41870, incentiveStates: { 30000: 'no', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2026 (201-300)', year: 2026, totalAccounts: 100, activeAccounts: 32, paidAccounts: 68, balance: 73151, incentiveStates: { 30000: 'no', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2026 (301-400)', year: 2026, totalAccounts: 100, activeAccounts: 73, paidAccounts: 27, balance: 219360, incentiveStates: { 30000: 'no', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2026 (401-500)', year: 2026, totalAccounts: 100, activeAccounts: 85, paidAccounts: 15, balance: 419805, incentiveStates: { 30000: 'no', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+      { groupLabel: 'CY 2026 (501-600)', year: 2026, totalAccounts: 87, activeAccounts: 83, paidAccounts: 4, balance: 666599, incentiveStates: { 30000: 'no', 20000: 'no', 10000: 'no', 5000: 'no', 1: 'no' } },
+    ],
   };
 
   function parseInstallmentAccountGroup(accountNo, saleDate) {
@@ -2140,7 +2172,11 @@
       ...PRE_SEEDED_B30K_CLAIMED,
       ...((opts.claimedMap && typeof opts.claimedMap === 'object') ? opts.claimedMap : {}),
     };
-    const webGroupsByBranch = (opts.webAccountGroups && typeof opts.webAccountGroups === 'object') ? opts.webAccountGroups : {};
+    const rawWeb = (opts.webAccountGroups && typeof opts.webAccountGroups === 'object') ? opts.webAccountGroups : {};
+    const webGroupsByBranch = {
+      ...((!opts.skipPreSeededWebGroups) ? PRE_SEEDED_WEB_ACCOUNT_GROUPS : {}),
+      ...Object.fromEntries(Object.entries(rawWeb).filter(([, v]) => Array.isArray(v) && v.length > 0)),
+    };
     const thresholds = [
       { threshold: 30000, label: '₱30k' },
       { threshold: 20000, label: '₱20k' },

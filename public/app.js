@@ -2772,6 +2772,7 @@ async function staticGhApi(url, opts = {}) {
       quotas: { updatedAt: (hasPending ? local.updatedAt : '') || workerQ?.updatedAt || local.updatedAt || base.updatedAt, months: mergedMonths, visibleMonths: mergedVisible },
       _instCutoff: bundle.instCutoff || null,
       webSummaries: bundle.branchWebSummaries || {},
+      webAccountGroups: bundle.webAccountGroups || {},
       installments: bundle.allInstallments || [],
       payments: bundle.allPayments || [],
       pastDues: bundle.allPastDues || [],
