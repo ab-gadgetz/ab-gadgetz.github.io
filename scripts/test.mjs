@@ -1665,8 +1665,9 @@ assert(
   indexHtml.includes('id="ipsFinalizeBtn"') &&
   indexHtml.includes('id="incentivePayslipModal"') &&
   indexHtml.includes('Memo 0125-110926') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v54'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Anti-Double-Payment Payslip + SW v54 wired end-to-end'
+  appJs.includes('const escHtml =') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v55'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Anti-Double-Payment Payslip + SW v55 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

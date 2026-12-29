@@ -19015,6 +19015,13 @@ function renderQuotaFinalReportModal() {
   `;
 }
 
+const escHtml = (v) => String(v == null ? '' : v)
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+
 const B30K_STORAGE_KEY = 'ab_below30k_config_v1';
 const IPS_LEDGER_KEY = 'ab_incentive_payout_ledger_v1';
 const IPS_ROSTER_KEY = 'ab_branch_staff_roster_v1';
@@ -19492,7 +19499,13 @@ document.getElementById('below30kToggleBtn')?.addEventListener('click', async ()
   const hidden = body.classList.toggle('hidden');
   if (caret) caret.textContent = hidden ? '+' : '−';
   if (!hidden) {
-    await ensureBelow30kDataReady();
+    try { renderBelow30kSharingPanel(); } catch {}
+    try {
+      await Promise.race([
+        ensureBelow30kDataReady(),
+        new Promise((res) => setTimeout(res, 6000)),
+      ]);
+    } catch {}
     renderBelow30kSharingPanel();
   }
 });
