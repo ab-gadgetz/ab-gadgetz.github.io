@@ -15591,7 +15591,7 @@ function renderQuotas() {
               <button type="button" class="q-save-btn" style="padding:6px 12px;font-size:11.5px;">SAVE</button>
             </div>
             <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:#cbd5e1;margin-top:6px;cursor:pointer;">
-              <input type="checkbox" class="q-no-mgr-chk" ${r.soloOrNoManager ? 'checked' : ''} style="margin:0;cursor:pointer;" />
+              <input type="checkbox" class="q-no-mgr-chk" ${soloOrNoManager ? 'checked' : ''} style="margin:0;cursor:pointer;" />
               No Branch Mgr / Solo Cashier (retain &amp; reallocate combined 20% Mgr+Cashier share)
             </label>
             <div class="q-save-msg small" style="margin-top:4px;color:var(--gold-bright);"></div>

@@ -1621,8 +1621,8 @@ assert(
   appJs.includes('q-no-mgr-chk') &&
   appJs.includes('qfr-scheme-btn') &&
   indexHtml.includes('Memo 0125-110926') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v48'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Incentive Sharing (Memo 0125-110926) + SW v48 wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v49'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Incentive Sharing (Memo 0125-110926) + SW v49 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
