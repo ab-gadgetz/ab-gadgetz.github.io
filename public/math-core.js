@@ -2057,6 +2057,14 @@
   };
 
   const PRE_SEEDED_B30K_CLAIMED = {
+    'br-molave::2023::001-100::30000': 'Web AB',
+    'br-molave::2023::001-100::20000': 'Web AB',
+    'br-molave::2023::001-100::10000': 'Web AB',
+    'br-molave::2023::101-200::30000': 'Web AB',
+    'br-molave::2023::101-200::20000': 'Web AB',
+    'br-molave::2023::301-400::30000': 'Web AB',
+    'br-molave::2023::301-400::20000': 'Web AB',
+    'br-molave::2023::301-400::10000': 'Web AB',
     'br-molave::2024::001-100::30000': 'January 2025',
     'br-molave::2024::001-100::20000': 'January 2025',
     'br-molave::2024::001-100::10000': 'February 2025',
@@ -2090,7 +2098,12 @@
       const p2 = parseInt(m[2], 10) || 0;
       const p3 = parseInt(m[3], 10) || 0;
       const yr = p3 < 100 ? 2000 + p3 : p3;
-      if (yr >= 2020 && yr <= 2099) year = yr;
+      const maxYr = new Date().getFullYear() + 1;
+      if (yr >= 2022 && yr <= maxYr && (!sdYear || Math.abs(yr - sdYear) <= 1)) {
+        year = yr;
+      } else if (sdYear >= 2022 && sdYear <= maxYr) {
+        year = sdYear;
+      }
       if (p1 >= 1 && p1 <= 12 && (p2 > 12 || (sdMo > 0 && p1 === sdMo && p2 !== sdMo))) {
         serial = p2;
       } else {
@@ -2175,7 +2188,10 @@
       const bId = String(inst?.branch_id || '').trim();
       if (!bId || branchesFromWeb.has(bId)) continue;
       if (branchFilter && branchFilter !== 'ALL' && bId !== branchFilter) continue;
+      const sd = String(inst?.sale_date || '').slice(0, 10);
+      if (bId === 'br-tambulig' && sd && sd < '2025-05-08') continue;
       const g = parseInstallmentAccountGroup(inst.account_no, inst.sale_date);
+      if (bId === 'br-tambulig' && g.year > 0 && g.year < 2025) continue;
       const bal = Math.max(0, Number(inst.balance) || 0);
       const st = String(inst.status || '').toLowerCase();
       const isPaid = st === 'paid' || bal <= 0.01;
@@ -2225,7 +2241,8 @@
     for (const row of groupMap.values()) {
       const brackets = thresholds.map((t) => {
         const webSt = row.webIncentiveStates ? row.webIncentiveStates[t.threshold] : null;
-        const qualified = webSt ? (webSt === 'to_claim' || webSt === 'claimed') : (row.totalAccounts > 0 && row.balance <= t.threshold);
+        const canQualifyComputed = row.totalAccounts >= (row.year >= 2026 ? 10 : 2) && row.balance <= t.threshold;
+        const qualified = webSt ? (webSt === 'to_claim' || webSt === 'claimed') : canQualifyComputed;
         const claimKey = `${row.branchId}::${row.groupKey}::${t.threshold}`;
         const claimedVal = claimedMap[claimKey];
         const webClaimed = webSt === 'claimed';

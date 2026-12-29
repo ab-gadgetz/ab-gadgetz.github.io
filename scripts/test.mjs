@@ -1557,6 +1557,12 @@ assert.equal(mathCore.DEFAULT_B30K_BRACKET_REWARDS[20000], 1500);
 assert.equal(mathCore.DEFAULT_B30K_BRACKET_REWARDS[10000], 2000);
 assert.equal(mathCore.DEFAULT_B30K_BRACKET_REWARDS[1], 0);
 assert.equal(mathCore.PRE_SEEDED_B30K_CLAIMED['br-molave::2025::001-100::30000'], 'February 2026');
+assert.equal(mathCore.PRE_SEEDED_B30K_CLAIMED['br-molave::2023::001-100::30000'], 'Web AB');
+assert.equal(mathCore.parseInstallmentAccountGroup('TM-01-405-35', '2025-06-01').year, 2025);
+const tamPre = mathCore.summarize100AccountGroups([
+  { branch_id: 'br-tambulig', account_no: 'TM-001-01-24', sale_date: '2024-12-01', balance: 500, status: 'active' },
+]);
+assert.equal(tamPre.groups.length, 0);
 
 // Web AB Account Group sync & anti-double-payment check
 const webSyncedSum = mathCore.summarize100AccountGroups([], {
@@ -1669,8 +1675,8 @@ assert(
   indexHtml.includes('id="incentivePayslipModal"') &&
   indexHtml.includes('Memo 0125-110926') &&
   appJs.includes('const escHtml =') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v57'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Anti-Double-Payment Payslip + SW v57 wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v58'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Anti-Double-Payment Payslip + SW v58 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
