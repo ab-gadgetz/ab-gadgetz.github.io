@@ -19032,6 +19032,69 @@ let payoutLedgerCache = null;
 let staffRosterCache = null;
 let ipsCleanMode = false;
 
+const AB_PAYROLL_ROSTER = {
+  'br-molave': [
+    { empId: 'M02', name: 'Arriel Asignar', position: 'Credit Investigator', role: 'collector' },
+    { empId: 'M03', name: 'Richard Bacalso', position: 'Credit Investigator Head', role: 'collector' },
+    { empId: 'M01', name: 'Syra Mae Repoldo', position: 'Cashier Head', role: 'cashier' },
+  ],
+  'br-tambulig': [
+    { empId: 'T02', name: 'Madjid C. Said Jr.', position: 'Credit Investigator', role: 'collector' },
+    { empId: 'T03', name: 'John Michael D. Palugod', position: 'Credit Investigator', role: 'collector' },
+    { empId: 'T01', name: 'Jean Maila P. Cabasag', position: 'Cashier', role: 'cashier' },
+  ],
+  'br-bonifacio': [
+    { empId: 'B02', name: 'Mark Fiel N. Erang', position: 'Credit Investigator', role: 'collector' },
+    { empId: 'B01', name: 'Jeanilyn B. Bernaldo', position: 'Cashier', role: 'cashier' },
+  ],
+};
+
+function populateIpsEmployeeDropdown(branchId) {
+  const sel = document.getElementById('ipsEmployeeSel');
+  if (!sel) return;
+  const list = AB_PAYROLL_ROSTER[branchId] || [];
+  const prev = sel.value;
+  sel.innerHTML = [
+    ...list.map((e) => `<option value="${escHtml(e.empId)}">${escHtml(e.empId)} — ${escHtml(e.name)} (${escHtml(e.position)})</option>`),
+    `<option value="__SUPERVISOR__">Supervisor (10% / 5%)</option>`,
+    `<option value="__MANAGER__">Manager (15%)</option>`,
+    `<option value="__MGR_CASHIER__">Mgr + Cashier Combined (20%)</option>`,
+    `<option value="__CUSTOM__">Custom / Other Name...</option>`,
+  ].join('');
+  if (prev && [...sel.options].some((o) => o.value === prev)) {
+    sel.value = prev;
+  } else if (list.length > 0) {
+    sel.value = list[0].empId;
+  }
+  syncIpsSelectionFields();
+}
+
+function syncIpsSelectionFields() {
+  const branchId = document.getElementById('ipsBranchSel')?.value || 'br-molave';
+  const empVal = document.getElementById('ipsEmployeeSel')?.value || '';
+  const roleSel = document.getElementById('ipsRoleSel');
+  const nameInp = document.getElementById('ipsNameInp');
+  const roleWrap = document.getElementById('ipsCustomRoleWrap');
+  const nameWrap = document.getElementById('ipsCustomNameWrap');
+  const emp = (AB_PAYROLL_ROSTER[branchId] || []).find((e) => e.empId === empVal);
+  const isCustom = empVal === '__CUSTOM__';
+  if (roleWrap) roleWrap.classList.toggle('hidden', !isCustom);
+  if (nameWrap) nameWrap.classList.toggle('hidden', !isCustom);
+  if (emp) {
+    if (roleSel) roleSel.value = emp.role;
+    if (nameInp) nameInp.value = emp.name;
+  } else if (empVal === '__SUPERVISOR__') {
+    if (roleSel) roleSel.value = 'supervisor';
+    if (nameInp) nameInp.value = 'Branch Supervisor';
+  } else if (empVal === '__MANAGER__') {
+    if (roleSel) roleSel.value = 'manager';
+    if (nameInp) nameInp.value = 'Branch Manager';
+  } else if (empVal === '__MGR_CASHIER__') {
+    if (roleSel) roleSel.value = 'mgr_cashier';
+    if (nameInp) nameInp.value = 'Manager + Cashier (20%)';
+  }
+}
+
 function getStaffRoster() {
   if (staffRosterCache) return staffRosterCache;
   let local = null;
@@ -19328,8 +19391,12 @@ function renderBelow30kSharingPanel() {
 function buildIncentivePayslipData() {
   const branchId = document.getElementById('ipsBranchSel')?.value || 'br-molave';
   const ym = document.getElementById('ipsMonthInp')?.value || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
-  const role = document.getElementById('ipsRoleSel')?.value || 'collector';
-  const empName = document.getElementById('ipsNameInp')?.value.trim() || '';
+  const empSelVal = document.getElementById('ipsEmployeeSel')?.value || '';
+  const payrollEmp = (AB_PAYROLL_ROSTER[branchId] || []).find((e) => e.empId === empSelVal) || null;
+  const role = payrollEmp ? payrollEmp.role : (document.getElementById('ipsRoleSel')?.value || 'collector');
+  const empId = payrollEmp ? payrollEmp.empId : '';
+  const empPosition = payrollEmp ? payrollEmp.position : (role === 'supervisor' ? 'Supervisor' : role === 'manager' ? 'Manager' : role === 'mgr_cashier' ? 'Manager + Cashier (20%)' : role === 'cashier' ? 'Cashier' : 'Credit Investigator');
+  const empName = payrollEmp ? payrollEmp.name : (document.getElementById('ipsNameInp')?.value.trim() || '');
   const brNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
   const branchName = brNames[branchId] || branchId;
 
@@ -19352,14 +19419,14 @@ function buildIncentivePayslipData() {
   });
 
   const pickRole = (sh) => {
-    if (role === 'collector') return { label: `Collector (CI${effCi > 1 ? ` ÷ ${effCi}` : ''})`, pct: sh.collectorPct, amount: sh.perCollector };
-    if (role === 'manager') return { label: 'Manager', pct: sh.managerPct, amount: sh.manager };
-    if (role === 'cashier') return { label: 'Cashier', pct: sh.cashierPct, amount: sh.cashier };
-    if (role === 'supervisor') return { label: 'Supervisor', pct: sh.supervisorPct, amount: sh.supervisor };
-    return { label: 'Mgr + Cashier Combined', pct: sh.combinedMgrCashierPct, amount: sh.combinedMgrCashier };
+    if (role === 'collector') return { label: `${empPosition}${effCi > 1 ? ` (÷ ${effCi})` : ''}`, pct: sh.collectorPct, amount: sh.perCollector };
+    if (role === 'manager') return { label: empPosition, pct: sh.managerPct, amount: sh.manager };
+    if (role === 'cashier') return { label: empPosition, pct: sh.cashierPct, amount: sh.cashier };
+    if (role === 'supervisor') return { label: empPosition, pct: sh.supervisorPct, amount: sh.supervisor };
+    return { label: empPosition, pct: sh.combinedMgrCashierPct, amount: sh.combinedMgrCashier };
   };
 
-  const monthlyKey = `M::${branchId}::${ym}::${role}`;
+  const monthlyKey = `M::${branchId}::${ym}::${role}::${empId || empName || 'ROLE'}`;
   const monthlyAlreadyPaid = ledger.records.find((r) => r.monthlyKey === monthlyKey);
   const monthlyRoleRaw = pickRole(colShare);
   const monthlyPayable = monthlyAlreadyPaid ? 0 : monthlyRoleRaw.amount;
@@ -19386,7 +19453,7 @@ function buildIncentivePayslipData() {
   }
 
   return {
-    branchId, branchName, ym, monthLabel: qReport.monthLabel, role, roleLabel: monthlyRoleRaw.label, empName,
+    branchId, branchName, ym, monthLabel: qReport.monthLabel, role, roleLabel: monthlyRoleRaw.label, empId, empPosition, empName,
     effCi, qReport, monthlyKey, monthlyAlreadyPaid, monthlyRole: { ...monthlyRoleRaw, payable: monthlyPayable },
     b30kPool: b30k.grandTotalToPay, bracketRows, b30kRoleTotal, grandTotal, toClaimKeys, ledgerRecords: ledger.records,
   };
@@ -19402,6 +19469,7 @@ function renderIncentivePayslipModal() {
   const exitCleanBtn = document.getElementById('ipsExitCleanBtn');
   if (!card || !modal) return;
 
+  syncIpsSelectionFields();
   const branchId = document.getElementById('ipsBranchSel')?.value || 'br-molave';
   const role = document.getElementById('ipsRoleSel')?.value || 'collector';
   refreshIpsRosterDatalist(branchId, role);
@@ -19412,57 +19480,70 @@ function renderIncentivePayslipModal() {
 
   const d = buildIncentivePayslipData();
   const bracketHtml = d.bracketRows.map((r) => `
-    <tr>
-      <td>${r.label}</td>
-      <td style="text-align:center;">${r.count}</td>
-      <td style="text-align:right;">${fmtCurrency(r.pool)}</td>
-      <td style="text-align:right;">${Math.round(r.sharePct * 100)}%</td>
-      <td style="text-align:right;font-weight:700;color:${r.shareAmount > 0 ? '#86efac' : '#94a3b8'};">${fmtCurrency(r.shareAmount)}</td>
+    <tr style="border-bottom:1px solid #e2e8f0;">
+      <td style="padding:5px 6px;">${r.label}</td>
+      <td style="text-align:center;padding:5px 6px;">${r.count}</td>
+      <td style="text-align:right;padding:5px 6px;">${fmtCurrency(r.pool)}</td>
+      <td style="text-align:right;padding:5px 6px;">${Math.round(r.sharePct * 100)}%${d.role === 'collector' && d.effCi > 1 ? ` ÷${d.effCi}` : ''}</td>
+      <td style="text-align:right;padding:5px 6px;font-weight:700;color:${r.shareAmount > 0 ? '#047857' : '#64748b'};">${fmtCurrency(r.shareAmount)}</td>
     </tr>`).join('');
 
   card.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid rgba(214,190,122,0.35);padding-bottom:8px;margin-bottom:10px;">
-      <div style="display:flex;align-items:center;gap:9px;">
-        <img src="${LOGO_SQUARE_SRC}" alt="AB Gadgetz" style="width:36px;height:36px;border-radius:9px;object-fit:cover;border:1px solid rgba(214,190,122,0.6);" />
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:10px;margin-bottom:10px;gap:10px;">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <img src="${LOGO_SQUARE_SRC}" alt="AB Gadgetz" style="width:40px;height:40px;border-radius:8px;object-fit:cover;border:1px solid #cbd5e1;" />
         <div>
-          <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#d6be7a;text-transform:uppercase;">AB-GADGETZ • INCENTIVE PAYSLIP</div>
-          <div style="font-size:16px;font-weight:800;color:#ffffff;">${escHtml(d.branchName)} Branch — ${escHtml(d.monthLabel)}</div>
-          <div class="small muted">${escHtml(d.roleLabel)}${d.empName ? ` • <strong style="color:#f8fafc;">${escHtml(d.empName)}</strong>` : ''}</div>
+          <div style="font-size:10px;font-weight:800;letter-spacing:0.8px;color:#475569;text-transform:uppercase;">AB-GADGETZ ELECTRONIC GADGETS TRADING</div>
+          <div style="font-size:17px;font-weight:900;color:#0f172a;">INCENTIVE PAYSLIP</div>
+          <div style="font-size:11px;color:#475569;">Memo 0125-110926 &amp; 0122-091726 • ${escHtml(d.monthLabel)}</div>
         </div>
       </div>
       <div style="text-align:right;">
-        <div class="small muted">NET PAYOUT</div>
-        <div style="font-size:19px;font-weight:900;color:#86efac;">${fmtCurrency(d.grandTotal)}</div>
+        <div style="font-size:10px;font-weight:700;color:#475569;">NET INCENTIVE PAYOUT</div>
+        <div style="font-size:20px;font-weight:900;color:#047857;">${fmtCurrency(d.grandTotal)}</div>
       </div>
     </div>
 
-    <div style="background:#151b23;border:1px solid #262f3b;border-radius:8px;padding:9px 11px;margin-bottom:10px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:6px;flex-wrap:wrap;">
-        <strong style="font-size:11.5px;color:#f3e2a2;">1. Monthly Target Quota Hit (${d.qReport.commRate > 0 ? `${(d.qReport.commRate * 100).toFixed(2)}%` : 'Not Hit'})</strong>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:11.5px;">
+      <div><span style="color:#64748b;">Employee ID:</span> <strong>${escHtml(d.empId || '—')}</strong></div>
+      <div><span style="color:#64748b;">Name:</span> <strong>${escHtml(d.empName || '—')}</strong></div>
+      <div><span style="color:#64748b;">Branch:</span> <strong>${escHtml(d.branchName)}</strong></div>
+      <div><span style="color:#64748b;">Position:</span> <strong>${escHtml(d.empPosition)}</strong></div>
+    </div>
+
+    <div style="border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;margin-bottom:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;gap:6px;flex-wrap:wrap;">
+        <strong style="font-size:12px;color:#0f172a;">1. Monthly Target Quota Hit (${d.qReport.commRate > 0 ? `${(d.qReport.commRate * 100).toFixed(2)}%` : 'Not Hit'})</strong>
         ${d.monthlyAlreadyPaid
-          ? `<span style="font-size:11px;font-weight:800;color:#fca5a5;">🔒 PAID (${String(d.monthlyAlreadyPaid.finalizedAt || '').slice(0, 10)})</span>`
-          : `<strong style="font-size:13px;color:${d.monthlyRole.payable > 0 ? '#86efac' : '#94a3b8'};">${fmtCurrency(d.monthlyRole.payable)}</strong>`}
+          ? `<span style="font-size:11px;font-weight:800;color:#b91c1c;">🔒 PAID (${String(d.monthlyAlreadyPaid.finalizedAt || '').slice(0, 10)})</span>`
+          : `<strong style="font-size:13.5px;color:${d.monthlyRole.payable > 0 ? '#047857' : '#64748b'};">${fmtCurrency(d.monthlyRole.payable)}</strong>`}
       </div>
-      <div class="small muted">Branch Pool: ${fmtCurrency(d.qReport.branchCommission)} (${d.qReport.verdictTitle}) • Share: ${Math.round(d.monthlyRole.pct * 100)}%${d.role === 'collector' && d.effCi > 1 ? ` ÷ ${d.effCi} CIs` : ''}</div>
+      <div style="font-size:11px;color:#475569;">Branch Pool: ${fmtCurrency(d.qReport.branchCommission)} (${d.qReport.verdictTitle}) • Share: ${Math.round(d.monthlyRole.pct * 100)}%${d.role === 'collector' && d.effCi > 1 ? ` ÷ ${d.effCi} CIs` : ''}</div>
     </div>
 
-    <div style="background:#151b23;border:1px solid #262f3b;border-radius:8px;padding:9px 11px;">
+    <div style="border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;margin-bottom:12px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-        <strong style="font-size:11.5px;color:#f3e2a2;">2. Per-100 Accounts (&lt; ₱30,000) Milestones Per Bracket</strong>
-        <strong style="font-size:13px;color:${d.b30kRoleTotal > 0 ? '#86efac' : '#94a3b8'};">${fmtCurrency(d.b30kRoleTotal)}</strong>
+        <strong style="font-size:12px;color:#0f172a;">2. Per-100 Accounts (&lt; ₱30,000) Milestones Per Bracket</strong>
+        <strong style="font-size:13.5px;color:${d.b30kRoleTotal > 0 ? '#047857' : '#64748b'};">${fmtCurrency(d.b30kRoleTotal)}</strong>
       </div>
-      <table style="width:100%;font-size:11.5px;border-collapse:collapse;">
+      <table style="width:100%;font-size:11.5px;border-collapse:collapse;color:#0f172a;">
         <thead>
-          <tr style="border-bottom:1px solid #262f3b;color:#94a3b8;">
-            <th style="text-align:left;padding:4px 0;">Bracket</th>
-            <th style="text-align:center;padding:4px 0;">To Claim</th>
-            <th style="text-align:right;padding:4px 0;">Pool</th>
-            <th style="text-align:right;padding:4px 0;">Share %</th>
-            <th style="text-align:right;padding:4px 0;">Payout</th>
+          <tr style="background:#f1f5f9;border-bottom:1px solid #cbd5e1;color:#334155;">
+            <th style="text-align:left;padding:5px 6px;">Bracket</th>
+            <th style="text-align:center;padding:5px 6px;">To Claim</th>
+            <th style="text-align:right;padding:5px 6px;">Pool</th>
+            <th style="text-align:right;padding:5px 6px;">Share</th>
+            <th style="text-align:right;padding:5px 6px;">Payout</th>
           </tr>
         </thead>
         <tbody>${bracketHtml}</tbody>
       </table>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding-top:14px;border-top:1px dashed #cbd5e1;font-size:10.5px;color:#475569;text-align:center;">
+      <div><div style="border-top:1px solid #94a3b8;padding-top:4px;margin-top:18px;">Prepared by</div></div>
+      <div><div style="border-top:1px solid #94a3b8;padding-top:4px;margin-top:18px;">Approved by</div></div>
+      <div><div style="border-top:1px solid #94a3b8;padding-top:4px;margin-top:18px;">Received by (${escHtml(d.empName || 'Employee')})</div></div>
     </div>
   `;
 
@@ -19473,13 +19554,13 @@ function renderIncentivePayslipModal() {
   if (statusEl) {
     statusEl.innerHTML = d.grandTotal <= 0
       ? 'No unpaid incentives left for this selection (already paid or not hit).'
-      : `Ready to record ${fmtCurrency(d.grandTotal)} (${d.toClaimKeys.length} unclaimed bracket${d.toClaimKeys.length === 1 ? '' : 's'}) &amp; prevent double payout.`;
+      : `Ready to record ${fmtCurrency(d.grandTotal)} for <strong>${escHtml(d.empName || d.empPosition)}</strong> &amp; prevent double payout.`;
   }
   if (histWrap) {
     const recent = d.ledgerRecords.slice(0, 6);
     histWrap.innerHTML = recent.length
       ? `<div class="small muted" style="margin-bottom:5px;font-weight:700;">📜 Finalized Payouts Ledger (Anti-Double-Payment Record):</div>` +
-        recent.map((r) => `<div class="small" style="display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px dashed #1f2835;"><span><strong>${escHtml(r.branchName)}</strong> • ${escHtml(r.monthLabel)} • ${escHtml(r.roleLabel)}${r.empName ? ` (${escHtml(r.empName)})` : ''}</span><span style="color:#86efac;font-weight:700;">${fmtCurrency(r.totalAmount)} <span class="muted">(${String(r.finalizedAt || '').slice(0, 10)})</span></span></div>`).join('')
+        recent.map((r) => `<div class="small" style="display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px dashed #1f2835;"><span><strong>${escHtml(r.branchName)}</strong> • ${escHtml(r.monthLabel)} • ${escHtml(r.empId ? `${r.empId} ` : '')}${escHtml(r.empName || r.roleLabel)} (${escHtml(r.roleLabel)})</span><span style="color:#86efac;font-weight:700;">${fmtCurrency(r.totalAmount)} <span class="muted">(${String(r.finalizedAt || '').slice(0, 10)})</span></span></div>`).join('')
       : `<div class="small muted">No finalized payouts recorded yet.</div>`;
   }
 }
@@ -19493,6 +19574,7 @@ async function openIncentivePayslipModal() {
   const curBr = document.getElementById('b30kBranchSel')?.value;
   if (brSel && curBr && curBr !== 'ALL') brSel.value = curBr;
   if (moInp && !moInp.value) moInp.value = document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  populateIpsEmployeeDropdown(brSel?.value || 'br-molave');
   modal.classList.remove('hidden');
   await ensureBelow30kDataReady();
   renderIncentivePayslipModal();
@@ -19537,12 +19619,18 @@ document.getElementById('ipsExitCleanBtn')?.addEventListener('click', () => {
   ipsCleanMode = false;
   renderIncentivePayslipModal();
 });
-['ipsBranchSel', 'ipsRoleSel'].forEach((id) => {
-  document.getElementById(id)?.addEventListener('change', () => {
-    const inp = document.getElementById('ipsNameInp');
-    if (inp) inp.value = '';
-    renderIncentivePayslipModal();
-  });
+document.getElementById('ipsBranchSel')?.addEventListener('change', (e) => {
+  populateIpsEmployeeDropdown(e.currentTarget.value);
+  renderIncentivePayslipModal();
+});
+document.getElementById('ipsEmployeeSel')?.addEventListener('change', () => {
+  syncIpsSelectionFields();
+  renderIncentivePayslipModal();
+});
+document.getElementById('ipsRoleSel')?.addEventListener('change', () => {
+  const inp = document.getElementById('ipsNameInp');
+  if (inp) inp.value = '';
+  renderIncentivePayslipModal();
 });
 ['ipsMonthInp', 'ipsNameInp'].forEach((id) => {
   document.getElementById(id)?.addEventListener('input', renderIncentivePayslipModal);
@@ -19572,6 +19660,7 @@ document.getElementById('ipsFinalizeBtn')?.addEventListener('click', () => {
     monthLabel: d.monthLabel,
     role: d.role,
     roleLabel: d.roleLabel,
+    empId: d.empId,
     empName: d.empName,
     monthlyAmount: d.monthlyRole.payable,
     b30kAmount: d.b30kRoleTotal,
@@ -19611,7 +19700,7 @@ document.getElementById('ipsPrintBtn')?.addEventListener('click', () => {
   if (!card) return;
   const w = window.open('', '_blank', 'width=760,height=900');
   if (!w) return;
-  w.document.write(`<!doctype html><html><head><title>AB Gadgetz Incentive Payslip</title><style>body{font-family:system-ui,sans-serif;background:#0f141b;color:#f8fafc;padding:20px;}table{width:100%;border-collapse:collapse;}td,th{padding:5px 4px;border-bottom:1px solid #262f3b;}</style></head><body>${card.innerHTML}</body></html>`);
+  w.document.write(`<!doctype html><html><head><title>AB Gadgetz Incentive Payslip</title><style>body{font-family:system-ui,sans-serif;background:#ffffff;color:#0f172a;padding:24px;max-width:740px;margin:0 auto;}table{width:100%;border-collapse:collapse;}@media print{body{padding:0;}}</style></head><body>${card.innerHTML}</body></html>`);
   w.document.close();
   w.focus();
   w.print();
