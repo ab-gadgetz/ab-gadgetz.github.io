@@ -1623,8 +1623,8 @@ assert(
   appJs.includes('renderBelow30kSharingPanel') &&
   indexHtml.includes('id="below30kSharingPanel"') &&
   indexHtml.includes('Memo 0125-110926') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v50'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Incentive Sharing (Memo 0125-110926) + SW v50 wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v51'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Incentive Sharing (Memo 0125-110926) + SW v51 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

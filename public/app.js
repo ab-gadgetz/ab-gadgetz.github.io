@@ -15415,7 +15415,7 @@ function renderQuotas() {
     </div>
   `;
 
-  cardsEl.innerHTML = branchRows.map(({ b, a, ws, minRel, maxRel, isEstRel, ciCount, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission }) => {
+  cardsEl.innerHTML = branchRows.map(({ b, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission }) => {
     const repoVerifiedMap = state.followupsData?.repoVerified || {};
     const verifiedRepoCount = (data.repos || []).filter((r) => {
       if (r.branch_id !== b.id || String(r.repo_date || '').slice(0, 7) !== ym) return false;
