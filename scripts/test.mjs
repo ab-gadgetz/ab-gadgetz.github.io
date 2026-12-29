@@ -1555,6 +1555,26 @@ assert.equal(mathCore.DEFAULT_B30K_BRACKET_REWARDS[10000], 2000);
 assert.equal(mathCore.DEFAULT_B30K_BRACKET_REWARDS[1], 0);
 assert.equal(mathCore.PRE_SEEDED_B30K_CLAIMED['br-molave::2025::001-100::30000'], 'February 2026');
 
+// Web AB Account Group sync & anti-double-payment check
+const webSyncedSum = mathCore.summarize100AccountGroups([], {
+  webAccountGroups: {
+    'br-molave': [
+      {
+        groupLabel: 'CY 2024 (001-100)',
+        year: 2024,
+        totalAccounts: 28,
+        activeAccounts: 4,
+        paidAccounts: 24,
+        balance: 4823,
+        incentiveStates: { 30000: 'claimed', 20000: 'claimed', 10000: 'claimed', 5000: 'to_claim', 1: 'no' },
+      },
+    ],
+  },
+});
+assert.equal(webSyncedSum.groups[0].fromWebAb, true);
+assert.equal(webSyncedSum.groups[0].totalToPay, 1000);
+assert.equal(webSyncedSum.groups[0].brackets[3].status, 'to_claim');
+
 const catHtml = fs.readFileSync(path.join(rootDir, 'public/catalog.html'), 'utf8');
 const catJs = fs.readFileSync(path.join(rootDir, 'public/catalog.js'), 'utf8');
 assert(
@@ -1640,11 +1660,13 @@ assert(
   !appJs.includes('qfr-scheme-btn') &&
   appJs.includes('renderBelow30kSharingPanel') &&
   appJs.includes('renderIncentivePayslipModal') &&
-  indexHtml.includes('id="below30kSharingPanel"') &&
+  appJs.includes('incentive_payout_ledger') &&
+  indexHtml.includes('id="b30kCardGrid"') &&
+  indexHtml.includes('id="ipsFinalizeBtn"') &&
   indexHtml.includes('id="incentivePayslipModal"') &&
   indexHtml.includes('Memo 0125-110926') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v53'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Per-100 Accounts Summary & Incentive Payslip + SW v53 wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v54'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Anti-Double-Payment Payslip + SW v54 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

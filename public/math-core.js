@@ -2127,6 +2127,7 @@
       ...PRE_SEEDED_B30K_CLAIMED,
       ...((opts.claimedMap && typeof opts.claimedMap === 'object') ? opts.claimedMap : {}),
     };
+    const webGroupsByBranch = (opts.webAccountGroups && typeof opts.webAccountGroups === 'object') ? opts.webAccountGroups : {};
     const thresholds = [
       { threshold: 30000, label: '₱30k' },
       { threshold: 20000, label: '₱20k' },
@@ -2136,12 +2137,59 @@
     ];
 
     const groupMap = new Map();
+    const branchesFromWeb = new Set();
+
+    for (const [bId, rows] of Object.entries(webGroupsByBranch)) {
+      if (!Array.isArray(rows) || rows.length === 0) continue;
+      if (branchFilter && branchFilter !== 'ALL' && bId !== branchFilter) continue;
+      branchesFromWeb.add(bId);
+      for (const wr of rows) {
+        const lbl = String(wr.groupLabel || '').trim();
+        const m = lbl.match(/CY\s*(\d{4})\s*\((\d+)-(\d+)\)/i);
+        const year = Number(wr.year) || (m ? Number(m[1]) : 0);
+        const bracketStart = m ? Number(m[2]) : 0;
+        const bracketEnd = m ? Number(m[3]) : 0;
+        const pad = (n) => String(n).padStart(3, '0');
+        const groupKey = (year && bracketStart) ? `${year}::${pad(bracketStart)}-${pad(bracketEnd)}` : lbl;
+        groupMap.set(`${bId}::${groupKey}`, {
+          branchId: bId,
+          year,
+          bracketStart,
+          bracketEnd,
+          groupKey,
+          groupLabel: lbl || `CY ${year} (${pad(bracketStart)}-${pad(bracketEnd)})`,
+          totalAccounts: Number(wr.totalAccounts) || 0,
+          activeAccounts: Number(wr.activeAccounts) || 0,
+          paidAccounts: Number(wr.paidAccounts) || 0,
+          balance: Number(wr.balance) || 0,
+          webIncentiveStates: wr.incentiveStates || null,
+          fromWebAb: true,
+        });
+      }
+    }
+
     for (const inst of installments || []) {
       const bId = String(inst?.branch_id || '').trim();
-      if (!bId) continue;
+      if (!bId || branchesFromWeb.has(bId)) continue;
       if (branchFilter && branchFilter !== 'ALL' && bId !== branchFilter) continue;
       const g = parseInstallmentAccountGroup(inst.account_no, inst.sale_date);
-      if (g.groupKey === 'NOG') continue;
+      const bal = Math.max(0, Number(inst.balance) || 0);
+      const st = String(inst.status || '').toLowerCase();
+      const isPaid = st === 'paid' || bal <= 0.01;
+      if (g.groupKey === 'NOG') {
+        if (!branchSummary[bId]) {
+          branchSummary[bId] = {
+            branchId: bId, fromWebAb: false, groupCount: 0, toClaimCount: 0, totalToPay: 0,
+            yearTotals: {}, nogCount: 0, nogBalance: 0,
+            byBracket: { 30000: { count: 0, amount: 0 }, 20000: { count: 0, amount: 0 }, 10000: { count: 0, amount: 0 }, 5000: { count: 0, amount: 0 }, 1: { count: 0, amount: 0 } },
+          };
+        }
+        if (!isPaid) {
+          branchSummary[bId].nogCount += 1;
+          branchSummary[bId].nogBalance += bal;
+        }
+        continue;
+      }
       const mapKey = `${bId}::${g.groupKey}`;
       if (!groupMap.has(mapKey)) {
         groupMap.set(mapKey, {
@@ -2155,19 +2203,20 @@
           activeAccounts: 0,
           paidAccounts: 0,
           balance: 0,
+          status: 'ACTIVE',
+          webIncentiveStates: null,
+          fromWebAb: false,
         });
       }
       const row = groupMap.get(mapKey);
       row.totalAccounts += 1;
-      const bal = Math.max(0, Number(inst.balance) || 0);
-      const st = String(inst.status || '').toLowerCase();
-      const isPaid = st === 'paid' || bal <= 0.01;
       if (isPaid) {
         row.paidAccounts += 1;
       } else {
         row.activeAccounts += 1;
         row.balance += bal;
       }
+      row.status = row.activeAccounts > 0 ? 'ACTIVE' : 'PAID';
     }
 
     const groups = [];
@@ -2176,20 +2225,27 @@
 
     for (const row of groupMap.values()) {
       const brackets = thresholds.map((t) => {
-        const qualified = row.totalAccounts > 0 && row.balance <= t.threshold;
+        const webSt = row.webIncentiveStates ? row.webIncentiveStates[t.threshold] : null;
+        const qualified = webSt ? (webSt === 'to_claim' || webSt === 'claimed') : (row.totalAccounts > 0 && row.balance <= t.threshold);
         const claimKey = `${row.branchId}::${row.groupKey}::${t.threshold}`;
         const claimedVal = claimedMap[claimKey];
-        const claimed = Boolean(claimedVal);
+        const webClaimed = webSt === 'claimed';
+        const localClaimed = Boolean(claimedVal);
+        const claimed = webClaimed || localClaimed;
         const status = claimed ? 'claimed' : (qualified ? 'to_claim' : 'no');
         const reward = bracketRewards[t.threshold] || 0;
         const payable = status === 'to_claim' ? reward : 0;
+        const syncStatus = webClaimed && localClaimed ? 'MATCHED' : (localClaimed && webSt === 'to_claim' ? 'LOCAL_PAID_WAIT_WEB' : (webClaimed ? 'WEB_CLAIMED' : ''));
         return {
           threshold: t.threshold,
           label: t.label,
           claimKey,
           qualified,
           claimed,
-          claimedNote: typeof claimedVal === 'string' ? claimedVal : '',
+          webClaimed,
+          localClaimed,
+          syncStatus,
+          claimedNote: typeof claimedVal === 'string' ? claimedVal : (webClaimed ? 'Web AB' : ''),
           status,
           reward,
           payable,
@@ -2204,9 +2260,13 @@
       if (!branchSummary[row.branchId]) {
         branchSummary[row.branchId] = {
           branchId: row.branchId,
+          fromWebAb: Boolean(row.fromWebAb),
           groupCount: 0,
           toClaimCount: 0,
           totalToPay: 0,
+          yearTotals: {},
+          nogCount: 0,
+          nogBalance: 0,
           byBracket: {
             30000: { count: 0, amount: 0 },
             20000: { count: 0, amount: 0 },
@@ -2220,6 +2280,9 @@
       bs.groupCount += 1;
       bs.toClaimCount += toClaimCount;
       bs.totalToPay += totalToPay;
+      if (row.year) {
+        bs.yearTotals[row.year] = (bs.yearTotals[row.year] || 0) + (Number(row.balance) || 0);
+      }
       for (const b of brackets) {
         if (b.status === 'to_claim') {
           bs.byBracket[b.threshold].count += 1;

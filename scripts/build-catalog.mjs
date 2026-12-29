@@ -613,6 +613,15 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
     succeededCodesByBranch.set(b.id, succeededCodes);
 
     try {
+      const acctRes = await fetchWithRetry(`${PORTAL_BASE}/panel/accounts/branch/${b.portalId}`, { headers: { Cookie: cookieHeader(jar) } });
+      if (acctRes.ok) {
+        const acctHtml = await acctRes.text();
+        const grpRows = parseWebAccountGroupsHtml(acctHtml);
+        if (grpRows.length > 0) liveWebAccountGroups[b.id] = grpRows;
+      }
+    } catch {}
+
+    try {
       const instRes = await fetchWithRetry(`${PORTAL_BASE}/panel/franchise/installments/${b.portalId}`, { headers: { Cookie: cookieHeader(jar) } });
       if (instRes.ok) {
         const instHtml = (await instRes.text()).replace(/<!--[\s\S]*?-->/g, ' ');
@@ -1327,6 +1336,7 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
   } catch {}
 
   const liveAbWebMonthlySummary = prevAbSummary && typeof prevAbSummary === 'object' ? { ...prevAbSummary } : {};
+  const liveWebAccountGroups = {};
   const hasPrevDashHistory = Object.keys(liveAbWebMonthlySummary).length >= 12;
   const maxDashMonths = hasPrevDashHistory ? 2 : 48;
   try {
@@ -1393,7 +1403,7 @@ async function loginAndFetchPortal(username, password, prevAbSummary = {}) {
     }
   } catch {}
 
-  return { inventoryByBranch: result, stockCardsByBranch, succeededCodesByBranch, liveInstallments, livePayments, liveOnlinePayments, liveExpenses, livePastDues, liveDeliveries, liveTransactions, liveBranchWebSummaries, liveRepos, liveDeposits, depositBranchesOk: [...depositBranchesOk], liveAbWebMonthlySummary, masterCatalogRows, liveWebStockSwaps };
+  return { inventoryByBranch: result, stockCardsByBranch, succeededCodesByBranch, liveInstallments, livePayments, liveOnlinePayments, liveExpenses, livePastDues, liveDeliveries, liveTransactions, liveBranchWebSummaries, liveRepos, liveDeposits, depositBranchesOk: [...depositBranchesOk], liveAbWebMonthlySummary, masterCatalogRows, liveWebStockSwaps, liveWebAccountGroups };
 }
 
 const PHONE_CATEGORIES = new Set(['CELLPHONES', 'REPO', 'KEYPAD CELLPHONES']);
@@ -1404,6 +1414,48 @@ const KNOWN_BRANDS = [
   ['bts', 'BTS'], ['brodu', 'Brodu'], ['bavin', 'Bavin'], ['orashare', 'Orashare'], ['romoss', 'Romoss'],
   ['awei', 'Awei'], ['haylou', 'Haylou'], ['jbl', 'JBL'], ['t&g', 'T&G'],
 ];
+
+function parseWebAccountGroupsHtml(html) {
+  const rows = [];
+  const tbody = html.match(/<tbody[^>]*>([\s\S]*?)<\/tbody>/i)?.[1] || html;
+  const trMatches = [...tbody.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
+  for (const tr of trMatches) {
+    const tds = [...tr[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) =>
+      m[1].replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim()
+    );
+    if (tds.length < 8) continue;
+    const groupLabel = tds[1] || '';
+    if (!/CY\s*\d{4}/i.test(groupLabel)) continue;
+    const year = parseInt(tds[2], 10) || 0;
+    const totalAccounts = parseInt(tds[3].replace(/,/g, ''), 10) || 0;
+    const activeAccounts = parseInt(tds[4].replace(/,/g, ''), 10) || 0;
+    const paidAccounts = parseInt(tds[5].replace(/,/g, ''), 10) || 0;
+    const balance = parseNum(tds[6]);
+    const incText = tds[8] || tds[7] || '';
+    const parseInc = (amtRe) => {
+      const m = incText.match(new RegExp(`${amtRe}\\s*(claimed|to\\s*claim|no)`, 'i'));
+      if (!m) return 'no';
+      const st = m[1].toLowerCase().replace(/\s+/g, '_');
+      return st === 'claimed' ? 'claimed' : (st === 'to_claim' ? 'to_claim' : 'no');
+    };
+    rows.push({
+      groupLabel,
+      year,
+      totalAccounts,
+      activeAccounts,
+      paidAccounts,
+      balance,
+      incentiveStates: {
+        30000: parseInc('30,000\\.00'),
+        20000: parseInc('20,000\\.00'),
+        10000: parseInc('10,000\\.00'),
+        5000: parseInc('5,000\\.00'),
+        1: parseInc('1\\.00'),
+      },
+    });
+  }
+  return rows;
+}
 
 // Builds a catalog entry for an item that exists on the AB website but not in our product list.
 function makePortalProduct(row) {
@@ -1477,6 +1529,7 @@ async function main() {
   let allRepos = [];
   let allDeposits = [];
   let allWebStockSwaps = [];
+  let allWebAccountGroups = {};
   // Load previously deployed live state from GitHub Pages so downtime or partial scrapes never wipe live history
   try {
     const prevRes = await fetch(`https://ab-gadgetz.github.io/data/admin-bundle.json?cb=${Date.now()}`);
@@ -1512,6 +1565,9 @@ async function main() {
       }
       if (Array.isArray(prevBundle?.webStockSwaps) && prevBundle.webStockSwaps.length > 0) {
         allWebStockSwaps = prevBundle.webStockSwaps;
+      }
+      if (prevBundle?.webAccountGroups && typeof prevBundle.webAccountGroups === 'object') {
+        allWebAccountGroups = { ...prevBundle.webAccountGroups };
       }
       if (Array.isArray(prevBundle?.portal_transactions) && prevBundle.portal_transactions.length > 0) {
         const txM = new Map(allTransactions.map((t) => [`${t.branch_id}::${t.order_no}`, t]));
@@ -1624,7 +1680,13 @@ async function main() {
         liveAbWebMonthlySummary: fetchedAbWebMonthlySummary,
         masterCatalogRows: fetchedMasterCatalogRows,
         liveWebStockSwaps: fetchedWebStockSwaps,
+        liveWebAccountGroups: fetchedWebAccountGroups,
       } = await loginAndFetchPortal(user, pass, prevAbSummary);
+      if (fetchedWebAccountGroups && typeof fetchedWebAccountGroups === 'object') {
+        for (const [bid, rows] of Object.entries(fetchedWebAccountGroups)) {
+          if (Array.isArray(rows) && rows.length > 0) allWebAccountGroups[bid] = rows;
+        }
+      }
       if (Array.isArray(fetchedWebStockSwaps) && fetchedWebStockSwaps.length > 0) {
         const swMap = new Map(allWebStockSwaps.map((w) => [w.id, w]));
         for (const w of fetchedWebStockSwaps) {
@@ -2411,6 +2473,7 @@ async function main() {
     })(),
     branchContacts: mergedBranchContacts,
     branchWebSummaries: liveBranchWebSummaries,
+    webAccountGroups: allWebAccountGroups,
     abWebMonthlySummary,
     branchQuotas: (() => {
       const qPath = path.join(publicDir, 'branch-quotas.json');
@@ -2606,6 +2669,7 @@ async function main() {
     allDeposits: adminBundle.allDeposits || [],
     branchFollowups: adminBundle.branchFollowups || { updatedAt: null, followups: {}, repoVerified: {}, paymentAudits: {} },
     branchWebSummaries: adminBundle.branchWebSummaries || {},
+    webAccountGroups: adminBundle.webAccountGroups || {},
     branchQuotas: adminBundle.branchQuotas || { updatedAt: null, months: {} },
     syncedAt: adminBundle.syncedAt,
     liveSynced: adminBundle.liveSynced,

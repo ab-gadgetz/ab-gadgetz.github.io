@@ -15201,7 +15201,7 @@ function renderQuotas() {
         if (c > 0) { prevCiCount = c; break; }
       }
     }
-    const ciCount = Math.max(1, savedCiCount || prevCiCount || 1);
+    const ciCount = Math.max(1, savedCiCount || prevCiCount || (b.id === 'br-bonifacio' ? 1 : 2));
     const soloOrNoManager = t.soloOrNoManager != null
       ? Boolean(t.soloOrNoManager)
       : (() => {
@@ -19016,7 +19016,50 @@ function renderQuotaFinalReportModal() {
 }
 
 const B30K_STORAGE_KEY = 'ab_below30k_config_v1';
+const IPS_LEDGER_KEY = 'ab_incentive_payout_ledger_v1';
+const IPS_ROSTER_KEY = 'ab_branch_staff_roster_v1';
+const DEFAULT_CI_BY_BRANCH = { 'br-molave': 2, 'br-tambulig': 2, 'br-bonifacio': 1 };
 let below30kConfigCache = null;
+let payoutLedgerCache = null;
+let staffRosterCache = null;
+let ipsCleanMode = false;
+
+function getStaffRoster() {
+  if (staffRosterCache) return staffRosterCache;
+  let local = null;
+  try { local = JSON.parse(localStorage.getItem(IPS_ROSTER_KEY) || 'null'); } catch {}
+  staffRosterCache = { entries: (local && typeof local.entries === 'object' && local.entries) ? local.entries : {} };
+  return staffRosterCache;
+}
+
+function saveStaffRosterEntry(branchId, role, name) {
+  const clean = String(name || '').trim();
+  if (!branchId || !role || !clean) return;
+  const cur = getStaffRoster();
+  const key = `${branchId}::${role}`;
+  const prev = Array.isArray(cur.entries[key]) ? cur.entries[key] : [];
+  const nextList = [clean, ...prev.filter((n) => n.toLowerCase() !== clean.toLowerCase())].slice(0, 10);
+  staffRosterCache = { entries: { ...cur.entries, [key]: nextList } };
+  try { localStorage.setItem(IPS_ROSTER_KEY, JSON.stringify(staffRosterCache)); } catch {}
+  if (typeof putWorkerState === 'function') {
+    putWorkerState('branch_staff_roster', staffRosterCache).catch(() => {});
+  }
+}
+
+function refreshIpsRosterDatalist(branchId, role) {
+  const dl = document.getElementById('ipsRosterDatalist');
+  const inp = document.getElementById('ipsNameInp');
+  const key = `${branchId}::${role}`;
+  const list = getStaffRoster().entries[key] || [];
+  if (dl) dl.innerHTML = list.map((n) => `<option value="${escHtml(n)}"></option>`).join('');
+  if (inp && document.activeElement !== inp && !inp.value.trim() && list.length > 0) {
+    inp.value = list[0];
+  }
+}
+
+function getBranchDefaultCi(branchId) {
+  return DEFAULT_CI_BY_BRANCH[branchId] || 1;
+}
 
 function getBelow30kConfig() {
   if (below30kConfigCache) return below30kConfigCache;
@@ -19028,28 +19071,52 @@ function getBelow30kConfig() {
   const preClaimed = typeof ABMathCore !== 'undefined' && ABMathCore.PRE_SEEDED_B30K_CLAIMED
     ? { ...ABMathCore.PRE_SEEDED_B30K_CLAIMED }
     : {};
-  const useLocalRewards = local && Number(local.rewardsVersion) >= 2 && local.rewards;
   below30kConfigCache = {
     rewardsVersion: 2,
-    rewards: useLocalRewards ? { ...defRewards, ...local.rewards } : defRewards,
+    rewards: defRewards,
     claimed: { ...preClaimed, ...((local && local.claimed) || {}) },
   };
   return below30kConfigCache;
 }
 
+function getPayoutLedger() {
+  if (payoutLedgerCache) return payoutLedgerCache;
+  let local = null;
+  try { local = JSON.parse(localStorage.getItem(IPS_LEDGER_KEY) || 'null'); } catch {}
+  payoutLedgerCache = { records: Array.isArray(local?.records) ? local.records : [] };
+  return payoutLedgerCache;
+}
+
 async function syncBelow30kConfig(force = false) {
   const cur = getBelow30kConfig();
+  const curLed = getPayoutLedger();
+  const curRos = getStaffRoster();
   try {
     if (typeof fetchWorkerState === 'function') {
-      const remote = await fetchWorkerState('below30k_config', force);
+      const [remote, remoteLed, remoteRos] = await Promise.all([
+        fetchWorkerState('below30k_config', force).catch(() => null),
+        fetchWorkerState('incentive_payout_ledger', force).catch(() => null),
+        fetchWorkerState('branch_staff_roster', force).catch(() => null),
+      ]);
       if (remote && typeof remote === 'object') {
-        const useRemoteRewards = Number(remote.rewardsVersion) >= 2 && remote.rewards;
         below30kConfigCache = {
           rewardsVersion: 2,
-          rewards: useRemoteRewards ? { ...cur.rewards, ...remote.rewards } : cur.rewards,
+          rewards: cur.rewards,
           claimed: { ...cur.claimed, ...(remote.claimed || {}) },
         };
         try { localStorage.setItem(B30K_STORAGE_KEY, JSON.stringify(below30kConfigCache)); } catch {}
+      }
+      if (remoteLed && Array.isArray(remoteLed.records)) {
+        const byId = new Map();
+        for (const r of [...curLed.records, ...remoteLed.records]) {
+          if (r?.id) byId.set(r.id, r);
+        }
+        payoutLedgerCache = { records: [...byId.values()].sort((a, b) => String(b.finalizedAt || '').localeCompare(String(a.finalizedAt || ''))) };
+        try { localStorage.setItem(IPS_LEDGER_KEY, JSON.stringify(payoutLedgerCache)); } catch {}
+      }
+      if (remoteRos && typeof remoteRos.entries === 'object' && remoteRos.entries) {
+        staffRosterCache = { entries: { ...curRos.entries, ...remoteRos.entries } };
+        try { localStorage.setItem(IPS_ROSTER_KEY, JSON.stringify(staffRosterCache)); } catch {}
       }
     }
   } catch {}
@@ -19064,26 +19131,11 @@ function saveBelow30kConfig(next) {
   }
 }
 
-function getB30kRewardsFromUi() {
-  const cfg = getBelow30kConfig();
-  const readVal = (id, def) => {
-    const el = document.getElementById(id);
-    return el ? (Math.max(0, Number(el.value) || 0)) : def;
-  };
-  return {
-    30000: readVal('b30kRew30k', cfg.rewards[30000] ?? 1000),
-    20000: readVal('b30kRew20k', cfg.rewards[20000] ?? 1500),
-    10000: readVal('b30kRew10k', cfg.rewards[10000] ?? 2000),
-    5000: readVal('b30kRew5k', cfg.rewards[5000] ?? 1000),
-    1: readVal('b30kRew1', cfg.rewards[1] ?? 0),
-  };
-}
-
-function syncB30kRewardInputs(rewards) {
-  const map = { b30kRew30k: 30000, b30kRew20k: 20000, b30kRew10k: 10000, b30kRew5k: 5000, b30kRew1: 1 };
-  for (const [id, k] of Object.entries(map)) {
-    const el = document.getElementById(id);
-    if (el && document.activeElement !== el) el.value = rewards[k] ?? (k === 1 ? 0 : 1000);
+function savePayoutLedger(next) {
+  payoutLedgerCache = next;
+  try { localStorage.setItem(IPS_LEDGER_KEY, JSON.stringify(next)); } catch {}
+  if (typeof putWorkerState === 'function') {
+    putWorkerState('incentive_payout_ledger', next).catch(() => {});
   }
 }
 
@@ -19092,6 +19144,10 @@ function getAllInstallmentsForAccountGroups() {
     return ghBundleCache.allInstallments;
   }
   return Array.isArray(state.quotasData?.installments) ? state.quotasData.installments : [];
+}
+
+function getWebAccountGroupsMap() {
+  return state.quotasData?.webAccountGroups || ghBundleCache?.webAccountGroups || {};
 }
 
 async function ensureBelow30kDataReady() {
@@ -19104,31 +19160,39 @@ async function ensureBelow30kDataReady() {
 function renderBelow30kSharingPanel() {
   const sumGrid = document.getElementById('b30kBranchSummaryGrid');
   const resGrid = document.getElementById('b30kResultGrid');
-  const tbody = document.getElementById('b30kGroupsTbody');
-  if (!tbody || !sumGrid) return;
+  const cardGrid = document.getElementById('b30kCardGrid');
+  const syncPill = document.getElementById('b30kSyncSourcePill');
+  if (!cardGrid || !sumGrid) return;
 
   const cfg = getBelow30kConfig();
-  syncB30kRewardInputs(cfg.rewards);
   const branchId = document.getElementById('b30kBranchSel')?.value || 'ALL';
   const filterMode = document.getElementById('b30kFilterSel')?.value || 'TO_CLAIM';
-  const ciCount = Math.max(1, parseInt(document.getElementById('b30kCiSel')?.value || '1', 10) || 1);
   const soloOrNoManager = Boolean(document.getElementById('b30kNoMgrChk')?.checked);
   const installments = getAllInstallmentsForAccountGroups();
+  const webAccountGroups = getWebAccountGroupsMap();
 
   if (typeof ABMathCore === 'undefined' || !ABMathCore.summarize100AccountGroups) return;
   const summary = ABMathCore.summarize100AccountGroups(installments, {
     branchId,
-    bracketRewards: cfg.rewards,
     claimedMap: cfg.claimed,
+    webAccountGroups,
   });
+
+  if (syncPill) {
+    const webBranches = Object.keys(webAccountGroups).filter((k) => Array.isArray(webAccountGroups[k]) && webAccountGroups[k].length > 0);
+    syncPill.innerHTML = webBranches.length
+      ? `<span style="color:#86efac;">● Synced with Web AB (${webBranches.length} branches)</span>`
+      : `<span style="color:#fde68a;">● Computed from Installments (run sync to pull Web AB status)</span>`;
+  }
 
   const brNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
   const branchIds = branchId === 'ALL' ? ['br-molave', 'br-tambulig', 'br-bonifacio'] : [branchId];
   sumGrid.innerHTML = branchIds.map((bid) => {
     const bs = summary.branchSummary[bid] || { groupCount: 0, toClaimCount: 0, totalToPay: 0 };
+    const ci = getBranchDefaultCi(bid);
     return `
       <div class="kpi">
-        <div class="label">${brNames[bid] || bid} (${bs.groupCount} Groups)</div>
+        <div class="label">${brNames[bid] || bid} (${bs.groupCount} Groups • ${ci} CI${ci > 1 ? 's' : ''})</div>
         <div class="val" style="color:${bs.totalToPay > 0 ? '#fde68a' : '#94a3b8'};">${fmtCurrency(bs.totalToPay)}</div>
         <div class="small muted">${bs.toClaimCount} bracket${bs.toClaimCount === 1 ? '' : 's'} to claim</div>
       </div>`;
@@ -19140,9 +19204,11 @@ function renderBelow30kSharingPanel() {
     </div>` : '');
 
   if (resGrid) {
-    const sh = ABMathCore.computeIncentiveSharing(summary.grandTotalToPay, { scheme: 'below30k', ciCount, soloOrNoManager });
+    const ciSel = parseInt(document.getElementById('b30kCiSel')?.value || '0', 10);
+    const effCi = branchId !== 'ALL' ? (ciSel || getBranchDefaultCi(branchId)) : (ciSel || 2);
+    const sh = ABMathCore.computeIncentiveSharing(summary.grandTotalToPay, { scheme: 'below30k', ciCount: effCi, soloOrNoManager });
     resGrid.innerHTML = `
-      <div class="kpi"><div class="label">COLLECTOR (75%)</div><div class="val" style="color:#86efac;">${fmtCurrency(sh.collectorPool)}</div>${ciCount > 1 ? `<div class="small muted">${fmtCurrency(sh.perCollector)} each (${ciCount} CIs)</div>` : ''}</div>
+      <div class="kpi"><div class="label">COLLECTOR (75%)</div><div class="val" style="color:#86efac;">${fmtCurrency(sh.collectorPool)}</div>${effCi > 1 ? `<div class="small muted">${fmtCurrency(sh.perCollector)} each (${effCi} CIs)</div>` : ''}</div>
       ${sh.soloOrNoManager
         ? `<div class="kpi"><div class="label">MGR + CASHIER (20% COMBINED)</div><div class="val" style="color:#fde68a;">${fmtCurrency(sh.combinedMgrCashier)}</div><div class="small muted">Retained / Reallocated</div></div>`
         : `<div class="kpi"><div class="label">MANAGER (15%)</div><div class="val" style="color:#f3e2a2;">${fmtCurrency(sh.manager)}</div></div>
@@ -19151,39 +19217,80 @@ function renderBelow30kSharingPanel() {
     `;
   }
 
-  const rows = filterMode === 'TO_CLAIM'
-    ? summary.groups.filter((g) => g.toClaimCount > 0)
-    : summary.groups;
+  const cardsHtml = branchIds.map((bid) => {
+    const bs = summary.branchSummary[bid] || { groupCount: 0, toClaimCount: 0, totalToPay: 0 };
+    const ci = getBranchDefaultCi(bid);
+    const shBr = ABMathCore.computeIncentiveSharing(bs.totalToPay, { scheme: 'below30k', ciCount: ci, soloOrNoManager });
+    const brGroups = summary.groups.filter((g) => g.branchId === bid && (filterMode !== 'TO_CLAIM' || g.toClaimCount > 0));
+    const grpBlocks = brGroups.length
+      ? brGroups.map((g) => {
+          const pills = g.brackets.map((b) => {
+            const style = b.status === 'claimed'
+              ? 'background:rgba(248,113,113,0.16);border-color:rgba(248,113,113,0.45);color:#fca5a5;'
+              : b.status === 'to_claim'
+                ? 'background:rgba(245,158,11,0.22);border-color:rgba(245,158,11,0.65);color:#fde68a;font-weight:800;'
+                : 'background:rgba(52,211,153,0.10);border-color:rgba(52,211,153,0.25);color:#6ee7b7;opacity:0.6;';
+            const lbl = b.status === 'claimed'
+              ? `claimed${b.claimedNote ? ` (${escHtml(b.claimedNote)})` : ''}`
+              : (b.status === 'to_claim' ? (b.threshold === 1 && b.reward === 0 ? 'Bugas' : 'to claim') : 'no');
+            const syncWarn = b.syncStatus === 'LOCAL_PAID_WAIT_WEB' ? ' title="Finalized in Portal — mark claimed in Web AB"' : '';
+            return `<button type="button" class="secondary b30k-claim-pill" data-ck="${escHtml(b.claimKey)}"${syncWarn} style="padding:2px 6px;font-size:10px;min-height:0;border-radius:6px;${style}">${b.label}: ${lbl}${b.syncStatus === 'LOCAL_PAID_WAIT_WEB' ? ' ⏳' : ''}</button>`;
+          }).join(' ');
+          return `
+            <div style="background:#151b23;border:1px solid #262f3b;border-radius:9px;padding:8px 10px;display:grid;gap:5px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong style="font-size:12px;color:#f8fafc;">${escHtml(g.groupLabel)} <span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:${g.activeAccounts > 0 ? 'rgba(56,189,248,0.14)' : 'rgba(52,211,153,0.14)'};color:${g.activeAccounts > 0 ? '#7dd3fc' : '#86efac'};">${g.activeAccounts > 0 ? 'ACTIVE' : 'PAID'}</span></strong>
+                <span style="font-size:12px;font-weight:800;color:${g.totalToPay > 0 ? '#fde68a' : '#94a3b8'};">${fmtCurrency(g.totalToPay)}</span>
+              </div>
+              <div class="small muted" style="display:flex;justify-content:space-between;gap:6px;">
+                <span>${g.totalAccounts} accts (${g.activeAccounts} act / ${g.paidAccounts} paid)</span>
+                <span>Bal: <strong style="color:#e2e8f0;">${fmtCurrency(g.balance)}</strong></span>
+              </div>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">${pills}</div>
+            </div>`;
+        }).join('')
+      : `<div class="small muted" style="padding:12px;text-align:center;">No ${filterMode === 'TO_CLAIM' ? 'unclaimed ' : ''}groups for ${brNames[bid] || bid}.</div>`;
 
-  if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="6" class="small muted" style="text-align:center;padding:14px;">${installments.length ? 'No matching 100-account groups in this filter.' : 'Loading account groups...'}</td></tr>`;
-    return;
-  }
+    const yearEntries = Object.entries(bs.yearTotals || {}).sort((a, b) => Number(a[0]) - Number(b[0]));
+    const yearTotSum = yearEntries.reduce((s, [, v]) => s + v, 0);
+    const finalTot = yearTotSum + (bs.nogBalance || 0);
+    const yearBoxHtml = yearEntries.length ? `
+      <div style="background:#0d1218;border:1px solid #243040;border-radius:8px;padding:6px 8px;font-size:10.5px;display:grid;gap:2px;">
+        <div style="font-weight:700;color:#d6be7a;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:2px;">Balance Summary per Year</div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 10px;">
+          ${yearEntries.map(([yr, val]) => `<div style="display:flex;justify-content:space-between;"><span class="muted">${yr}</span><strong>${fmtCurrency(val)}</strong></div>`).join('')}
+        </div>
+        <div style="display:flex;justify-content:space-between;border-top:1px dashed #243040;padding-top:3px;margin-top:2px;"><span class="muted">Not on Group (${bs.nogCount || 0} NOG)</span><strong>${fmtCurrency(bs.nogBalance || 0)}</strong></div>
+        <div style="display:flex;justify-content:space-between;"><span style="color:#e2e8f0;font-weight:700;">Final Total</span><strong style="color:#86efac;">${fmtCurrency(finalTot)}</strong></div>
+      </div>` : '';
 
-  tbody.innerHTML = rows.map((g) => {
-    const pills = g.brackets.map((b) => {
-      const style = b.status === 'claimed'
-        ? 'background:rgba(248,113,113,0.16);border-color:rgba(248,113,113,0.45);color:#fca5a5;'
-        : b.status === 'to_claim'
-          ? 'background:rgba(245,158,11,0.22);border-color:rgba(245,158,11,0.65);color:#fde68a;font-weight:800;'
-          : 'background:rgba(52,211,153,0.10);border-color:rgba(52,211,153,0.25);color:#6ee7b7;opacity:0.65;';
-      const lbl = b.status === 'claimed'
-        ? `claimed${b.claimedNote ? ` (${escHtml(b.claimedNote)})` : ''}`
-        : (b.status === 'to_claim' ? (b.threshold === 1 && b.reward === 0 ? 'Bugas' : 'to claim') : 'no');
-      return `<button type="button" class="secondary b30k-claim-pill" data-ck="${escHtml(b.claimKey)}" style="padding:2px 6px;font-size:10px;min-height:0;border-radius:6px;${style}" title="Click to toggle Claimed / To Claim">${b.label}: ${lbl}</button>`;
-    }).join(' ');
     return `
-      <tr>
-        <td><strong>${escHtml(brNames[g.branchId] || g.branchId)}</strong></td>
-        <td><strong>${escHtml(g.groupLabel)}</strong></td>
-        <td>${g.totalAccounts} <span class="muted">(${g.activeAccounts} act / ${g.paidAccounts} paid)</span></td>
-        <td>${fmtCurrency(g.balance)}</td>
-        <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${pills}</div></td>
-        <td style="text-align:right;font-weight:800;color:${g.totalToPay > 0 ? '#fde68a' : '#94a3b8'};">${fmtCurrency(g.totalToPay)}</td>
-      </tr>`;
+      <div class="sub-panel" style="padding:11px 12px;border:1px solid rgba(214,190,122,0.28);display:grid;gap:8px;align-content:start;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid #262f3b;padding-bottom:7px;">
+          <div>
+            <div style="font-size:14px;font-weight:800;color:#ffffff;">${brNames[bid] || bid}</div>
+            <div class="small muted">${ci} Collector${ci > 1 ? 's' : ''} • ${bs.toClaimCount} to claim</div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:15px;font-weight:900;color:${bs.totalToPay > 0 ? '#fde68a' : '#94a3b8'};">${fmtCurrency(bs.totalToPay)}</div>
+            <button type="button" class="secondary b30k-branch-payslip-btn" data-bid="${bid}" style="padding:2px 8px;font-size:10.5px;min-height:0;margin-top:2px;">🧾 Payslip</button>
+          </div>
+        </div>
+        ${yearBoxHtml}
+        <div style="display:grid;gap:6px;max-height:340px;overflow-y:auto;padding-right:2px;">${grpBlocks}</div>
+        <div style="border-top:1px dashed #262f3b;padding-top:6px;font-size:11px;color:#cbd5e1;display:grid;gap:2px;">
+          <div style="display:flex;justify-content:space-between;"><span>Collector (75%)${ci > 1 ? ` (${fmtCurrency(shBr.perCollector)} ea)` : ''}:</span><strong style="color:#86efac;">${fmtCurrency(shBr.collectorPool)}</strong></div>
+          ${shBr.soloOrNoManager
+            ? `<div style="display:flex;justify-content:space-between;"><span>Mgr+Cashier (20%):</span><strong style="color:#fde68a;">${fmtCurrency(shBr.combinedMgrCashier)}</strong></div>`
+            : `<div style="display:flex;justify-content:space-between;"><span>Manager (15%) / Cashier (5%):</span><strong>${fmtCurrency(shBr.manager)} / ${fmtCurrency(shBr.cashier)}</strong></div>`}
+          <div style="display:flex;justify-content:space-between;"><span>Supervisor (5%):</span><strong>${fmtCurrency(shBr.supervisor)}</strong></div>
+        </div>
+      </div>`;
   }).join('');
 
-  tbody.querySelectorAll('.b30k-claim-pill').forEach((btn) => {
+  cardGrid.innerHTML = cardsHtml;
+
+  cardGrid.querySelectorAll('.b30k-claim-pill').forEach((btn) => {
     btn.addEventListener('click', () => {
       const ck = btn.dataset.ck;
       if (!ck) return;
@@ -19193,6 +19300,14 @@ function renderBelow30kSharingPanel() {
       else nextClaimed[ck] = new Date().toISOString().slice(0, 10);
       saveBelow30kConfig({ ...curCfg, claimed: nextClaimed });
       renderBelow30kSharingPanel();
+    });
+  });
+
+  cardGrid.querySelectorAll('.b30k-branch-payslip-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const brSel = document.getElementById('ipsBranchSel');
+      if (brSel && btn.dataset.bid) brSel.value = btn.dataset.bid;
+      openIncentivePayslipModal();
     });
   });
 }
@@ -19206,60 +19321,82 @@ function buildIncentivePayslipData() {
   const branchName = brNames[branchId] || branchId;
 
   const qReport = computeBranchMonthlyQuotaReport(state.quotasData || {}, ym, branchId);
+  const effCi = qReport.ciCount || getBranchDefaultCi(branchId);
   const cfg = getBelow30kConfig();
+  const ledger = getPayoutLedger();
   const installments = getAllInstallmentsForAccountGroups();
+  const webAccountGroups = getWebAccountGroupsMap();
   const b30k = ABMathCore.summarize100AccountGroups(installments, {
     branchId,
-    bracketRewards: cfg.rewards,
     claimedMap: cfg.claimed,
+    webAccountGroups,
   });
 
   const colShare = ABMathCore.computeIncentiveSharing(qReport.branchCommission, {
     scheme: 'collection',
-    ciCount: qReport.ciCount,
-    soloOrNoManager: qReport.soloOrNoManager,
-  });
-  const b30kPool = b30k.grandTotalToPay;
-  const b30kShare = ABMathCore.computeIncentiveSharing(b30kPool, {
-    scheme: 'below30k',
-    ciCount: qReport.ciCount,
+    ciCount: effCi,
     soloOrNoManager: qReport.soloOrNoManager,
   });
 
-  const pickRole = (sh, isCol) => {
-    if (role === 'collector') return { label: `Collector (CI${qReport.ciCount > 1 ? ` ÷ ${qReport.ciCount}` : ''})`, pct: sh.collectorPct, amount: sh.perCollector };
+  const pickRole = (sh) => {
+    if (role === 'collector') return { label: `Collector (CI${effCi > 1 ? ` ÷ ${effCi}` : ''})`, pct: sh.collectorPct, amount: sh.perCollector };
     if (role === 'manager') return { label: 'Manager', pct: sh.managerPct, amount: sh.manager };
     if (role === 'cashier') return { label: 'Cashier', pct: sh.cashierPct, amount: sh.cashier };
     if (role === 'supervisor') return { label: 'Supervisor', pct: sh.supervisorPct, amount: sh.supervisor };
     return { label: 'Mgr + Cashier Combined', pct: sh.combinedMgrCashierPct, amount: sh.combinedMgrCashier };
   };
 
-  const monthlyRole = pickRole(colShare, true);
+  const monthlyKey = `M::${branchId}::${ym}::${role}`;
+  const monthlyAlreadyPaid = ledger.records.find((r) => r.monthlyKey === monthlyKey);
+  const monthlyRoleRaw = pickRole(colShare);
+  const monthlyPayable = monthlyAlreadyPaid ? 0 : monthlyRoleRaw.amount;
+
   const bs = b30k.branchSummary[branchId] || { byBracket: {} };
   const bracketRows = [30000, 20000, 10000, 5000, 1].map((th) => {
     const info = bs.byBracket?.[th] || { count: 0, amount: 0 };
     const sh = ABMathCore.computeIncentiveSharing(info.amount, {
       scheme: 'below30k',
-      ciCount: qReport.ciCount,
+      ciCount: effCi,
       soloOrNoManager: qReport.soloOrNoManager,
     });
-    const rPick = pickRole(sh, false);
+    const rPick = pickRole(sh);
     const label = th === 1 ? '₱0 (Bugas)' : `< ₱${th.toLocaleString('en-PH')}`;
     return { threshold: th, label, count: info.count, pool: info.amount, sharePct: rPick.pct, shareAmount: rPick.amount };
   });
   const b30kRoleTotal = bracketRows.reduce((s, r) => s + r.shareAmount, 0);
-  const grandTotal = monthlyRole.amount + b30kRoleTotal;
+  const grandTotal = monthlyPayable + b30kRoleTotal;
+  const toClaimKeys = [];
+  for (const g of b30k.groups) {
+    for (const b of g.brackets) {
+      if (b.status === 'to_claim') toClaimKeys.push(b.claimKey);
+    }
+  }
 
   return {
-    branchId, branchName, ym, monthLabel: qReport.monthLabel, role, roleLabel: monthlyRole.label, empName,
-    qReport, monthlyRole, b30kPool, bracketRows, b30kRoleTotal, grandTotal,
-    b30kGroupsToClaim: b30k.groups.filter((g) => g.toClaimCount > 0),
+    branchId, branchName, ym, monthLabel: qReport.monthLabel, role, roleLabel: monthlyRoleRaw.label, empName,
+    effCi, qReport, monthlyKey, monthlyAlreadyPaid, monthlyRole: { ...monthlyRoleRaw, payable: monthlyPayable },
+    b30kPool: b30k.grandTotalToPay, bracketRows, b30kRoleTotal, grandTotal, toClaimKeys, ledgerRecords: ledger.records,
   };
 }
 
 function renderIncentivePayslipModal() {
+  const modal = document.getElementById('incentivePayslipModal');
   const card = document.getElementById('incentivePayslipCard');
-  if (!card) return;
+  const statusEl = document.getElementById('ipsFinalizeStatus');
+  const finBtn = document.getElementById('ipsFinalizeBtn');
+  const histWrap = document.getElementById('ipsHistoryWrap');
+  const cleanBtn = document.getElementById('ipsCleanToggleBtn');
+  const exitCleanBtn = document.getElementById('ipsExitCleanBtn');
+  if (!card || !modal) return;
+
+  const branchId = document.getElementById('ipsBranchSel')?.value || 'br-molave';
+  const role = document.getElementById('ipsRoleSel')?.value || 'collector';
+  refreshIpsRosterDatalist(branchId, role);
+
+  modal.classList.toggle('qfr-clean', ipsCleanMode);
+  if (exitCleanBtn) exitCleanBtn.classList.toggle('hidden', !ipsCleanMode);
+  if (cleanBtn) cleanBtn.textContent = ipsCleanMode ? '↩ Controls' : '📸 Screenshot View';
+
   const d = buildIncentivePayslipData();
   const bracketHtml = d.bracketRows.map((r) => `
     <tr>
@@ -19272,23 +19409,28 @@ function renderIncentivePayslipModal() {
 
   card.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid rgba(214,190,122,0.35);padding-bottom:8px;margin-bottom:10px;">
-      <div>
-        <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#d6be7a;text-transform:uppercase;">AB-GADGETZ • INCENTIVE PAYSLIP</div>
-        <div style="font-size:16px;font-weight:800;color:#ffffff;">${escHtml(d.branchName)} Branch — ${escHtml(d.monthLabel)}</div>
-        <div class="small muted">${escHtml(d.roleLabel)}${d.empName ? ` • <strong>${escHtml(d.empName)}</strong>` : ''}</div>
+      <div style="display:flex;align-items:center;gap:9px;">
+        <img src="${LOGO_SQUARE_SRC}" alt="AB Gadgetz" style="width:36px;height:36px;border-radius:9px;object-fit:cover;border:1px solid rgba(214,190,122,0.6);" />
+        <div>
+          <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#d6be7a;text-transform:uppercase;">AB-GADGETZ • INCENTIVE PAYSLIP</div>
+          <div style="font-size:16px;font-weight:800;color:#ffffff;">${escHtml(d.branchName)} Branch — ${escHtml(d.monthLabel)}</div>
+          <div class="small muted">${escHtml(d.roleLabel)}${d.empName ? ` • <strong style="color:#f8fafc;">${escHtml(d.empName)}</strong>` : ''}</div>
+        </div>
       </div>
       <div style="text-align:right;">
-        <div class="small muted">TOTAL PAYOUT</div>
-        <div style="font-size:18px;font-weight:900;color:#86efac;">${fmtCurrency(d.grandTotal)}</div>
+        <div class="small muted">NET PAYOUT</div>
+        <div style="font-size:19px;font-weight:900;color:#86efac;">${fmtCurrency(d.grandTotal)}</div>
       </div>
     </div>
 
     <div style="background:#151b23;border:1px solid #262f3b;border-radius:8px;padding:9px 11px;margin-bottom:10px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:6px;flex-wrap:wrap;">
         <strong style="font-size:11.5px;color:#f3e2a2;">1. Monthly Target Quota Hit (${d.qReport.commRate > 0 ? `${(d.qReport.commRate * 100).toFixed(2)}%` : 'Not Hit'})</strong>
-        <strong style="font-size:13px;color:${d.monthlyRole.amount > 0 ? '#86efac' : '#94a3b8'};">${fmtCurrency(d.monthlyRole.amount)}</strong>
+        ${d.monthlyAlreadyPaid
+          ? `<span style="font-size:11px;font-weight:800;color:#fca5a5;">🔒 PAID (${String(d.monthlyAlreadyPaid.finalizedAt || '').slice(0, 10)})</span>`
+          : `<strong style="font-size:13px;color:${d.monthlyRole.payable > 0 ? '#86efac' : '#94a3b8'};">${fmtCurrency(d.monthlyRole.payable)}</strong>`}
       </div>
-      <div class="small muted">Branch Pool: ${fmtCurrency(d.qReport.branchCommission)} (${d.qReport.verdictTitle}) • Share: ${Math.round(d.monthlyRole.pct * 100)}%${d.role === 'collector' && d.qReport.ciCount > 1 ? ` ÷ ${d.qReport.ciCount} CIs` : ''}</div>
+      <div class="small muted">Branch Pool: ${fmtCurrency(d.qReport.branchCommission)} (${d.qReport.verdictTitle}) • Share: ${Math.round(d.monthlyRole.pct * 100)}%${d.role === 'collector' && d.effCi > 1 ? ` ÷ ${d.effCi} CIs` : ''}</div>
     </div>
 
     <div style="background:#151b23;border:1px solid #262f3b;border-radius:8px;padding:9px 11px;">
@@ -19310,11 +19452,29 @@ function renderIncentivePayslipModal() {
       </table>
     </div>
   `;
+
+  if (finBtn) {
+    finBtn.disabled = d.grandTotal <= 0;
+    finBtn.style.opacity = d.grandTotal <= 0 ? '0.5' : '1';
+  }
+  if (statusEl) {
+    statusEl.innerHTML = d.grandTotal <= 0
+      ? 'No unpaid incentives left for this selection (already paid or not hit).'
+      : `Ready to record ${fmtCurrency(d.grandTotal)} (${d.toClaimKeys.length} unclaimed bracket${d.toClaimKeys.length === 1 ? '' : 's'}) &amp; prevent double payout.`;
+  }
+  if (histWrap) {
+    const recent = d.ledgerRecords.slice(0, 6);
+    histWrap.innerHTML = recent.length
+      ? `<div class="small muted" style="margin-bottom:5px;font-weight:700;">📜 Finalized Payouts Ledger (Anti-Double-Payment Record):</div>` +
+        recent.map((r) => `<div class="small" style="display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px dashed #1f2835;"><span><strong>${escHtml(r.branchName)}</strong> • ${escHtml(r.monthLabel)} • ${escHtml(r.roleLabel)}${r.empName ? ` (${escHtml(r.empName)})` : ''}</span><span style="color:#86efac;font-weight:700;">${fmtCurrency(r.totalAmount)} <span class="muted">(${String(r.finalizedAt || '').slice(0, 10)})</span></span></div>`).join('')
+      : `<div class="small muted">No finalized payouts recorded yet.</div>`;
+  }
 }
 
 async function openIncentivePayslipModal() {
   const modal = document.getElementById('incentivePayslipModal');
   if (!modal) return;
+  ipsCleanMode = false;
   const brSel = document.getElementById('ipsBranchSel');
   const moInp = document.getElementById('ipsMonthInp');
   const curBr = document.getElementById('b30kBranchSel')?.value;
@@ -19339,23 +19499,77 @@ document.getElementById('below30kToggleBtn')?.addEventListener('click', async ()
 ['b30kBranchSel', 'b30kFilterSel', 'b30kCiSel', 'b30kNoMgrChk'].forEach((id) => {
   document.getElementById(id)?.addEventListener('change', renderBelow30kSharingPanel);
 });
-['b30kRew30k', 'b30kRew20k', 'b30kRew10k', 'b30kRew5k', 'b30kRew1'].forEach((id) => {
-  document.getElementById(id)?.addEventListener('change', () => {
-    const cur = getBelow30kConfig();
-    saveBelow30kConfig({ ...cur, rewards: getB30kRewardsFromUi() });
-    renderBelow30kSharingPanel();
-  });
-});
 document.getElementById('b30kOpenPayslipBtn')?.addEventListener('click', openIncentivePayslipModal);
 document.getElementById('closeIncentivePayslipBtn')?.addEventListener('click', () => {
+  ipsCleanMode = false;
   document.getElementById('incentivePayslipModal')?.classList.add('hidden');
 });
 document.getElementById('incentivePayslipModal')?.addEventListener('click', (e) => {
-  if (e.target.id === 'incentivePayslipModal') e.currentTarget.classList.add('hidden');
+  if (e.target.id === 'incentivePayslipModal') {
+    ipsCleanMode = false;
+    e.currentTarget.classList.add('hidden');
+  }
 });
-['ipsBranchSel', 'ipsMonthInp', 'ipsRoleSel', 'ipsNameInp'].forEach((id) => {
+document.getElementById('ipsCleanToggleBtn')?.addEventListener('click', () => {
+  ipsCleanMode = !ipsCleanMode;
+  renderIncentivePayslipModal();
+});
+document.getElementById('ipsExitCleanBtn')?.addEventListener('click', () => {
+  ipsCleanMode = false;
+  renderIncentivePayslipModal();
+});
+['ipsBranchSel', 'ipsRoleSel'].forEach((id) => {
+  document.getElementById(id)?.addEventListener('change', () => {
+    const inp = document.getElementById('ipsNameInp');
+    if (inp) inp.value = '';
+    renderIncentivePayslipModal();
+  });
+});
+['ipsMonthInp', 'ipsNameInp'].forEach((id) => {
   document.getElementById(id)?.addEventListener('input', renderIncentivePayslipModal);
   document.getElementById(id)?.addEventListener('change', renderIncentivePayslipModal);
+});
+document.getElementById('ipsSaveRosterBtn')?.addEventListener('click', () => {
+  const branchId = document.getElementById('ipsBranchSel')?.value || 'br-molave';
+  const role = document.getElementById('ipsRoleSel')?.value || 'collector';
+  const name = document.getElementById('ipsNameInp')?.value.trim() || '';
+  if (!name) return;
+  saveStaffRosterEntry(branchId, role, name);
+  refreshIpsRosterDatalist(branchId, role);
+  renderIncentivePayslipModal();
+});
+document.getElementById('ipsFinalizeBtn')?.addEventListener('click', () => {
+  const d = buildIncentivePayslipData();
+  if (d.grandTotal <= 0) return;
+  if (d.empName) saveStaffRosterEntry(d.branchId, d.role, d.empName);
+  const nowIso = new Date().toISOString();
+  const todayIso = nowIso.slice(0, 10);
+  const rec = {
+    id: `IPS-${Date.now()}`,
+    monthlyKey: d.monthlyRole.payable > 0 ? d.monthlyKey : '',
+    branchId: d.branchId,
+    branchName: d.branchName,
+    ym: d.ym,
+    monthLabel: d.monthLabel,
+    role: d.role,
+    roleLabel: d.roleLabel,
+    empName: d.empName,
+    monthlyAmount: d.monthlyRole.payable,
+    b30kAmount: d.b30kRoleTotal,
+    totalAmount: d.grandTotal,
+    claimedKeys: d.toClaimKeys,
+    finalizedAt: nowIso,
+  };
+  const led = getPayoutLedger();
+  savePayoutLedger({ records: [rec, ...led.records] });
+  if (d.toClaimKeys.length > 0) {
+    const curCfg = getBelow30kConfig();
+    const nextClaimed = { ...curCfg.claimed };
+    for (const ck of d.toClaimKeys) nextClaimed[ck] = `Paid ${todayIso}`;
+    saveBelow30kConfig({ ...curCfg, claimed: nextClaimed });
+  }
+  renderBelow30kSharingPanel();
+  renderIncentivePayslipModal();
 });
 document.getElementById('ipsPrintBtn')?.addEventListener('click', () => {
   const card = document.getElementById('incentivePayslipCard');
@@ -19374,12 +19588,12 @@ document.getElementById('ipsCopyBtn')?.addEventListener('click', async () => {
     `AB-GADGETZ INCENTIVE PAYSLIP — ${d.branchName} (${d.monthLabel})`,
     `Role: ${d.roleLabel}${d.empName ? ` | Name: ${d.empName}` : ''}`,
     ``,
-    `1. Monthly Target Quota Hit: ${fmtCurrency(d.monthlyRole.amount)} (${d.qReport.verdictTitle})`,
+    `1. Monthly Target Quota Hit: ${fmtCurrency(d.monthlyRole.payable)} (${d.qReport.verdictTitle})`,
     `2. Per-100 Accounts (< ₱30,000) Per Bracket:`,
     ...d.bracketRows.map((r) => `  - ${r.label} (${r.count} to claim | Pool ${fmtCurrency(r.pool)} × ${Math.round(r.sharePct * 100)}%): ${fmtCurrency(r.shareAmount)}`),
     `   Subtotal Per-100 Accts: ${fmtCurrency(d.b30kRoleTotal)}`,
     ``,
-    `TOTAL PAYOUT: ${fmtCurrency(d.grandTotal)}`,
+    `NET PAYOUT: ${fmtCurrency(d.grandTotal)}`,
   ].join('\n');
   try {
     await navigator.clipboard.writeText(lines);
@@ -19391,7 +19605,7 @@ document.getElementById('b30kCopyBtn')?.addEventListener('click', async () => {
   const cfg = getBelow30kConfig();
   const branchId = document.getElementById('b30kBranchSel')?.value || 'ALL';
   const summary = ABMathCore.summarize100AccountGroups(getAllInstallmentsForAccountGroups(), {
-    branchId, bracketRewards: cfg.rewards, claimedMap: cfg.claimed,
+    branchId, claimedMap: cfg.claimed, webAccountGroups: getWebAccountGroupsMap(),
   });
   const brNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
   const lines = [
