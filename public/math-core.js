@@ -1995,7 +1995,62 @@
     };
   }
 
+  const INCENTIVE_SHARING_SCHEMES = {
+    collection: {
+      key: 'collection',
+      label: 'Collection Quota Hit',
+      managerPct: 0.15,
+      cashierPct: 0.05,
+      collectorPct: 0.70,
+      supervisorPct: 0.10,
+    },
+    below30k: {
+      key: 'below30k',
+      label: 'Below ₱30k Collectibles (100 Accts)',
+      managerPct: 0.15,
+      cashierPct: 0.05,
+      collectorPct: 0.75,
+      supervisorPct: 0.05,
+    },
+  };
+
+  function computeIncentiveSharing(totalPool, opts = {}) {
+    const schemeKey = opts.scheme === 'below30k' ? 'below30k' : 'collection';
+    const s = INCENTIVE_SHARING_SCHEMES[schemeKey];
+    const pool = Math.max(0, Number(totalPool) || 0);
+    const ciCount = Math.max(1, parseInt(opts.ciCount || '1', 10) || 1);
+    const soloOrNoManager = Boolean(opts.soloOrNoManager);
+
+    const collectorPool = pool * s.collectorPct;
+    const perCollector = collectorPool / ciCount;
+    const supervisor = pool * s.supervisorPct;
+    const manager = pool * s.managerPct;
+    const cashier = pool * s.cashierPct;
+    const combinedMgrCashier = manager + cashier;
+
+    return {
+      scheme: s.key,
+      schemeLabel: s.label,
+      pool,
+      ciCount,
+      soloOrNoManager,
+      collectorPct: s.collectorPct,
+      collectorPool,
+      perCollector,
+      supervisorPct: s.supervisorPct,
+      supervisor,
+      managerPct: s.managerPct,
+      manager,
+      cashierPct: s.cashierPct,
+      cashier,
+      combinedMgrCashierPct: s.managerPct + s.cashierPct,
+      combinedMgrCashier,
+    };
+  }
+
   return {
+    INCENTIVE_SHARING_SCHEMES,
+    computeIncentiveSharing,
     roundToNearest50,
     suggestedDownPayment,
     calc4MoAmortization,

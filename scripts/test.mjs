@@ -1519,6 +1519,24 @@ assert.equal(inqEmpty.hasPhone, false);
 assert.equal(inqEmpty.callHref, '');
 assert.equal(inqEmpty.smsHref, 'sms:?body=Hello');
 
+// Incentive Sharing (Memo 0125-110926, eff. Nov 1, 2026) pure unit tests
+const shCol = mathCore.computeIncentiveSharing(10000, { scheme: 'collection', ciCount: 2, soloOrNoManager: false });
+assert.equal(shCol.collectorPool, 7000);
+assert.equal(shCol.perCollector, 3500);
+assert.equal(shCol.manager, 1500);
+assert.equal(shCol.supervisor, 1000);
+assert.equal(shCol.cashier, 500);
+assert.equal(shCol.combinedMgrCashier, 2000);
+
+const shBelow = mathCore.computeIncentiveSharing(10000, { scheme: 'below30k', ciCount: 1, soloOrNoManager: true });
+assert.equal(shBelow.collectorPool, 7500);
+assert.equal(shBelow.perCollector, 7500);
+assert.equal(shBelow.manager, 1500);
+assert.equal(shBelow.cashier, 500);
+assert.equal(shBelow.supervisor, 500);
+assert.equal(shBelow.combinedMgrCashier, 2000);
+assert.equal(shBelow.soloOrNoManager, true);
+
 const catHtml = fs.readFileSync(path.join(rootDir, 'public/catalog.html'), 'utf8');
 const catJs = fs.readFileSync(path.join(rootDir, 'public/catalog.js'), 'utf8');
 assert(
@@ -1599,8 +1617,12 @@ assert(
   indexHtml.includes('value="bind_imei"') &&
   indexHtml.includes('value="warranty"') &&
   fs.readFileSync(path.join(rootDir, 'public/qr-inventory.js'), 'utf8').includes('qr_unit_imei_registry') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v47'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding & Warranty Lookup + SW v47 wired end-to-end'
+  appJs.includes('computeIncentiveSharing') &&
+  appJs.includes('q-no-mgr-chk') &&
+  appJs.includes('qfr-scheme-btn') &&
+  indexHtml.includes('Memo 0125-110926') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v48'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Incentive Sharing (Memo 0125-110926) + SW v48 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
