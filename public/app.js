@@ -19590,6 +19590,22 @@ document.getElementById('ipsFinalizeBtn')?.addEventListener('click', () => {
   renderBelow30kSharingPanel();
   renderIncentivePayslipModal();
 });
+document.getElementById('ipsExportCsvBtn')?.addEventListener('click', () => {
+  const recs = getPayoutLedger().records || [];
+  if (!recs.length) return;
+  const escCsv = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+  const header = ['Payout ID', 'Date Finalized', 'Branch', 'Month', 'Position', 'Employee Name', 'Monthly Quota Share', 'Per-100 Accts Share', 'Total Payout', 'Brackets Claimed'];
+  const rows = recs.map((r) => [
+    r.id, String(r.finalizedAt || '').slice(0, 10), r.branchName, r.ym, r.roleLabel, r.empName || '',
+    (Number(r.monthlyAmount) || 0).toFixed(2), (Number(r.b30kAmount) || 0).toFixed(2), (Number(r.totalAmount) || 0).toFixed(2),
+    Array.isArray(r.claimedKeys) ? r.claimedKeys.join(' | ') : '',
+  ].map(escCsv).join(','));
+  const blob = new Blob([[header.map(escCsv).join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `ab-gadgetz-finalized-incentives-${todayStr}.csv`;
+  a.click();
+});
 document.getElementById('ipsPrintBtn')?.addEventListener('click', () => {
   const card = document.getElementById('incentivePayslipCard');
   if (!card) return;
