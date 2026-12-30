@@ -19401,6 +19401,98 @@ function renderBelow30kSharingPanel() {
   }
 }
 
+const fmtPeso = (n) => `₱${Math.round(Number(n) || 0).toLocaleString('en-PH')}`;
+const roundPeso = (n) => Math.round(Number(n) || 0);
+let _lastPartialSyncAt = 0;
+
+function publishPartialIncentivesToCloud(ym) {
+  if (state.userRole !== 'ADMIN' || typeof putWorkerState !== 'function') return;
+  const targetYm = ym || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  const branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio'];
+  const brNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const cfg = getBelow30kConfig();
+  const ledger = getPayoutLedger();
+  const installments = getAllInstallmentsForAccountGroups();
+  const webAccountGroups = getWebAccountGroupsMap();
+  const byBranch = {};
+
+  for (const bid of branchIds) {
+    const qReport = computeBranchMonthlyQuotaReport(state.quotasData || {}, targetYm, bid);
+    const effCi = qReport.ciCount || getBranchDefaultCi(bid);
+    const b30k = ABMathCore.summarize100AccountGroups(installments, { branchId: bid, claimedMap: cfg.claimed, webAccountGroups });
+    const colShare = ABMathCore.computeIncentiveSharing(qReport.branchCommission, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
+    const bs = b30k.branchSummary[bid] || { byBracket: {} };
+    const activeBrackets = [30000, 20000, 10000, 5000, 1]
+      .map((th) => ({
+        threshold: th,
+        label: th === 1 ? '₱0 (Bugas)' : `< ₱${th.toLocaleString('en-PH')}`,
+        count: (bs.byBracket?.[th]?.count) || 0,
+        pool: roundPeso((bs.byBracket?.[th]?.amount) || 0),
+        groupNames: b30k.groups.filter((g) => g.brackets.some((b) => b.threshold === th && b.status === 'to_claim')).map((g) => g.groupLabel),
+      }))
+      .filter((b) => b.count > 0);
+
+    const pickRoleAmt = (sh, rCode) => {
+      if (rCode === 'collector') return roundPeso(sh.perCollector);
+      if (rCode === 'manager') return roundPeso(sh.manager);
+      if (rCode === 'cashier') return roundPeso(sh.cashier);
+      if (rCode === 'supervisor') return roundPeso(sh.supervisor);
+      return roundPeso(sh.combinedMgrCashier);
+    };
+
+    const roster = AB_PAYROLL_ROSTER[bid] || [];
+    const employees = roster.map((emp) => {
+      const mKey = `M::${bid}::${targetYm}::${emp.role}::${emp.empId}`;
+      const mPaid = Boolean(ledger.records.find((r) => r.monthlyKey === mKey));
+      const monthlyPayable = mPaid ? 0 : pickRoleAmt(colShare, emp.role);
+      let partialRoleAmt = 0;
+      let partialTargetAmt = 0;
+      if (!qReport.isPastMonth && !qReport.hitQuota && qReport.hitMin) {
+        const pRate = qReport.hitMax ? 0.005 : 0.0035;
+        partialRoleAmt = pickRoleAmt(ABMathCore.computeIncentiveSharing(qReport.actColl * pRate, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager }), emp.role);
+        partialTargetAmt = pickRoleAmt(ABMathCore.computeIncentiveSharing(Math.max(qReport.effectiveBomQuota, qReport.actColl) * pRate, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager }), emp.role);
+      }
+      const b30kTotal = activeBrackets.reduce((s, bd) => {
+        const sh = ABMathCore.computeIncentiveSharing(bd.pool, { scheme: 'below30k', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
+        return s + pickRoleAmt(sh, emp.role);
+      }, 0);
+      return {
+        empId: emp.empId,
+        empName: emp.name,
+        empPosition: emp.position,
+        role: emp.role,
+        monthlyPayable,
+        monthlyPaid: mPaid,
+        partialRoleAmt,
+        partialTargetAmt,
+        b30kTotal,
+        netTotal: monthlyPayable + b30kTotal,
+      };
+    });
+
+    const dti = getBranchDtiInfo(bid);
+    byBranch[bid] = {
+      branchId: bid,
+      branchName: brNames[bid] || bid,
+      dtiName: dti.dtiName,
+      location: dti.location,
+      isClosed: Boolean(qReport.isPastMonth),
+      hitQuota: qReport.hitQuota,
+      hitMin: qReport.hitMin,
+      hitMax: qReport.hitMax,
+      branchPool: roundPeso(qReport.branchCommission),
+      activeBrackets,
+      employees,
+    };
+  }
+
+  putWorkerState('incentive_partial_preview', {
+    ym: targetYm,
+    updatedAt: new Date().toISOString(),
+    byBranch,
+  }).catch(() => {});
+}
+
 function buildIncentivePayslipData() {
   const branchId = document.getElementById('ipsBranchSel')?.value || 'br-molave';
   const ym = document.getElementById('ipsMonthInp')?.value || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
@@ -19434,11 +19526,11 @@ function buildIncentivePayslipData() {
   });
 
   const pickRoleFor = (sh, rCode, posLabel) => {
-    if (rCode === 'collector') return { label: `${posLabel}${effCi > 1 ? ` (÷ ${effCi})` : ''}`, pct: sh.collectorPct / effCi, pctText: effCi > 1 ? `${Math.round(sh.collectorPct * 100)}% ÷ ${effCi}` : `${Math.round(sh.collectorPct * 100)}%`, amount: sh.perCollector };
-    if (rCode === 'manager') return { label: posLabel, pct: sh.managerPct, pctText: `${Math.round(sh.managerPct * 100)}%`, amount: sh.manager };
-    if (rCode === 'cashier') return { label: posLabel, pct: sh.cashierPct, pctText: `${Math.round(sh.cashierPct * 100)}%`, amount: sh.cashier };
-    if (rCode === 'supervisor') return { label: posLabel, pct: sh.supervisorPct, pctText: `${Math.round(sh.supervisorPct * 100)}%`, amount: sh.supervisor };
-    return { label: posLabel, pct: sh.combinedMgrCashierPct, pctText: `${Math.round(sh.combinedMgrCashierPct * 100)}%`, amount: sh.combinedMgrCashier };
+    if (rCode === 'collector') return { label: `${posLabel}${effCi > 1 ? ` (÷ ${effCi})` : ''}`, pct: sh.collectorPct / effCi, pctText: effCi > 1 ? `${Math.round(sh.collectorPct * 100)}% ÷ ${effCi}` : `${Math.round(sh.collectorPct * 100)}%`, amount: roundPeso(sh.perCollector) };
+    if (rCode === 'manager') return { label: posLabel, pct: sh.managerPct, pctText: `${Math.round(sh.managerPct * 100)}%`, amount: roundPeso(sh.manager) };
+    if (rCode === 'cashier') return { label: posLabel, pct: sh.cashierPct, pctText: `${Math.round(sh.cashierPct * 100)}%`, amount: roundPeso(sh.cashier) };
+    if (rCode === 'supervisor') return { label: posLabel, pct: sh.supervisorPct, pctText: `${Math.round(sh.supervisorPct * 100)}%`, amount: roundPeso(sh.supervisor) };
+    return { label: posLabel, pct: sh.combinedMgrCashierPct, pctText: `${Math.round(sh.combinedMgrCashierPct * 100)}%`, amount: roundPeso(sh.combinedMgrCashier) };
   };
 
   // Build list of employee columns to display (all branch employees + Supervisor/Manager, or single selected)
@@ -19546,10 +19638,10 @@ function renderIncentivePayslipModal() {
   const bracketRowsHtml = d.activeBracketDefs.length
     ? d.activeBracketDefs.map((bd, idx) => `
         <tr>
-          <td style="${tdLbl}"><strong>${escHtml(bd.label)}</strong> (${bd.count} acct group${bd.count > 1 ? 's' : ''}: <span style="color:#475569;">${escHtml(bd.groupNames.join(', '))}</span> • Pool ${fmtCurrency(bd.pool)})</td>
+          <td style="${tdLbl}"><strong>${escHtml(bd.label)}</strong> (${bd.count} acct group${bd.count > 1 ? 's' : ''}: <span style="color:#475569;">${escHtml(bd.groupNames.join(', '))}</span> • Pool ${fmtPeso(bd.pool)})</td>
           ${cols.map((c) => {
             const bs = c.bracketShares[idx] || { pctText: '0%', amount: 0 };
-            return `<td style="${tdVal};font-weight:700;color:${bs.amount > 0 ? '#047857' : '#64748b'};">${fmtCurrency(bs.amount)} <span style="font-weight:500;font-size:9.5px;color:#64748b;">(${bs.pctText})</span></td>`;
+            return `<td style="${tdVal};font-weight:700;color:${bs.amount > 0 ? '#047857' : '#64748b'};">${fmtPeso(bs.amount)} <span style="font-weight:500;font-size:9.5px;color:#64748b;">(${bs.pctText})</span></td>`;
           }).join('')}
         </tr>`).join('')
     : `<tr><td style="${tdLbl}" colspan="${cols.length + 1}"><span style="color:#64748b;">No claimable Per-100 Account brackets (&lt; ₱30,000) for ${escHtml(d.branchName)}.</span></td></tr>`;
@@ -19590,16 +19682,16 @@ function renderIncentivePayslipModal() {
           </tr>
           <tr>
             <td style="${tdLbl}">Branch Quota Pool (${fmtCurrency(d.qReport.actColl)} × ${(d.qReport.commRate * 100).toFixed(2)}%)</td>
-            <td colspan="${cols.length}" style="${tdVal};font-weight:800;">${fmtCurrency(d.qReport.branchCommission)}</td>
+            <td colspan="${cols.length}" style="${tdVal};font-weight:800;">${fmtPeso(d.qReport.branchCommission)}</td>
           </tr>
           <tr>
             <td style="${tdLbl};font-weight:700;">Monthly Target Incentive Share</td>
-            ${cols.map((c) => `<td style="${tdVal};font-weight:800;color:${c.monthlyAlreadyPaid ? '#b91c1c' : (c.monthlyRole.payable > 0 ? '#047857' : '#64748b')};">${c.monthlyAlreadyPaid ? `🔒 PAID (${String(c.monthlyAlreadyPaid.finalizedAt || '').slice(0, 10)})` : `${fmtCurrency(c.monthlyRole.payable)} <span style="font-weight:500;font-size:9.5px;color:#64748b;">(${c.monthlyRole.pctText})</span>`}</td>`).join('')}
+            ${cols.map((c) => `<td style="${tdVal};font-weight:800;color:${c.monthlyAlreadyPaid ? '#b91c1c' : (c.monthlyRole.payable > 0 ? '#047857' : '#64748b')};">${c.monthlyAlreadyPaid ? `🔒 PAID (${String(c.monthlyAlreadyPaid.finalizedAt || '').slice(0, 10)})` : `${fmtPeso(c.monthlyRole.payable)} <span style="font-weight:500;font-size:9.5px;color:#64748b;">(${c.monthlyRole.pctText})</span>`}</td>`).join('')}
           </tr>
           ${showPartialRow ? `
           <tr style="background:#fffbeb;">
             <td style="${tdLbl};font-weight:700;color:#92400e;">⏳ Partial / Projected (${d.qReport.hitMax ? 'Max 0.50%' : 'Min 0.35%'} Orders Hit • Needs Collection)</td>
-            ${cols.map((c) => `<td style="${tdVal};font-weight:700;color:#b45309;">${fmtCurrency(c.partialRoleAmt)} MTD<br><span style="font-size:9.5px;color:#78350f;">(Target: ${fmtCurrency(c.partialTargetAmt)})</span></td>`).join('')}
+            ${cols.map((c) => `<td style="${tdVal};font-weight:700;color:#b45309;">${fmtPeso(c.partialRoleAmt)} MTD<br><span style="font-size:9.5px;color:#78350f;">(Target: ${fmtPeso(c.partialTargetAmt)})</span></td>`).join('')}
           </tr>` : ''}
 
           <tr><td colspan="${cols.length + 1}" style="${tdLbl};background:#f1f5f9;font-weight:800;">2. Per-100 Accounts (&lt; ₱30,000) Claimable Brackets (75 / 15 / 5 / 5)</td></tr>
@@ -19607,7 +19699,7 @@ function renderIncentivePayslipModal() {
 
           <tr style="border-top:2px solid #0f172a;background:#ecfdf5;">
             <td style="${tdLbl};font-weight:900;font-size:12px;">Net Incentive Payout</td>
-            ${cols.map((c) => `<td style="${tdVal};font-weight:900;font-size:13px;color:#047857;">${fmtCurrency(c.netTotal)}</td>`).join('')}
+            ${cols.map((c) => `<td style="${tdVal};font-weight:900;font-size:13px;color:#047857;">${fmtPeso(c.netTotal)}</td>`).join('')}
           </tr>
           <tr>
             <td style="${tdLbl};padding-top:16px;">SIGNATURE</td>
@@ -19633,7 +19725,11 @@ function renderIncentivePayslipModal() {
   if (statusEl) {
     statusEl.innerHTML = d.grandTotal <= 0
       ? 'No unpaid incentives left for this selection (already paid or not hit).'
-      : `Ready to record ${fmtCurrency(d.grandTotal)} total across ${cols.length} column${cols.length > 1 ? 's' : ''} &amp; prevent double payout.`;
+      : `Ready to record ${fmtPeso(d.grandTotal)} total across ${cols.length} column${cols.length > 1 ? 's' : ''} &amp; prevent double payout.`;
+  }
+  if (Date.now() - _lastPartialSyncAt > 15000) {
+    _lastPartialSyncAt = Date.now();
+    publishPartialIncentivesToCloud(d.ym);
   }
   if (histWrap) {
     const recent = d.ledgerRecords.slice(0, 6);
@@ -19824,14 +19920,14 @@ document.getElementById('ipsCopyBtn')?.addEventListener('click', async () => {
     `${d.dtiName} (${d.branchLocation})`,
     `INCENTIVE PAYSLIP — ${d.branchName} (${d.monthLabel})`,
     ``,
-    ...d.columns.map((c) => `${c.empName} (${c.empPosition}): Monthly ${fmtCurrency(c.monthlyRole.payable)} + Per-100 Accts ${fmtCurrency(c.b30kTotal)} = ${fmtCurrency(c.netTotal)}`),
+    ...d.columns.map((c) => `${c.empName} (${c.empPosition}): Monthly ${fmtPeso(c.monthlyRole.payable)} + Per-100 Accts ${fmtPeso(c.b30kTotal)} = ${fmtPeso(c.netTotal)}`),
     ``,
     `Per-100 Accounts Claimable:`,
     ...(d.activeBracketDefs.length
-      ? d.activeBracketDefs.map((bd) => `  - ${bd.label} (${bd.groupNames.join(', ')}) — Pool ${fmtCurrency(bd.pool)}`)
+      ? d.activeBracketDefs.map((bd) => `  - ${bd.label} (${bd.groupNames.join(', ')}) — Pool ${fmtPeso(bd.pool)}`)
       : ['  - None']),
     ``,
-    `GRAND TOTAL PAYOUT: ${fmtCurrency(d.grandTotal)}`,
+    `GRAND TOTAL PAYOUT: ${fmtPeso(d.grandTotal)}`,
   ].join('\n');
   try {
     await navigator.clipboard.writeText(lines);
