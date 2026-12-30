@@ -19034,6 +19034,16 @@ let payoutLedgerCache = null;
 let staffRosterCache = null;
 let ipsCleanMode = false;
 
+function getBranchDtiInfo(branchId) {
+  if (branchId === 'br-bonifacio') {
+    return { dtiName: 'AFFORDABLY BUYING GADGETS AND ACCESSORIES SHOP', location: 'BONIFACIO, MISAMIS OCCIDENTAL' };
+  }
+  if (branchId === 'br-tambulig') {
+    return { dtiName: 'AB-GADGETZ DIGITALS CELLPHONE AND ACCESSORIES TRADING', location: 'TAMBULIG, ZAMBOANGA DEL SUR' };
+  }
+  return { dtiName: 'AB-GADGETZ DIGITALS CELLPHONE AND ACCESSORIES TRADING', location: 'MOLAVE, ZAMBOANGA DEL SUR' };
+}
+
 const AB_PAYROLL_ROSTER = {
   'br-molave': [
     { empId: 'M02', name: 'Arriel Asignar', position: 'Credit Investigator', role: 'collector' },
@@ -19469,8 +19479,9 @@ function buildIncentivePayslipData() {
     }
   }
 
+  const dtiInfo = getBranchDtiInfo(branchId);
   return {
-    branchId, branchName, ym, monthLabel: qReport.monthLabel, role, roleLabel: monthlyRoleRaw.label, empId, empPosition, empName,
+    branchId, branchName, dtiName: dtiInfo.dtiName, branchLocation: dtiInfo.location, ym, monthLabel: qReport.monthLabel, role, roleLabel: monthlyRoleRaw.label, empId, empPosition, empName,
     effCi, qReport, monthlyKey, monthlyAlreadyPaid, monthlyRole: { ...monthlyRoleRaw, payable: monthlyPayable }, partialInfo,
     b30kPool: b30k.grandTotalToPay, bracketRows, b30kRoleTotal, grandTotal, toClaimKeys, ledgerRecords: ledger.records,
   };
@@ -19510,8 +19521,9 @@ function renderIncentivePayslipModal() {
       <div style="display:flex;align-items:center;gap:10px;">
         <img src="${LOGO_SQUARE_SRC}" alt="AB Gadgetz" style="width:40px;height:40px;border-radius:8px;object-fit:cover;border:1px solid #cbd5e1;" />
         <div>
-          <div style="font-size:10px;font-weight:800;letter-spacing:0.8px;color:#475569;text-transform:uppercase;">AB-GADGETZ ELECTRONIC GADGETS TRADING</div>
-          <div style="font-size:17px;font-weight:900;color:#0f172a;">INCENTIVE PAYSLIP</div>
+          <div style="font-size:10px;font-weight:800;letter-spacing:0.6px;color:#475569;text-transform:uppercase;">${escHtml(d.dtiName)}</div>
+          <div style="font-size:9.5px;font-weight:600;color:#64748b;">${escHtml(d.branchLocation)}</div>
+          <div style="font-size:17px;font-weight:900;color:#0f172a;margin-top:1px;">INCENTIVE PAYSLIP</div>
           <div style="font-size:11px;color:#475569;">Memo 0125-110926 &amp; 0122-091726 • ${escHtml(d.monthLabel)}${!d.qReport.isPastMonth ? ' • <strong style="color:#b45309;">PARTIAL PREVIEW</strong>' : ''}</div>
         </div>
       </div>
@@ -19782,7 +19794,8 @@ document.getElementById('ipsCopyBtn')?.addEventListener('click', async () => {
   const btn = document.getElementById('ipsCopyBtn');
   const d = buildIncentivePayslipData();
   const lines = [
-    `AB-GADGETZ INCENTIVE PAYSLIP — ${d.branchName} (${d.monthLabel})`,
+    `${d.dtiName} (${d.branchLocation})`,
+    `INCENTIVE PAYSLIP — ${d.branchName} (${d.monthLabel})`,
     `Role: ${d.roleLabel}${d.empName ? ` | Name: ${d.empName}` : ''}`,
     ``,
     `1. Monthly Target Quota Hit: ${fmtCurrency(d.monthlyRole.payable)} (${d.qReport.verdictTitle})`,

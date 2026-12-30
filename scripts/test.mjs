@@ -1685,8 +1685,11 @@ assert(
   appJs.includes('monthlyComputation') &&
   appJs.includes('partialInfo') &&
   indexHtml.includes('id="quotaTopPayslipBtn"') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v63'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Payroll-Matched Payslip + SW v63 wired end-to-end'
+  appJs.includes('AFFORDABLY BUYING GADGETS AND ACCESSORIES SHOP') &&
+  appJs.includes('AB-GADGETZ DIGITALS CELLPHONE AND ACCESSORIES TRADING') &&
+  indexHtml.includes('id="incentivePayslipModal" class="calc-modal qfr-modal hidden"') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v64'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Payroll-Matched Payslip + SW v64 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
