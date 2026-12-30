@@ -17907,13 +17907,36 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       if (inst.account_no && !instByAcct.has(k)) instByAcct.set(k, inst);
     }
     const amortOverrides = getRepoAmortOverrides();
+    const depositsSrc = (Array.isArray(state.quotasData?.deposits) && state.quotasData.deposits.length)
+      ? state.quotasData.deposits
+      : (ghBundleCache?.allDeposits || []);
+    const depRows = (typeof buildDepositedRepoRows === 'function' && depositsSrc.length)
+      ? buildDepositedRepoRows(
+          depositsSrc,
+          branchId,
+          '',
+          typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {},
+          pdByAcct,
+          instByAcct,
+          amortOverrides
+        ).filter((r) => r.isSubjectForRepo)
+      : [];
+    const totDepAmort = depRows.reduce((s, r) => s + Math.round(Number(r.ciAmort || 0)), 0);
+    const totDepBal = depRows.reduce((s, r) => s + (Number(r.balance ?? r.amount) || 0), 0);
+    const possQuotaAfterDep = Math.max(0, (row.effectiveBomQuota || 0) - totDepAmort);
+    const possRemAfterDep = Math.max(0, possQuotaAfterDep - (row.collForQuota || 0));
+
     if (titleEl) titleEl.textContent = `${brName} — Repos (${ym})`;
-    if (subEl) subEl.textContent = `${repos.length} unit(s) • Total 1-Mo. CI Amortization Ded.: ${fmtCurrency(row.repoDed)}`;
+    if (subEl) subEl.textContent = `${repos.length} unit(s) • Total 1-Mo. CI Amortization Ded.: ${fmtCurrency(row.repoDed)}${depRows.length > 0 ? ` • +${depRows.length} Deposited (For Repo): −${fmtCurrency(totDepAmort)} possible` : ''}`;
     if (formulaEl) {
-      formulaEl.innerHTML = `<strong>Final Target Quota Formula:</strong> Initial Quota (<code>${fmtCurrency(row.rawBomQuota)}</code>) − 1-Mo. Repo Deduction (<code>${fmtCurrency(row.repoDed)}</code> across ${repos.length} units, ${fmtCurrency(row.a.repoAmount)} total unit value) = <strong style="color:#8ecfb0;">${fmtCurrency(row.effectiveBomQuota)}</strong>`;
+      formulaEl.innerHTML = `<strong>Final Target Quota Formula:</strong> Initial Quota (<code>${fmtCurrency(row.rawBomQuota)}</code>) − 1-Mo. Repo Deduction (<code>${fmtCurrency(row.repoDed)}</code> across ${repos.length} units, ${fmtCurrency(row.a.repoAmount)} total unit value) = <strong style="color:#8ecfb0;">${fmtCurrency(row.effectiveBomQuota)}</strong>${
+        depRows.length > 0
+          ? `<div style="margin-top:5px;padding-top:5px;border-top:1px dashed #334155;"><strong>With ${depRows.length} Pending Deposited Repo(s):</strong> <code>${fmtCurrency(row.effectiveBomQuota)}</code> − <code>${fmtCurrency(totDepAmort)}</code> = <strong style="color:#8ecfb0;">${fmtCurrency(possQuotaAfterDep)}</strong> possible target • Remaining to collect: <strong style="color:#dfd09b;">${fmtCurrency(possRemAfterDep)}</strong></div>`
+          : ''
+      }`;
     }
     let totAmort = 0;
-    bodyEl.innerHTML = repos.length
+    const recordedHtml = repos.length
       ? `<table class="data-table drill-table"><thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Unit</th><th>Balance</th><th>1-Mo. Amort. (CI Ded.)</th><th>Slip &amp; IMEI</th></tr></thead><tbody>${
           repos.map((r) => {
             const rk = `${branchId}::${r.account_no || r.customer_name}::${r.repo_date || ''}`;
@@ -17927,7 +17950,21 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
             return `<tr><td class="drill-date">${String(r.repo_date || '').slice(5)}</td><td class="drill-cust"><strong>${r.customer_name || ''}</strong></td><td class="drill-acct">${r.account_no || ''}</td><td class="drill-unit">${cleanItem}</td><td class="drill-money" style="color:#dfd09b;"><strong>${fmtCurrency(r.amount)}</strong></td><td class="drill-money" style="color:#93c5fd;"><strong>${fmtCurrency(ciAmort)}</strong><div style="font-size:9.5px;color:#94a3b8;">${amortSource}</div></td><td class="drill-act">${verCell}</td></tr>`;
           }).join('')
         }</tbody><tfoot><tr style="background:#151b23;font-weight:700;"><td colspan="4">TOTAL (${repos.length} units)</td><td class="drill-money">${fmtCurrency(row.a.repoAmount)}</td><td class="drill-money" style="color:#93c5fd;">${fmtCurrency(totAmort)}</td><td></td></tr></tfoot></table>`
-      : '<div class="muted small" style="padding:12px;">No repos recorded for this month.</div>';
+      : (depRows.length ? '' : '<div class="muted small" style="padding:12px;">No repos recorded for this month.</div>');
+    const depositedHtml = depRows.length
+      ? `<div style="margin-top:${repos.length ? '14px' : '2px'};">
+          <div style="font-size:11.5px;font-weight:700;color:#8ecfb0;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.4px;">Deposited — Subject for Repo (${depRows.length} unit${depRows.length === 1 ? '' : 's'} • Possible 1-Mo. Ded.: −${fmtCurrency(totDepAmort)})</div>
+          <table class="data-table drill-table"><thead><tr><th>Deposit / Window</th><th>Customer</th><th>Acct #</th><th>Unit</th><th>Balance</th><th>1-Mo. Amort. (Possible Ded.)</th></tr></thead><tbody>${
+            depRows.map((dr) => {
+              const unitAmort = Math.round(Number(dr.ciAmort || 0));
+              const bal = Number(dr.balance ?? dr.amount) || 0;
+              const dateTxt = dr.depositDate ? `Dep ${dr.depositDate.slice(5)}` : `Rel ${String(dr.release_date || '').slice(5)}`;
+              return `<tr><td class="drill-date"><div>${dateTxt}</div><div style="font-size:9.5px;color:#dfd09b;">${dr.windowLabel || ''}</div></td><td class="drill-cust"><strong>${dr.customer_name || ''}</strong></td><td class="drill-acct">${dr.account_no || ''}</td><td class="drill-unit">${dr.cleanModel || dr.item || ''}</td><td class="drill-money" style="color:#dfd09b;"><strong>${fmtCurrency(bal)}</strong></td><td class="drill-money" style="color:#8ecfb0;"><strong>−${fmtCurrency(unitAmort)}</strong><div style="font-size:9.5px;color:#94a3b8;">${dr.amortSource || ''}</div></td></tr>`;
+            }).join('')
+          }</tbody><tfoot><tr style="background:#151b23;font-weight:700;"><td colspan="4">TOTAL POSSIBLE (${depRows.length} deposited units)</td><td class="drill-money">${fmtCurrency(totDepBal)}</td><td class="drill-money" style="color:#8ecfb0;">−${fmtCurrency(totDepAmort)}</td></tr></tfoot></table>
+        </div>`
+      : '';
+    bodyEl.innerHTML = recordedHtml + depositedHtml;
     if (canVerify) {
       bodyEl.querySelectorAll('.q-verify-repo-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {

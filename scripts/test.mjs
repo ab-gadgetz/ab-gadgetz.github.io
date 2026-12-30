@@ -1697,8 +1697,8 @@ assert(
   appJs.includes('ACTING_MGR_CHECKLIST_ITEMS') &&
   indexHtml.includes('id="ipsMgrChecklistWrap"') &&
   appJs.includes('effectiveBomQuota: roundPeso(qReport.effectiveBomQuota)') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v72'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Full D1 Details & SW v72 wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v73'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Full D1 Details & SW v73 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
