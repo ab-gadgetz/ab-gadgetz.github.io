@@ -15185,8 +15185,9 @@ function renderQuotas() {
     a.repoMonthlyDed += ciAmort;
   }
   const depDatesMap = typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {};
-  if (typeof buildDepositedRepoRows === 'function' && Array.isArray(data.deposits)) {
-    const depRows = buildDepositedRepoRows(data.deposits, 'ALL', '', depDatesMap, pdByAcct, quotaInstByAcct, quotaAmortOverrides);
+  const depositsSrc = (Array.isArray(data.deposits) && data.deposits.length) ? data.deposits : (state.quotasData?.deposits || ghBundleCache?.allDeposits || []);
+  if (typeof buildDepositedRepoRows === 'function' && depositsSrc.length) {
+    const depRows = buildDepositedRepoRows(depositsSrc, 'ALL', '', depDatesMap, pdByAcct, quotaInstByAcct, quotaAmortOverrides);
     for (const dr of depRows) {
       if (!dr || !dr.isSubjectForRepo || !actuals[dr.branch_id]) continue;
       const a = actuals[dr.branch_id];
@@ -18678,8 +18679,9 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
   }
   let pendingRepoCount = 0;
   let pendingRepoDed = 0;
-  if (typeof buildDepositedRepoRows === 'function' && Array.isArray(data?.deposits)) {
-    const depRows = buildDepositedRepoRows(data.deposits, branchId, '', typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {}, pdByAcct, instByAcct, amortOverrides).filter((r) => r.isSubjectForRepo);
+  const repDepositsSrc = (Array.isArray(data?.deposits) && data.deposits.length) ? data.deposits : (state.quotasData?.deposits || ghBundleCache?.allDeposits || []);
+  if (typeof buildDepositedRepoRows === 'function' && repDepositsSrc.length) {
+    const depRows = buildDepositedRepoRows(repDepositsSrc, branchId, '', typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {}, pdByAcct, instByAcct, amortOverrides).filter((r) => r.isSubjectForRepo);
     pendingRepoCount = depRows.length;
     pendingRepoDed = depRows.reduce((s, r) => s + Math.round(Number(r.ciAmort || 0)), 0);
   }
