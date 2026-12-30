@@ -1,4 +1,4 @@
-const SW_CACHE = 'ab-gadgetz-shell-v4';
+const SW_CACHE = 'ab-gadgetz-shell-v70';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -39,6 +39,22 @@ self.addEventListener('fetch', (event) => {
     p.endsWith('.jpg') ||
     p.endsWith('.webmanifest') ||
     p.startsWith('/img/');
+
+  if (p.endsWith('.js')) {
+    // Network-first for app scripts so updates take effect immediately on normal reload
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(SW_CACHE).then((c) => c.put(req, copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
 
   if (isStaticAsset) {
     // Stale-while-revalidate for fast instant loads + automatic background refresh

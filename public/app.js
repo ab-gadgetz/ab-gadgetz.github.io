@@ -15184,6 +15184,16 @@ function renderQuotas() {
     const { ciAmort } = resolveRepoCiAmortization(r, pdByAcct, quotaInstByAcct, quotaAmortOverrides);
     a.repoMonthlyDed += ciAmort;
   }
+  const depDatesMap = typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {};
+  if (typeof buildDepositedRepoRows === 'function' && Array.isArray(data.deposits)) {
+    const depRows = buildDepositedRepoRows(data.deposits, 'ALL', '', depDatesMap, pdByAcct, quotaInstByAcct, quotaAmortOverrides);
+    for (const dr of depRows) {
+      if (!dr || !dr.isSubjectForRepo || !actuals[dr.branch_id]) continue;
+      const a = actuals[dr.branch_id];
+      a.pendingRepoCount = (a.pendingRepoCount || 0) + 1;
+      a.pendingRepoDed = (a.pendingRepoDed || 0) + Math.round(Number(dr.ciAmort || 0));
+    }
+  }
 
   let totMinRel = 0, totMaxRel = 0, totActRel = 0, totRelPrincipal = 0;
   let totBomQuota = 0, totActColl = 0, totLiveQuota = 0, totCommission = 0;
@@ -15708,6 +15718,7 @@ function renderQuotas() {
     return {
       branchId: r.b.id, branchName: r.b.name, ym, minRel: r.minRel, maxRel: r.maxRel, ciCount: r.ciCount, soloOrNoManager: r.soloOrNoManager,
       bomQuota: r.effectiveBomQuota, rawBomQuota: r.rawBomQuota, repoDed: r.repoDed, rebateCredit: r.rebateCredit,
+      pendingRepoCount: r.a.pendingRepoCount || 0, pendingRepoDed: Math.round(r.a.pendingRepoDed || 0),
       collForQuota: r.collForQuota, actRel: r.a.relCount, actColl: r.a.collAmount, actPenalties: r.a.penaltiesAmount,
       repoCount: r.a.repoCount, verifiedRepoCount, repoAmount: r.a.repoAmount, liveQuota: r.ws.liveQuota || 0, isEstBom: r.isEstBom,
     };
@@ -16661,6 +16672,14 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
               <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Daily Target • Collection Amount</div>
               <div style="font-size:13px;font-weight:700;color:${hitQuota ? '#8ecfb0' : daysLeft <= 3 ? '#fca5a5' : '#dfd09b'};margin-top:2px;">${hitQuota ? '✓ Quota Met' : `${fmtCurrency(dailyReqColl)}/day`}</div>
               <div style="font-size:9.5px;color:#94a3b8;margin-top:1px;">${hitQuota ? '100% monthly collection hit' : `Need ${fmtWhole(collRem)} in ${daysLeft}d • Click for schedule`}</div>
+              ${(() => {
+                const pCnt = Number(ctx.pendingRepoCount || 0);
+                const pDed = Math.round(Number(ctx.pendingRepoDed || 0));
+                if (hitQuota || pCnt <= 0 || pDed <= 0) return '';
+                const possRem = Math.max(0, collRem - pDed);
+                const possDaily = daysLeft > 0 ? possRem / daysLeft : possRem;
+                return `<div style="font-size:9.5px;color:#8ecfb0;font-weight:700;margin-top:2px;">With ${pCnt} Deposited Repo (−${fmtWhole(pDed)}): ${possRem === 0 ? '✓ Possible Quota Met!' : `Need ${fmtWhole(possRem)} (${fmtCurrency(possDaily)}/day)`}</div>`;
+              })()}
             </div>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;">
@@ -16710,7 +16729,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
               <span style="font-size:9px;font-weight:700;background:rgba(184,148,70,0.18);color:#ecd899;padding:1px 5px;border-radius:999px;">− TARGET</span>
             </div>
             <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-top:2px;">−${fmtCurrency(ctx.repoDed || 0)}</div>
-            <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">1-month due of repo'd units (${fmtWhole(ctx.repoAmount || 0)} unit val.) deducted from Initial Quota.${ctx.repoCount > 0 ? ` <strong style="color:${(ctx.verifiedRepoCount || 0) >= ctx.repoCount ? '#8ecfb0' : '#dfd09b'};">Verified: ${ctx.verifiedRepoCount || 0}/${ctx.repoCount}</strong>` : ''}</div>
+            <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">1-month due of repo'd units (${fmtWhole(ctx.repoAmount || 0)} unit val.) deducted from Initial Quota.${ctx.repoCount > 0 ? ` <strong style="color:${(ctx.verifiedRepoCount || 0) >= ctx.repoCount ? '#8ecfb0' : '#dfd09b'};">Verified: ${ctx.verifiedRepoCount || 0}/${ctx.repoCount}</strong>` : ''}${Number(ctx.pendingRepoCount || 0) > 0 ? `<div style="color:#8ecfb0;margin-top:3px;"><b>+${ctx.pendingRepoCount} Deposited (For Repo):</b> −${fmtWhole(ctx.pendingRepoDed || 0)} possible deduction</div>` : ''}</div>
           </div>
         </div>
       </div>
@@ -18657,6 +18676,13 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
     const { ciAmort } = resolveRepoCiAmortization(r, pdByAcct, instByAcct, amortOverrides);
     a.repoMonthlyDed += ciAmort;
   }
+  let pendingRepoCount = 0;
+  let pendingRepoDed = 0;
+  if (typeof buildDepositedRepoRows === 'function' && Array.isArray(data?.deposits)) {
+    const depRows = buildDepositedRepoRows(data.deposits, branchId, '', typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {}, pdByAcct, instByAcct, amortOverrides).filter((r) => r.isSubjectForRepo);
+    pendingRepoCount = depRows.length;
+    pendingRepoDed = depRows.reduce((s, r) => s + Math.round(Number(r.ciAmort || 0)), 0);
+  }
 
   const allMonthKeysDesc = Object.keys(data?.quotas?.months || {}).filter((m) => m < ym).sort((x, y) => y.localeCompare(x));
   const savedCiCount = Number(t.ciCount) > 0 ? parseInt(t.ciCount, 10) : 0;
@@ -18767,6 +18793,7 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
     ym, monthLabel, branchId, branchName, ciCount, soloOrNoManager: Boolean(t.soloOrNoManager),
     isPastMonth, isCurMonth, isFutureMonth, fromArchivedSnapshot,
     minRel, maxRel, isEstRel, rawBomQuota, repoDed, effectiveBomQuota, isEstBom,
+    pendingRepoCount, pendingRepoDed, possibleTargetQuota: effectiveBomQuota > 0 ? Math.max(0, effectiveBomQuota - pendingRepoDed) : 0,
     actRel, relPrincipal, relFinanced,
     actColl, collCount, rebateCredit, collForQuota, penaltiesAmount, repoCount,
     hitQuota, hitMin, hitMax, collPct, collDiff,

@@ -11,10 +11,10 @@
   <link rel="icon" href="../ab-logo-square.png" type="image/png" />
   <link rel="apple-touch-icon" href="../ab-logo-square.png" />
   <title>Staff Portal — AB Gadgetz</title>
-  <link rel="stylesheet" href="../styles.css?v=1798303459966" />
+  <link rel="stylesheet" href="../styles.css?v=1798610398727" />
   <script defer fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script defer fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.4/jspdf.plugin.autotable.min.js"></script>
-  <script defer src="../vendor/qrcode.min.js?v=1798303459966"></script>
+  <script defer src="../vendor/qrcode.min.js?v=1798610398727"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
 </head>
 <body>
@@ -98,6 +98,8 @@
           <div id="cashierTabSwitch" class="cashier-tab-switch cashier-only-el hidden" role="tablist" aria-label="Cashier sections">
             <button type="button" class="cashier-switch-btn active" data-tab="inventory">📱 Inventory</button>
             <button type="button" class="cashier-switch-btn" data-tab="repos">🏷️ Repo Units</button>
+            <button type="button" class="cashier-switch-btn" data-tab="stockswap">🔄 Stockswap</button>
+            <button type="button" class="cashier-switch-btn" data-tab="birBooks">🧾 Receipts &amp; BIR</button>
             <button type="button" id="cashierClosingCardBtn" class="secondary" style="padding:5px 9px;font-size:11.5px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;" title="End-of-Day Closing Card (Screenshot Ready)">🌙 Closing</button>
           </div>
           <div id="cashFlowHeaderActions" class="cf-top-actions">
@@ -151,6 +153,7 @@
             <button type="button" id="quotaTopCopyBtn" class="secondary cf-apply-icon-btn" title="Copy Target Summary" aria-label="Copy Target Summary">📋</button>
             <button type="button" id="quotaTopPreviewBtn" class="secondary cf-apply-icon-btn" title="Open Clean Preview" aria-label="Open Clean Preview">📸</button>
             <button type="button" id="quotaFinalReportBtn" class="secondary cf-apply-icon-btn" title="Final Monthly Report (Hit / Not Hit)" aria-label="Final Monthly Report" style="border-color:rgba(214,190,122,0.55);color:#dfd09b;">🏆</button>
+            <button type="button" id="quotaTopPayslipBtn" class="secondary cf-apply-icon-btn admin-only-el" title="Partial / Final Incentive Payslip Preview" aria-label="Incentive Payslip Preview" style="border-color:rgba(214,190,122,0.55);color:#dfd09b;">🧾</button>
             <div id="quotaToolsWrap" style="position:relative;display:inline-block;margin-bottom:0;">
               <button type="button" id="quotaToolsMenuBtn" class="grid-menu-btn inv-tools-icon-btn" style="position:relative;" aria-expanded="false" aria-controls="quotaToolsMenu" title="Target &amp; Quota Tools" aria-label="Target &amp; Quota Tools">
                 <svg width="16" height="16" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
@@ -203,7 +206,10 @@
               <button type="button" class="inv-tool-btn" data-tool="repo" aria-expanded="false">REPO PRICING</button>
             </div>
           </div>
-          <div id="cashierHeaderActions" class="hidden"></div>
+          <div id="cashierHeaderActions" class="hidden">
+            <button type="button" id="cashierQuickSwapBtn" class="cashier-switch-btn" style="padding:5px 10px;min-height:32px;font-size:11.5px;border-color:rgba(214,190,122,0.5);" title="Suggest &amp; Submit Monday Stockswaps">🔄 Monday Swap</button>
+          </div>
+          <div id="cashierRepoHeaderActions" class="hidden"></div>
         </div>
         <div class="nav-kpis hidden" id="inventorySummaryGrid"></div>
       </div>
@@ -215,6 +221,7 @@
         <button type="button" class="tab" data-tab="receivables">RECEIVABLES</button>
         <button type="button" class="tab" data-tab="quotas">TARGET &amp; QUOTA</button>
         <button type="button" class="tab" data-tab="finance">FINANCE &amp; P&amp;L</button>
+        <button type="button" class="tab" data-tab="birBooks">🧾 BIR BOOKS &amp; TAX</button>
         <button type="button" class="tab" data-tab="websiteStock">WEBSITE STOCK</button>
         <button type="button" class="tab" data-tab="catalogs">CUSTOMER CATALOGS</button>
         <button type="button" class="tab" data-tab="activity">ACTIVITY LOG</button>
@@ -263,7 +270,7 @@
           <button type="button" id="invPriceSortBtn" class="secondary" style="padding:7px 10px;font-size:12px;">Price ↑</button>
         </div>
 
-        <div class="inv-date-pdf-wrap">
+        <div id="invDatePdfWrap" class="inv-date-pdf-wrap">
           <input type="date" id="inventoryReportDate" aria-label="Inventory as of date" title="Inventory as of date" />
           <div class="download-actions" aria-label="Download inventory report">
             <button type="button" id="inventoryPdfBtn" class="download-icon inv-dl-icon-only" title="Download inventory PDF" aria-label="Download inventory PDF">
@@ -310,25 +317,29 @@
       <div id="tool-stockswap" class="sub-panel hidden">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
           <div>
-            <h3 style="margin:0;">Stock Swap Suggestions (All Branches)</h3>
-            <p class="muted small" style="margin:3px 0 0;">Moves surplus units from well-stocked branches to branches with 0 stock or low stock.</p>
+            <h3 style="margin:0;">Stock Swap Suggestions &amp; Web AB Match</h3>
+            <p class="muted small" style="margin:3px 0 0;">Uses each branch's 30d/90d demand &amp; stock on hand—without sacrificing the transferring branch's own stock. Reconciled with live Web AB Stockswaps.</p>
           </div>
-          <button type="button" id="stockSwapPdfBtn" class="download-icon" title="Download Stock Swap Plan PDF" aria-label="Download Stock Swap Plan PDF">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path fill="#bd3b32" d="M4 2h11l5 5v15H4z"/>
-              <path fill="#fff" d="M14 2v6h6"/>
-              <text x="5.5" y="17" fill="#fff" font-size="6.5" font-family="Arial" font-weight="700">PDF</text>
-            </svg>
-            <span>PDF</span>
-          </button>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span id="adminSwapWindowNote" class="bir-badge-info">Monday Check...</span>
+            <button type="button" id="adminSwapPrintAllBtn" class="secondary btn-compact" title="Print Preview All Branches">🖨️ Print Preview</button>
+            <button type="button" id="stockSwapPdfBtn" class="download-icon" title="Download Stock Swap Plan PDF" aria-label="Download Stock Swap Plan PDF">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#bd3b32" d="M4 2h11l5 5v15H4z"/>
+                <path fill="#fff" d="M14 2v6h6"/>
+                <text x="5.5" y="17" fill="#fff" font-size="6.5" font-family="Arial" font-weight="700">PDF</text>
+              </svg>
+              <span>PDF</span>
+            </button>
+          </div>
         </div>
+        <div id="adminSwapRequestsPanel" class="sub-panel" style="margin-bottom:10px;padding:10px;border-color:rgba(214,190,122,0.35);"></div>
+        <div id="adminWebSwapsMirrorWrap" style="margin-bottom:12px;"></div>
         <div class="grid-3" style="margin-bottom:10px;">
           <div>
             <label for="swapTypeFilter">PRODUCT TYPE</label>
             <select id="swapTypeFilter">
               <option value="Cellphones">Cellphones</option>
-              <option value="Accessories">Accessories</option>
-              <option value="ALL">All Products</option>
             </select>
           </div>
           <div>
@@ -343,6 +354,8 @@
           <div>
             <label for="swapModeFilter">SWAP PRIORITY</label>
             <select id="swapModeFilter">
+              <option value="DEMAND_AND_ZERO">Demand + 0-Stock (Safe)</option>
+              <option value="DEMAND_ONLY">Proven Demand Shortages Only</option>
               <option value="ZERO_ONLY">0-Stock Fill Only</option>
               <option value="ALL_BALANCE">Include Low-Stock Balance</option>
             </select>
@@ -355,49 +368,6 @@
 
       <!-- Tool Panel: Restock / Supplier Reorder -->
       <div id="tool-restock" class="sub-panel restock-shell hidden">
-        <div class="sub-panel restock-section">
-          <div id="orderFundsToggle" class="restock-section-head">
-            <div class="restock-section-title">
-              <strong style="font-size:12px;letter-spacing:0.6px;color:var(--text);">ORDER FUNDS &amp; NET BUDGET</strong>
-              <span id="orderFundsMissingBadge" class="badge badge-danger hidden" style="font-size:10px;">1 due date missing</span>
-            </div>
-            <div class="restock-section-meta">
-              <strong id="orderFundsNetHeader" style="color:var(--gold-bright);font-size:13px;">Net ₱0.00</strong>
-              <span id="orderFundsCaret" class="restock-caret">+</span>
-            </div>
-          </div>
-
-          <div id="orderFundsBody" class="hidden" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border-soft);">
-            <div style="font-size:11px;font-weight:800;letter-spacing:0.6px;color:var(--muted);margin-bottom:8px;">AVAILABLE CASH</div>
-            <div class="grid-2" style="gap:10px;margin-bottom:12px;">
-              <div>
-                <label for="fundMetrobank">Cash in Bank — Metrobank</label>
-                <input type="text" inputmode="decimal" id="fundMetrobank" placeholder="0.00" />
-              </div>
-              <div>
-                <label for="fundMaribank">Cash in Bank — MariBank</label>
-                <input type="text" inputmode="decimal" id="fundMaribank" placeholder="0.00" />
-              </div>
-              <div>
-                <label for="fundGcash">GCash</label>
-                <input type="text" inputmode="decimal" id="fundGcash" placeholder="0.00" />
-              </div>
-            </div>
-
-            <div style="font-size:11px;font-weight:800;letter-spacing:0.6px;color:var(--muted);margin-bottom:4px;">UNDEPOSITED BRANCH SALES</div>
-            <p class="muted small" style="margin:0 0 8px;">Record each unbanked day by branch, sales date, and amount. Mark it deposited when banked: it moves into Metrobank and stops counting as undeposited cash.</p>
-            <div id="undepositedSalesList" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;"></div>
-            <button type="button" id="addUndepositedSaleBtn" class="secondary" style="padding:6px 12px;font-size:11.5px;margin-bottom:14px;">+ ADD BRANCH SALES DAY</button>
-
-            <div style="font-size:11px;font-weight:800;letter-spacing:0.6px;color:var(--muted);margin-bottom:8px;">LESS: BILLS &amp; OTHER DEDUCTIONS</div>
-            <div class="grid-3" style="gap:8px;margin-bottom:10px;" id="creditCardsBudgetGrid"></div>
-            <div id="otherDeductionsList" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;"></div>
-            <button type="button" id="addDeductionBtn" class="secondary" style="padding:6px 12px;font-size:11.5px;margin-bottom:12px;">+ ADD BILL / DEDUCTION</button>
-
-            <div class="summary-grid" id="budgetSummaryGrid"></div>
-          </div>
-        </div>
-
         <!-- Saved Orders Made, Pending Deliveries & Real-Time Variance Report -->
         <div class="sub-panel restock-section">
           <div id="savedOrdersToggle" class="restock-section-head">
@@ -408,10 +378,10 @@
             </div>
             <div class="restock-section-meta">
               <span id="savedOrdersSummaryHdr" class="small muted">Track pending orders, physical receipts &amp; AB Web deliveries</span>
-              <span id="savedOrdersCaret" class="restock-caret">−</span>
+              <span id="savedOrdersCaret" class="restock-caret">+</span>
             </div>
           </div>
-          <div id="savedOrdersBody" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border-soft);">
+          <div id="savedOrdersBody" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border-soft);">
             <div class="restock-po-toolbar">
               <div class="restock-tabs-row">
                 <button type="button" class="po-subview-btn active" data-poview="orders">ORDERS &amp; PENDING</button>
@@ -419,6 +389,7 @@
                 <button type="button" class="secondary po-subview-btn" data-poview="deliveries">AB WEB DELIVERIES (LIVE)</button>
               </div>
               <div class="restock-actions-row">
+                <button type="button" id="openPosOrderModalBtn" class="pos-entry-cta">🛒 POS ORDER (A&amp;K / ONLINE)</button>
                 <button type="button" id="logNewPendingOrderBtn">+ LOG PENDING ORDER</button>
                 <button type="button" id="pasteOrderBtn" class="secondary">PASTE EXCEL / TEXT</button>
                 <button type="button" id="syncAbDeliveriesBtn" class="secondary">SYNC &amp; MATCH AB WEB</button>
@@ -578,12 +549,71 @@
             </div>
             <div class="restock-budget-btns">
               <button type="button" id="buildRestockPlanBtn">BUILD PLAN</button>
+              <button type="button" id="autoSuggestRestockBtn" class="secondary" title="Load auto-suggested restock quantities based on low stock and branch demand">✨ AUTO-SUGGEST</button>
               <button type="button" id="previewRestockPlanBtn" class="secondary">PREVIEW / EXPORT</button>
+              <button type="button" id="copyRestockPlanBtn" class="secondary" title="Copy Reorder Request text to clipboard">📋 COPY</button>
               <button type="button" id="saveNewRestockOrderBtn" class="secondary" title="Save selected items as an order on the main screen to edit supplier-approved prices and quantities">SAVE ORDER</button>
             </div>
           </div>
         </div>
 
+        <div id="restockQuickPickCard" class="sub-panel restock-quick-card">
+          <div class="restock-quick-head">
+            <div>
+              <strong style="font-size:12px;letter-spacing:0.6px;color:var(--gold-bright);">⚡ QUICK CARD-CLICK RESTOCK</strong>
+              <div class="small muted" style="margin-top:2px;">Select supplier &amp; branch, then click any product card below (each click adds +1 pc).</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <label class="restock-check-chip" title="Automatically hide LDU, Repaired units, and 0-stock / 0-sales / 0-cost old models from clickable cards">
+                <input type="checkbox" id="restockHideOldToggle" checked />
+                <span>Hide Old / LDU / Repaired</span>
+              </label>
+              <label class="restock-check-chip" title="When checked, clicking product cards in Inventory below auto-adds them to Restock instead of opening the photo editor">
+                <input type="checkbox" id="restockQuickPickToggle" checked />
+                <span>Tap Cards to Add</span>
+              </label>
+            </div>
+          </div>
+          <div class="restock-quick-controls">
+            <div class="restock-quick-group">
+              <span class="restock-quick-label">PURCHASE FROM:</span>
+              <div class="restock-quick-pills" id="restockQuickSupplierBtns">
+                <button type="button" class="restock-quick-pill" data-supplier-mode="AB">AB Main</button>
+                <button type="button" class="restock-quick-pill" data-supplier-mode="AK">A&amp;K</button>
+                <button type="button" class="restock-quick-pill" data-supplier-mode="ONLINE">Online</button>
+                <button type="button" class="restock-quick-pill active" data-supplier-mode="LOWEST">Lowest Price</button>
+              </div>
+            </div>
+            <div class="restock-quick-group">
+              <span class="restock-quick-label">FOR BRANCH:</span>
+              <div class="restock-quick-pills" id="restockQuickBranchBtns">
+                <button type="button" class="restock-quick-pill active" data-branch-id="br-molave">Molave</button>
+                <button type="button" class="restock-quick-pill" data-branch-id="br-tambulig">Tambulig</button>
+                <button type="button" class="restock-quick-pill" data-branch-id="br-bonifacio">Bonifacio</button>
+              </div>
+            </div>
+          </div>
+          <div class="restock-quick-search-row">
+            <input type="search" id="restockQuickSearchInput" placeholder="Search product card to click &amp; add (e.g. Redmi A7 Pro, Hot 70)..." />
+            <span class="small muted">Showing all Active models (including 0-stock) • 1 click = +1 pc</span>
+          </div>
+          <div class="restock-quick-actions">
+            <div class="restock-quick-meta">
+              <span id="restockQuickSummary" class="small">0 items • 0 pcs • ₱0.00</span>
+              <span id="restockQuickStatus" class="small"></span>
+            </div>
+            <div class="restock-budget-btns">
+              <button type="button" id="quickRestockPreviewBtn">PREVIEW / EXPORT</button>
+              <button type="button" id="quickRestockCopyBtn" class="secondary">📋 COPY</button>
+              <button type="button" id="quickRestockSaveBtn" class="secondary">SAVE ORDER</button>
+              <button type="button" id="quickRestockPhaseoutBtn" class="danger" title="Mark all clicked/selected products below as Phaseout / Do Not Reorder so they stay hidden">🚫 PHASEOUT / HIDE</button>
+              <button type="button" id="quickRestockClearBtn" class="secondary">CLEAR</button>
+            </div>
+          </div>
+          <div id="restockQuickList" class="restock-quick-list hidden"></div>
+        </div>
+
+        <div id="restockAutoSuggestWrap" class="hidden">
         <div class="restock-toolbar-wrap">
           <div id="restockDraftSummary" class="restock-summary-strip small"></div>
           <div class="restock-filter-toolbar">
@@ -637,6 +667,7 @@
           </div>
         </div>
         <div id="reorderCardGrid" class="brand-grid"></div>
+        </div>
       </div>
 
       <!-- Tool Panel: Website vs 3-Supplier Cost Comparison & AB Supplier DP Sheet -->
@@ -821,46 +852,79 @@
       <div id="tool-repo" class="sub-panel hidden">
         <div id="repoToolMount">
           <div id="repoPricingPanel">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <div class="admin-only-el" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
               <div>
                 <h3 style="margin:0;color:var(--gold-bright);">Repo Units &amp; Resale Pricing</h3>
                 <p class="muted small" style="margin:2px 0 0;">Synced live from Web AB • Tap a brand or card to view units, Orig. Order #, &amp; resale income.</p>
               </div>
-              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                <div style="display:flex;gap:4px;align-items:center;">
-                  <input type="search" id="repoSearchInput" placeholder="Search model, acct #, customer..." style="width:185px;padding:5px 8px;font-size:12px;" />
-                  <button type="button" id="repoSearchBtn" class="secondary" style="padding:5px 9px;font-size:12px;" title="Search Repo Units">🔍</button>
-                </div>
-                <select id="repoViewMode" style="width:auto;padding:5px 9px;font-size:12px;" title="Switch Repo layout">
+            </div>
+
+            <div id="repoFilterBar" class="inv-filter-bar inv-compact-row">
+              <div class="inv-group-wrap">
+                <select id="repoViewMode" aria-label="Repo Grouping" title="Switch Repo layout">
                   <option value="brands" selected>Group by Brand</option>
-                  <option value="flat">Product Cards</option>
+                  <option value="flat">Flat List (No Grouping)</option>
                   <option value="table">Detailed Table</option>
                 </select>
-                <select id="repoScopeFilter" style="width:auto;padding:5px 9px;font-size:12px;">
+              </div>
+
+              <div class="inv-stockview-wrap">
+                <select id="repoConfirmFilter" aria-label="Repo Status View" title="Filter by Physical Status">
+                  <option value="ACTIVE_VIEW" selected>Available repos (In Inv. &amp; Review)</option>
+                  <option value="DEPOSITED_REPO">⏳ Deposited (Subject for Repo)</option>
+                  <option value="IN_INVENTORY">In Inventory only</option>
+                  <option value="UNREVIEWED">Untagged / New Review</option>
+                  <option value="DAMAGED">Damaged</option>
+                  <option value="SOLD">Sold</option>
+                  <option value="ALL">All repos, incl. sold/damaged</option>
+                </select>
+              </div>
+
+              <div id="repoCatalogFilters" class="inv-cashier-filters" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <select id="repoPriceRange" style="width:auto;padding:7px 10px;font-size:12px;">
+                  <option value="ALL">All Prices</option>
+                  <option value="0-5000">Under ₱5,000</option>
+                  <option value="5000-8000">₱5,000 – ₱8,000</option>
+                  <option value="8000-12000">₱8,000 – ₱12,000</option>
+                  <option value="12000-18000">₱12,000 – ₱18,000</option>
+                  <option value="18000-9999999">₱18,000+</option>
+                </select>
+                <select id="repoRamRom" style="width:auto;padding:7px 10px;font-size:12px;">
+                  <option value="ALL">All RAM/ROM</option>
+                </select>
+                <select id="repoScopeFilter" style="width:auto;padding:7px 10px;font-size:12px;">
+                  <option value="ALL_ACTIVE" selected>All Dates</option>
                   <option value="THIS_MONTH">This Month</option>
-                  <option value="ALL_ACTIVE" selected>All Repos</option>
                   <option value="MONTH">Pick Month...</option>
                 </select>
-                <input type="month" id="repoMonthInput" class="hidden" style="width:auto;padding:4px 7px;font-size:12px;" />
-                <select id="repoConfirmFilter" style="width:auto;padding:5px 9px;font-size:12px;" title="Filter by Physical Status">
-                  <option value="ACTIVE_VIEW" selected>📦 In Inv. &amp; 🆕 Review</option>
-                  <option value="IN_INVENTORY">📦 In Inventory Only</option>
-                  <option value="UNREVIEWED">🆕 Untagged / New Review</option>
-                  <option value="DAMAGED">⚠️ Damaged</option>
-                  <option value="SOLD">✅ Sold</option>
-                  <option value="ALL">All Statuses</option>
-                </select>
-                <button type="button" id="markRestSoldBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:var(--green);color:var(--green);font-weight:700;" title="Mark every remaining untagged repo in this view as Sold">✅ Mark Rest as Sold</button>
-                <input type="date" id="repoReportDate" aria-label="Repo report as of date" title="Repo PDF as of date" style="width:auto;padding:4px 6px;font-size:11.5px;min-height:30px;" />
-                <button type="button" id="downloadRepoDailyPdfBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:#bd3b32;color:#fca5a5;font-weight:700;" title="Download REPO UNITS Daily Inventory PDF (clearly marked Pre-Owned / Not Brand New)">🏷️ Repo Inv. PDF</button>
-                <button type="button" id="repoQrStickersBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:rgba(214,190,122,0.55);color:#dfd09b;font-weight:700;" title="Print unique QR stickers with Orig. Inst. Order # for Repo &amp; Deposited units">🏷️ QR Stickers</button>
-                <button type="button" id="repoQrScanBtn" class="secondary" style="padding:5px 10px;font-size:12px;border-color:rgba(52,211,153,0.55);color:#86efac;font-weight:700;" title="Scan Repo QR stickers to verify units on hand or mark Sold">📷 Scan Count</button>
+                <input type="month" id="repoMonthInput" class="hidden" style="width:auto;padding:6px 8px;font-size:12px;" />
+                <input type="search" id="repoSearchInput" placeholder="Search model, acct #..." style="width:155px;padding:7px 9px;font-size:12px;" />
+                <button type="button" id="repoSearchBtn" class="secondary" style="padding:7px 9px;font-size:12px;" title="Search Repo Units">🔍</button>
+                <button type="button" id="repoPriceSortBtn" class="secondary" style="padding:7px 10px;font-size:12px;">Price ↑</button>
+              </div>
+
+              <div id="repoDatePdfWrap" class="inv-date-pdf-wrap">
+                <input type="date" id="repoReportDate" aria-label="Repo report as of date" title="Repo PDF as of date" />
+                <div class="download-actions" aria-label="Repo tools &amp; PDF">
+                  <button type="button" id="downloadRepoDailyPdfBtn" class="download-icon inv-dl-icon-only" title="Repo Inv. PDF — Daily Pre-Owned Inventory (Not Brand New)" aria-label="Repo Inv. PDF">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path fill="#bd3b32" d="M4 2h11l5 5v15H4z"/>
+                      <path fill="#fff" d="M14 2v6h6"/>
+                    </svg>
+                  </button>
+                  <button type="button" id="repoQrStickersBtn" class="secondary cf-apply-icon-btn" title="Print unique QR stickers with Orig. Inst. Order # for Repo &amp; Deposited units" aria-label="Print Repo QR Stickers" style="border-color:rgba(214,190,122,0.5);color:#dfd09b;">🏷️</button>
+                  <button type="button" id="repoQrScanBtn" class="secondary cf-apply-icon-btn" title="Scan Repo QR stickers to verify units on hand or mark Sold" aria-label="Repo QR Scan Count" style="border-color:rgba(52,211,153,0.5);color:#86efac;">📷</button>
+                </div>
               </div>
             </div>
-            <div id="repoPricingSummary" class="repo-chip-bar" style="margin-bottom:10px;"></div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+              <div id="repoPricingSummary" class="repo-chip-bar" style="flex:1;"></div>
+              <button type="button" id="markRestSoldBtn" class="secondary" style="padding:5px 10px;font-size:11.5px;min-height:0;border-color:var(--green);color:var(--green);font-weight:700;" title="Mark every remaining untagged repo in this view as Sold">✅ Mark Rest as Sold</button>
+            </div>
             <div id="repoBrandGrid" class="brand-grid"></div>
             <div id="repoTableWrap" class="table-wrap hidden">
-              <table class="data-table" id="repoPricingTable">
+              <table class="data-table no-sticky-col" id="repoPricingTable">
                 <thead>
                   <tr>
                     <th title="Tag units still in showcase or damaged; mark the rest as Sold">Showcase Status</th>
@@ -928,6 +992,7 @@
           <button type="button" class="secondary" id="bulkToAccessoriesBtn">Move to Accessories</button>
           <input type="text" id="bulkBrandInput" placeholder="New Brand name..." style="width:140px;padding:6px 8px;font-size:12px;" />
           <button type="button" id="bulkSetBrandBtn">Set Brand</button>
+          <button type="button" class="danger" id="bulkPhaseoutBtn" title="Mark checked products as Phaseout / Do Not Reorder so they stay hidden">🚫 Phaseout / Hide</button>
           <button type="button" class="secondary" id="bulkClearBtn">Clear</button>
         </div>
       </div>
@@ -1364,10 +1429,12 @@
 
         <div class="sales-controls-bar cf-controls-bar">
           <input type="hidden" id="cfMonthInput" />
-          <div class="cf-ctrl-days" title="Date Range (click to pick from calendar)">
+          <div class="cf-ctrl-days" title="Date Range (click arrows to step day by day or pick from calendar)">
+            <button type="button" id="cfPrevDayBtn" class="secondary cf-day-nav-btn" title="Previous Day" aria-label="Previous Day">◀</button>
             <input type="date" id="cfStart" aria-label="Start Date" title="Start Date" style="width:auto;padding:3px 6px;font-size:11px;min-height:0;cursor:pointer;" />
             <span class="muted" style="font-size:11px;">–</span>
             <input type="date" id="cfEnd" aria-label="End Date" title="End Date" style="width:auto;padding:3px 6px;font-size:11px;min-height:0;cursor:pointer;" />
+            <button type="button" id="cfNextDayBtn" class="secondary cf-day-nav-btn" title="Next Day" aria-label="Next Day">▶</button>
           </div>
           <button type="button" id="cfOnlineAdjBtn" class="secondary" style="padding:3px 8px;font-size:11px;min-height:0;white-space:nowrap;" title="Adjust Online Payments (e.g., GCash downpayment not visible on franchise portal)">+ Online Adj.</button>
         </div>
@@ -1487,11 +1554,16 @@
           <code>Initial Quota (1st-Day Active Scheduled Dues) − 1-Mo. Repo Deduction</code><br />
           <span class="muted">• <strong>Collections to Hit Target:</strong> <code>Cash Collections + 2.5% On-Time Rebates</code> (Penalties excluded).<br />• <strong>Repos:</strong> Only 1 month's amortization of same-month repo'd units is deducted from the target.</span>
           <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border-soft);">
-            <strong>CI Commission / Incentives (Uncapped — Paid on Actual Cash Collected):</strong><br />
+            <strong>Branch Incentive Pool (Uncapped — Paid on Actual Cash Collected):</strong><br />
             • Final Target Quota Hit + Maximum Release = <code>Actual Cash Collected × 0.50%</code><br />
             • Final Target Quota Hit + Minimum Release = <code>Actual Cash Collected × 0.35%</code><br />
             • Target Quota Not Hit OR Minimum Release Not Hit = <code>No Incentives</code><br />
-            <span class="muted">If a branch has <strong>2 Credit Investigators</strong>, the earned commission is divided equally (÷ 2).</span>
+            <div style="margin-top:6px;">
+              <strong>Incentive Sharing (Memo 0125-110926, eff. Nov 1, 2026):</strong><br />
+              • <strong>Collection Quota Hit:</strong> <code>Collector 70%</code> (÷ CIs) • <code>Manager 15%</code> • <code>Supervisor 10%</code> • <code>Cashier 5%</code><br />
+              • <strong>Below ₱30,000 Collectibles (100 Accts):</strong> <code>Collector 75%</code> • <code>Manager 15%</code> • <code>Cashier 5%</code> • <code>Supervisor 5%</code><br />
+              <span class="muted">Note: If a branch has no Branch Manager or only one Cashier without a partner, the combined <strong>20%</strong> (Manager 15% + Cashier 5%) is retained and allocated accordingly.</span>
+            </div>
           </div>
         </div>
 
@@ -1504,6 +1576,53 @@
             <div id="quotaKpiGrid" style="display:none;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px;margin-top:8px;"></div>
           </div>
           <div id="quotaBranchCards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;"></div>
+
+          <div id="below30kSharingPanel" class="sub-panel" style="margin-top:12px;padding:10px 12px;">
+            <button type="button" id="below30kToggleBtn" class="secondary" style="width:100%;display:flex;justify-content:space-between;align-items:center;padding:6px 10px;font-size:12px;text-align:left;font-weight:700;">
+              <span>🏅 Per-100 Accounts (&lt; ₱30,000) Summary, Sharing &amp; Incentive Payslip — Memo 0125-110926 (75/15/5/5)</span>
+              <span id="below30kCaret" style="font-weight:700;">+</span>
+            </button>
+            <div id="below30kBody" class="hidden" style="margin-top:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
+                  <div id="b30kBranchWrap">
+                    <label class="small muted" for="b30kBranchSel">BRANCH</label>
+                    <select id="b30kBranchSel" style="padding:6px 8px;font-size:12px;">
+                      <option value="ALL">All Branches</option>
+                      <option value="br-molave">Molave</option>
+                      <option value="br-tambulig">Tambulig</option>
+                      <option value="br-bonifacio">Bonifacio</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="small muted" for="b30kFilterSel">FILTER</label>
+                    <select id="b30kFilterSel" style="padding:6px 8px;font-size:12px;">
+                      <option value="TO_CLAIM">To Claim Only</option>
+                      <option value="ALL">All 100-Acct Groups</option>
+                    </select>
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                  <label class="admin-only-el" style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:#cbd5e1;cursor:pointer;margin-right:4px;">
+                    <input type="checkbox" id="b30kNoMgrChk" style="margin:0;cursor:pointer;" />
+                    No Branch Mgr / Solo Cashier (20% combined)
+                  </label>
+                  <button type="button" id="b30kOpenPayslipBtn" class="admin-only-el" style="padding:6px 11px;font-size:11.5px;font-weight:800;min-height:0;">🧾 Prepare Incentive Payslip</button>
+                  <button type="button" id="b30kCopyBtn" class="secondary admin-only-el" style="padding:6px 10px;font-size:11.5px;min-height:0;">📋 Copy Summary</button>
+                </div>
+              </div>
+
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;padding:8px 10px;border:1px solid #243040;border-radius:8px;background:#0d1218;font-size:11.5px;">
+                <div><strong style="color:#d6be7a;">Fixed Memo 0122-091726 Rates:</strong> &lt;₱30k <strong>₱1,000</strong> • &lt;₱20k <strong>₱1,500</strong> • &lt;₱10k <strong>₱2,000</strong> • &lt;₱5k <strong>₱1,000</strong> • Zero: <strong>Bugas</strong></div>
+                <span id="b30kSyncSourcePill" class="small muted">Syncing...</span>
+              </div>
+
+              <div id="b30kBranchSummaryGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-bottom:10px;"></div>
+              <div id="b30kResultGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:10px;"></div>
+
+              <div id="b30kCardGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;"></div>
+            </div>
+          </div>
         </div>
         <div id="quotaSubViewSummary" class="hidden"></div>
         <div id="quotaSubViewCalls" class="hidden">
@@ -1544,6 +1663,31 @@
           </div>
         </div>
         <div class="summary-grid" id="receivablesKpiGrid" style="grid-template-columns:repeat(4,minmax(0,1fr));"></div>
+      </div>
+
+      <div class="sub-panel" id="receivablesYearlyPanel">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <h3 style="margin:0;">📅 Yearly Installment Orders (Total • Fully Paid • Still Outstanding)</h3>
+            <p class="muted small" style="margin:3px 0 0;">Complete historical &amp; active installment contracts grouped by release year (respects Branch filter above).</p>
+          </div>
+          <span class="badge badge-info" id="receivablesYearlySummaryBadge">Loading years...</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="receivablesYearlyTable">
+            <thead>
+              <tr>
+                <th>Year</th>
+                <th>Total Installment Orders</th>
+                <th>Fully Paid</th>
+                <th>Still Outstanding</th>
+                <th>Repo / Canceled</th>
+                <th>Outstanding Balance</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
       </div>
 
       <div class="sub-panel" id="receivablesAgingPanel">
@@ -1755,9 +1899,15 @@
         </div>
 
         <div class="sub-panel">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-            <h3 style="margin:0;">Expenses by Category &amp; Prior-Period Variance</h3>
-            <span class="small muted">Click any row to inspect vouchers</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <div>
+              <h3 style="margin:0;">Expenses by Category &amp; Prior-Period Variance</h3>
+              <span id="finExpReceiptBadge" class="small muted">Click any row to inspect vouchers &amp; upload receipts</span>
+            </div>
+            <div class="pos-seg-tabs" id="finExpGroupModeTabs" style="display:inline-flex;gap:4px;background:rgba(255,255,255,0.04);padding:3px;border-radius:8px;border:1px solid var(--border-soft);">
+              <button type="button" class="pos-pill active" data-expgrp="smart" style="min-height:28px;padding:4px 10px;font-size:11.5px;">✨ Smart Categories</button>
+              <button type="button" class="pos-pill" data-expgrp="raw" style="min-height:28px;padding:4px 10px;font-size:11.5px;">Raw Web AB Types</button>
+            </div>
           </div>
           <div class="table-wrap">
             <table class="data-table" id="financeExpenseTypeTable">
@@ -1768,6 +1918,7 @@
                   <th>Tambulig</th>
                   <th>Bonifacio</th>
                   <th>Total</th>
+                  <th>Receipts</th>
                   <th>Prior Period</th>
                   <th>Change / % GP</th>
                 </tr>
@@ -1799,16 +1950,28 @@
         </div>
 
         <div class="sub-panel">
-          <h3>Recent Branch Expenses</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <h3 style="margin:0;">Recent Branch Expenses &amp; Receipts</h3>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <select id="finExpFilterSelect" style="min-height:30px;padding:3px 8px;font-size:11.5px;">
+                <option value="all">All Vouchers</option>
+                <option value="missing_receipt">⚠ Missing Receipt Only</option>
+                <option value="has_receipt">✓ Has Receipt Photo</option>
+              </select>
+              <input type="text" id="finExpSearchInput" placeholder="Search particular/type..." style="min-height:30px;padding:3px 8px;font-size:11.5px;width:150px;" />
+              <button type="button" id="finAddExpReceiptBtn" class="gold-btn" style="min-height:30px;padding:4px 10px;font-size:11.5px;">📸 + Add Receipt</button>
+            </div>
+          </div>
           <div class="table-wrap">
             <table class="data-table" id="financeExpensesTable">
               <thead>
                 <tr>
                   <th>Date</th>
                   <th>Branch</th>
-                  <th>Type</th>
+                  <th>Category</th>
                   <th>Particular</th>
                   <th>Amount</th>
+                  <th>Receipt</th>
                 </tr>
               </thead>
               <tbody></tbody>
@@ -1912,6 +2075,7 @@
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <p class="muted small" id="catalogBranchMeta" style="margin:0;"></p>
           <div class="admin-only-el" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button type="button" id="toggleBranchContactsBtn" class="secondary" style="padding:5px 10px;border-radius:7px;font-size:11px;border:1px solid rgba(52,211,153,0.45);color:#86efac;background:rgba(16,185,129,0.12);" title="Set branch mobile numbers &amp; Messenger links for Call, SMS, and Messenger inquiry buttons">📞 Branch Contacts</button>
             <button type="button" id="addPreOrderBtn" style="padding:5px 10px;border-radius:7px;font-size:11px;background:#3b0764;color:#f3e8ff;border:1px solid #a855f7;" title="Add a Pre-Order unit (Brand, Model, Pictures) to customer catalogs">+ Pre-Order Unit</button>
             <button type="button" class="publish-github-btn" style="padding:5px 10px;border-radius:7px;font-size:11px;" title="Upload new photos &amp; catalog edits to your online branch catalogs">☁️ Save Photos to Online Website</button>
             <a href="https://ab-gadgetz.github.io/molave/" target="_blank" class="secondary" style="padding:4px 9px;border-radius:7px;font-size:11px;text-decoration:none;border:1px solid var(--border-soft);color:var(--gold-bright);">Molave Live ↗</a>
@@ -1921,6 +2085,7 @@
         </div>
         <div id="publishCatalogMsg" class="status-msg"></div>
       </div>
+      <div id="branchContactsPanel" class="sub-panel hidden" style="margin-bottom:12px;border-color:rgba(52,211,153,0.45);"></div>
       <div id="preOrderUnitsPanel" class="sub-panel hidden" style="margin-bottom:12px;border-color:rgba(168,85,247,0.45);"></div>
       <div id="catBrandStrip" class="shopee-brand-strip hidden"></div>
       <div id="catalogBrandGrid" class="brand-grid"></div>
@@ -1977,6 +2142,63 @@
         <div class="table-wrap">
           <table class="data-table" id="activityTable">
             <thead></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="stockDeductionAuditPanel" class="sub-panel admin-only-el" style="margin-top:14px;border-color:rgba(239,68,68,0.45);">
+        <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+          <div>
+            <h3 style="margin:0;color:#fca5a5;">🛡️ Inventory Deduction Control &amp; Audit (Damaged / Free / Replacement)</h3>
+            <p class="muted small" style="margin:3px 0 0;">Tracks all Web AB stock-card deductions (<code>DAMAGE</code>, <code>FREE</code>, <code>REPLACEMENT</code>, <code>STOCK UPDATE</code>) with no owner approval in Web AB. Review, Approve, or Flag/Charge shortages here.</p>
+          </div>
+          <label class="restock-check-chip" style="margin:0;">
+            <input type="checkbox" id="dedAuditAllDatesChk" checked />
+            <span>All Synced Dates</span>
+          </label>
+        </div>
+        <div class="summary-grid" id="deductionAuditKpiGrid" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:10px;"></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+          <select id="dedAuditRiskFilter" style="width:auto;min-height:34px;font-size:12px;">
+            <option value="HIGH_VALUE">High-Value Only (Cellphones + Acc ≥ ₱300)</option>
+            <option value="CELLPHONES">Cellphones Only</option>
+            <option value="ALL">All Items (incl. Freebies/Low-Cost)</option>
+          </select>
+          <select id="dedAuditTypeFilter" style="width:auto;min-height:34px;font-size:12px;">
+            <option value="ALL">All Deduction Types</option>
+            <option value="DAMAGE">DAMAGE</option>
+            <option value="FREE">FREE</option>
+            <option value="REPLACEMENT">REPLACEMENT</option>
+            <option value="STOCK UPDATE">STOCK UPDATE (-)</option>
+          </select>
+          <select id="dedAuditStatusFilter" style="width:auto;min-height:34px;font-size:12px;">
+            <option value="ALL">All Review Statuses</option>
+            <option value="PENDING">⏳ Pending Approval</option>
+            <option value="APPROVED">✓ Approved</option>
+            <option value="FLAGGED">🚨 Flagged / Charge Branch</option>
+          </select>
+          <select id="dedAuditBranchFilter" style="width:auto;min-height:34px;font-size:12px;">
+            <option value="ALL">All Branches</option>
+            <option value="br-molave">Molave</option>
+            <option value="br-tambulig">Tambulig</option>
+            <option value="br-bonifacio">Bonifacio</option>
+          </select>
+        </div>
+        <div class="table-wrap" style="max-height:420px;overflow-y:auto;">
+          <table class="data-table" id="deductionAuditTable">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Branch</th>
+                <th>Type</th>
+                <th>Item &amp; SRP Value</th>
+                <th>Qty Out</th>
+                <th>Web AB Remarks</th>
+                <th>Owner Control Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
             <tbody></tbody>
           </table>
         </div>
@@ -2051,6 +2273,327 @@
     <!-- TAB 9: REPO UNITS (DEDICATED CASHIER & STAFF TRIAGE TAB) -->
     <section id="tab-repos" class="tab-panel card">
       <div class="sub-panel" id="repoTabMount"></div>
+    </section>
+
+    <!-- TAB 9B: CASHIER MONDAY STOCKSWAP SUGGESTIONS & REQUESTS -->
+    <section id="tab-stockswap" class="tab-panel card">
+      <div class="bir-header-row">
+        <div>
+          <h2 style="margin:0;">🔄 Branch Stockswaps</h2>
+          <p class="muted small" id="cashierSwapBranchSub" style="margin:4px 0 0;"></p>
+        </div>
+        <div class="bir-controls-bar">
+          <button type="button" id="cashierSwapRefreshBtn" class="secondary">🔄 Refresh</button>
+        </div>
+      </div>
+
+      <div id="cashierSwapMondayBanner" class="sub-panel" style="margin-top:10px;padding:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;"></div>
+
+      <div id="cashierSwapSuggestionsCard" class="sub-panel hidden" style="margin-top:12px;padding:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <h3 style="margin:0;">Stockswap Suggestions</h3>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button type="button" id="cashierSwapPrintAllBtn" class="secondary btn-compact" title="Print Preview">🖨️ Print Preview</button>
+            <button type="button" id="cashierSwapSelectAllBtn" class="secondary btn-compact">☑ Select All</button>
+            <button type="button" id="cashierSwapClearBtn" class="secondary btn-compact">Clear</button>
+          </div>
+        </div>
+        <div id="cashierSwapSuggestionsList"></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--border-soft);">
+          <input type="text" id="cashierSwapNoteInput" placeholder="Optional note" style="flex:1;min-width:210px;" />
+          <button type="button" id="cashierSubmitSwapsBtn" style="min-height:40px;font-weight:800;">📤 Submit Selected Stockswaps</button>
+        </div>
+      </div>
+
+      <div id="cashierSwapActionMsg" class="status-msg" style="margin-top:8px;"></div>
+    </section>
+
+    <!-- TAB 10: ONLINE BIR BOOKS, OR PHOTO UPLOADS & SALES RECONCILIATION -->
+    <section id="tab-birBooks" class="tab-panel card">
+      <div class="bir-header-row">
+        <div>
+          <h2 style="margin:0;">🧾 BIR Books, OR Photos &amp; Sales Reconciliation</h2>
+          <p class="muted small" style="margin:4px 0 0;">Upload OR / Invoice pictures, log monthly Cash Receipts &amp; Disbursements Book totals, and reconcile which Web AB sales already have an OR vs. Pending OR for future issuance.</p>
+        </div>
+        <div class="bir-controls-bar">
+          <div class="field-group admin-only-el">
+            <label for="birBranchFilter">Branch</label>
+            <select id="birBranchFilter">
+              <option value="">All Branches (Consolidated)</option>
+              <option value="br-molave">Molave</option>
+              <option value="br-tambulig">Tambulig</option>
+              <option value="br-bonifacio">Bonifacio</option>
+            </select>
+          </div>
+          <div class="field-group admin-only-el">
+            <label for="birPeriodMode">Period</label>
+            <select id="birPeriodMode">
+              <option value="month" selected>Monthly</option>
+              <option value="Q1">Q1 (Jan–Mar)</option>
+              <option value="Q2">Q2 (Apr–Jun)</option>
+              <option value="Q3">Q3 (Jul–Sep)</option>
+              <option value="Q4">Q4 (Oct–Dec)</option>
+              <option value="year">Full Year (Jan–Dec)</option>
+            </select>
+          </div>
+          <div class="field-group" id="birMonthPickerWrap">
+            <label for="birMonthInput">Month</label>
+            <input type="month" id="birMonthInput" />
+          </div>
+          <div class="field-group hidden" id="birYearPickerWrap">
+            <label for="birYearSelect">Year</label>
+            <select id="birYearSelect">
+              <option value="2025">2025</option>
+              <option value="2026" selected>2026</option>
+              <option value="2027">2027</option>
+            </select>
+          </div>
+          <button type="button" id="birRefreshBtn" class="secondary">🔄 Sync Books &amp; Sales</button>
+        </div>
+      </div>
+
+      <div id="birSummaryKpis" class="summary-grid" style="margin-top:12px;"></div>
+
+      <div id="birSubNav" class="bir-subnav" role="tablist">
+        <button type="button" class="bir-sub-btn active" data-birview="orMatch">1. 🧾 Sales vs. OR Reconciliation</button>
+        <button type="button" class="bir-sub-btn" data-birview="disbursements">2. 💸 Disbursements &amp; Receipts</button>
+        <button type="button" class="bir-sub-btn" data-birview="booksTotals">3. 📒 Monthly Books Totals</button>
+        <button type="button" class="bir-sub-btn admin-only-el" data-birview="taxEstimator">4. 📊 Tax Estimator (2551Q / 1701Q)</button>
+      </div>
+
+      <div id="birPaneOrMatch" class="bir-pane">
+        <div class="sub-panel">
+          <div class="bir-pane-head">
+            <div>
+              <h3 style="margin:0;">Web AB Sales vs. Issued OR / Sales Invoice Queue</h3>
+              <p class="muted small" style="margin:3px 0 0;">Attach uploaded OR # &amp; photo to matched Cash Sales or Installment DP/Collections so you can clearly track <strong>OR Recorded</strong> vs. <strong>Pending OR (Review / Issue Future OR)</strong>.</p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <select id="birOrQueueFilter" style="min-height:34px;">
+                <option value="all">All Sales (Pending + Recorded)</option>
+                <option value="pending">⚠ Pending OR Only (Needs Review)</option>
+                <option value="recorded">✓ OR Recorded Only</option>
+              </select>
+              <select id="birOrSourceFilter" style="min-height:34px;">
+                <option value="all">All Sale Types</option>
+                <option value="cash">Cash Sales Only</option>
+                <option value="dp">Installment Downpayments</option>
+                <option value="coll">Installment Collections</option>
+              </select>
+              <button type="button" id="birAddStandaloneOrBtn" class="gold-btn" style="min-height:34px;padding:6px 12px;">+ Upload Standalone OR</button>
+            </div>
+          </div>
+          <div id="birStatusBanner" class="status-msg" style="margin-top:8px;"></div>
+          <div class="table-wrap" style="margin-top:10px;max-height:480px;overflow:auto;">
+            <table id="birOrReconcileTable">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Branch</th>
+                  <th>Type &amp; Ref #</th>
+                  <th>Details / Customer</th>
+                  <th class="num">System Amount</th>
+                  <th>BIR OR Status &amp; #</th>
+                  <th>OR Photo</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+
+          <div id="birStandaloneWrap" class="hidden" style="margin-top:14px;">
+            <h4 style="margin:0 0 6px;color:var(--gold-bright);">Standalone / Walk-In OR Entries (Not Linked to a Web AB Order #)</h4>
+            <div class="table-wrap">
+              <table id="birStandaloneOrTable">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Branch</th>
+                    <th>OR / SI #</th>
+                    <th>Customer / Description</th>
+                    <th class="num">Amount</th>
+                    <th>OR Photo</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="birPaneDisbursements" class="bir-pane hidden">
+        <div class="sub-panel">
+          <div class="bir-pane-head">
+            <div>
+              <h3 style="margin:0;">Cash Disbursements Book &amp; Expense Receipt Photos</h3>
+              <p class="muted small" style="margin:3px 0 0;">Record supplier purchases &amp; store expenses with <strong>Supplier Name, TIN &amp; Receipt Picture</strong> (automatically synced to Owner Finance &amp; BIR Tax Estimator).</p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <select id="birDisbFilterSelect" style="min-height:34px;">
+                <option value="all">All (Missing + Uploaded)</option>
+                <option value="missing">⚠ Missing Receipt (Web AB Queue)</option>
+                <option value="uploaded">✓ Uploaded Receipts Only</option>
+              </select>
+              <button type="button" id="birAddDisbBtn" class="gold-btn" style="min-height:34px;padding:6px 12px;">+ Add Disbursement &amp; Receipt Photo</button>
+            </div>
+          </div>
+          <div id="birDisbSummaryLine" class="muted small" style="margin:8px 0;"></div>
+          <div class="table-wrap" style="margin-top:8px;max-height:460px;overflow:auto;">
+            <table id="birDisbTable">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Branch</th>
+                  <th>Category</th>
+                  <th>SI / OR #</th>
+                  <th>Supplier Name &amp; TIN</th>
+                  <th class="num">Amount</th>
+                  <th>Receipt Photo &amp; TIN Check</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="birPaneBooksTotals" class="bir-pane hidden">
+        <div class="sub-panel">
+          <h3 style="margin:0 0 4px;">📒 Monthly BIR Books of Accounts Totals Submission</h3>
+          <p class="muted small" style="margin:0 0 12px;">Enter the physical columnar Cash Receipts &amp; Cash Disbursements Book totals for <strong id="birBooksTargetLabel">Branch • Month</strong>, attach photos of your written book/register summary pages, and submit to the Owner for archive &amp; future review.</p>
+
+          <form id="birBooksTotalsForm" class="bir-books-form">
+            <div class="bir-books-grid">
+              <div class="bir-book-card">
+                <h4>1. Cash Receipts Book (Sales / ORs)</h4>
+                <div class="bir-field-grid">
+                  <label>OR / SI Series From
+                    <input type="text" id="birBookOrFrom" placeholder="e.g. 000101" />
+                  </label>
+                  <label>OR / SI Series To
+                    <input type="text" id="birBookOrTo" placeholder="e.g. 000168" />
+                  </label>
+                  <label>Cash Receipts Book Total (₱)
+                    <input type="number" step="0.01" id="birBookReceiptsTotal" placeholder="0.00" />
+                  </label>
+                  <label>OR Recorded Match (System Ref ₱)
+                    <input type="text" id="birBookMatchedRef" readonly style="opacity:0.75;" />
+                  </label>
+                </div>
+                <div style="margin-top:10px;">
+                  <label class="small" style="display:block;font-weight:700;margin-bottom:4px;">📸 Cash Receipts Book Page / Summary Photo</label>
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <input type="file" id="birBookReceiptsPhotoInput" accept="image/*" style="max-width:250px;" />
+                    <span id="birBookReceiptsPhotoBadge" class="muted small">No photo attached</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="bir-book-card">
+                <h4>2. Cash Disbursements Book (Purchases &amp; OpEx)</h4>
+                <div class="bir-field-grid">
+                  <label>Purchases / COGS Total (₱)
+                    <input type="number" step="0.01" id="birBookPurchasesTotal" placeholder="0.00" />
+                  </label>
+                  <label>Operating Expenses Total (₱)
+                    <input type="number" step="0.01" id="birBookOpexTotal" placeholder="0.00" />
+                  </label>
+                  <label>Total Cash Disbursements Book (₱)
+                    <input type="number" step="0.01" id="birBookDisbTotal" placeholder="0.00" />
+                  </label>
+                  <label>General Ledger / Journal Notes
+                    <input type="text" id="birBookNotes" placeholder="Optional remarks / pending OR notes" />
+                  </label>
+                </div>
+                <div style="margin-top:10px;">
+                  <label class="small" style="display:block;font-weight:700;margin-bottom:4px;">📸 Cash Disbursements Book Page Photo</label>
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <input type="file" id="birBookDisbPhotoInput" accept="image/*" style="max-width:250px;" />
+                    <span id="birBookDisbPhotoBadge" class="muted small">No photo attached</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px;">
+              <button type="button" id="birAutoFillBookBtn" class="secondary">✨ Auto-Fill From Logged ORs &amp; Disbursements</button>
+              <button type="submit" id="birSubmitBookBtn" class="gold-btn">📤 Save &amp; Submit Monthly Books to Owner</button>
+              <span id="birBookSubmitStatus" class="muted small"></span>
+            </div>
+          </form>
+
+          <div style="margin-top:18px;">
+            <h4 style="margin:0 0 8px;">Branch Monthly Submissions Archive (Molave · Tambulig · Bonifacio)</h4>
+            <div class="table-wrap">
+              <table id="birBooksArchiveTable">
+                <thead>
+                  <tr>
+                    <th>Month</th>
+                    <th>Branch</th>
+                    <th>OR Series Used</th>
+                    <th class="num">Receipts Book</th>
+                    <th class="num">Disbursements Book</th>
+                    <th class="num">ORs / Disb Photos</th>
+                    <th>Book Pages</th>
+                    <th>Status</th>
+                    <th class="admin-only-el">Owner Action</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="birPaneTaxEstimator" class="bir-pane hidden admin-only-el">
+        <div class="sub-panel">
+          <div class="bir-pane-head">
+            <div>
+              <h3 style="margin:0;">📊 Non-VAT Consolidated Tax Estimator (2551Q + 1701Q / 1701)</h3>
+              <p class="muted small" style="margin:3px 0 0;">Prepares Molave + Tambulig + Bonifacio for switching to <strong>Itemized Deductions in Q1 2027</strong> under TRAIN Graduated Tax + 3% Percentage Tax.</p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <label class="small" style="display:inline-flex;align-items:center;gap:6px;">Sales Basis:
+                <select id="birTaxBasisSelect" style="min-height:34px;">
+                  <option value="cashInflow">Cash Receipts &amp; Collections (100% System Inflow)</option>
+                  <option value="accrualNoInt">Total Cash + Installment SRP Sales (Excl. Future Int)</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div class="bir-compliance-note">
+            <strong>BIR Tax Integrity Notice:</strong> Tax estimates below are ALWAYS computed on <strong>100% of actual consolidated system gross sales</strong> (never excluding Pending-OR sales). Use the OR Matching queue separately to track issued vs. unissued ORs for review &amp; catch-up issuance.
+          </div>
+
+          <div id="birTaxCardsGrid" class="bir-tax-cards" style="margin-top:12px;"></div>
+
+          <div class="table-wrap" style="margin-top:14px;">
+            <table id="birTaxCompareTable">
+              <thead>
+                <tr>
+                  <th>BIR Tax Regime Option</th>
+                  <th class="num">100% Gross Base</th>
+                  <th class="num">Deductions Allowed</th>
+                  <th class="num">Taxable Net Income</th>
+                  <th class="num">Income Tax (Est.)</th>
+                  <th class="num">3% % Tax (2551Q)</th>
+                  <th class="num">Total Tax Burden</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div id="birTaxAdvisoryBox" class="bir-advisory-box" style="margin-top:12px;"></div>
+        </div>
+      </div>
     </section>
     </div>
   </div>
@@ -2456,6 +2999,7 @@
 
       <div id="qrScanViewTabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
         <button type="button" class="secondary qr-sm-tab active" data-qrm="scanner" style="padding:5px 10px;font-size:11.5px;min-height:0;">📷 Live Count</button>
+        <button type="button" class="secondary qr-sm-tab" data-qrm="warranty" id="qrWarrantyViewTabBtn" style="padding:5px 10px;font-size:11.5px;min-height:0;">🛡️ IMEI / Warranty</button>
         <button type="button" class="secondary qr-sm-tab" data-qrm="alerts" id="qrAlertsViewTabBtn" style="padding:5px 10px;font-size:11.5px;min-height:0;">🚨 Security Log</button>
         <button type="button" class="secondary qr-sm-tab" data-qrm="history" style="padding:5px 10px;font-size:11.5px;min-height:0;">📜 Audit History</button>
       </div>
@@ -2475,7 +3019,9 @@
             <label class="small muted" for="qrScanActionMode">SCAN ACTION</label>
             <select id="qrScanActionMode" style="width:100%;padding:6px 8px;font-size:12px;">
               <option value="count">📋 Verify On-Hand Count</option>
-              <option value="mark_sold">✅ Quick Mark Repo as Sold</option>
+              <option value="bind_imei">🏷️ Bind IMEI + Supplier (Receive)</option>
+              <option value="mark_sold">✅ Mark Unit as Sold (Brand New &amp; Repo)</option>
+              <option value="warranty">🛡️ Warranty &amp; Supplier Lookup</option>
             </select>
           </div>
           <div style="display:flex;align-items:flex-end;gap:6px;">
@@ -2498,6 +3044,60 @@
 
         <div id="qrScanFeedbackBanner" class="hidden" style="padding:8px 11px;border-radius:9px;margin-bottom:8px;font-size:12px;font-weight:700;"></div>
         <div id="qrScanFeedbackAction" class="hidden" style="margin-bottom:8px;"></div>
+
+        <div id="qrImeiBindPanel" class="hidden" style="padding:11px 12px;border-radius:10px;margin-bottom:10px;background:rgba(56,189,248,0.09);border:1.5px solid rgba(56,189,248,0.45);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <div>
+              <div id="qrImeiBindTitle" style="font-size:12.5px;font-weight:900;color:#e0f2fe;">🏷️ Bind IMEI &amp; Supplier</div>
+              <div id="qrImeiBindSub" class="small muted" style="font-size:11px;"></div>
+            </div>
+            <button type="button" id="qrImeiBindCloseBtn" class="secondary" style="padding:3px 8px;font-size:11px;min-height:0;">✕ Close</button>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;margin-bottom:8px;">
+            <div>
+              <label class="small muted" for="qrBindImei1Input">IMEI 1 (15 digits) *</label>
+              <div style="display:flex;gap:4px;">
+                <input type="text" id="qrBindImei1Input" placeholder="Scan or type IMEI 1..." maxlength="24" style="flex:1;min-width:0;padding:6px 8px;font-size:12px;" />
+                <button type="button" id="qrScanImei1CamBtn" class="secondary" style="padding:5px 8px;font-size:11px;min-height:0;" title="Scan box IMEI 1 barcode with camera">📷</button>
+              </div>
+            </div>
+            <div>
+              <label class="small muted" for="qrBindImei2Input">IMEI 2 (Optional)</label>
+              <div style="display:flex;gap:4px;">
+                <input type="text" id="qrBindImei2Input" placeholder="Dual-SIM IMEI 2..." maxlength="24" style="flex:1;min-width:0;padding:6px 8px;font-size:12px;" />
+                <button type="button" id="qrScanImei2CamBtn" class="secondary" style="padding:5px 8px;font-size:11px;min-height:0;" title="Scan box IMEI 2 barcode with camera">📷</button>
+              </div>
+            </div>
+            <div>
+              <label class="small muted" for="qrBindSupplierSelect">SUPPLIER SOURCE *</label>
+              <select id="qrBindSupplierSelect" style="width:100%;padding:6px 8px;font-size:12px;">
+                <option value="AB Main Supplier">AB Main Supplier</option>
+                <option value="A&K">A&amp;K</option>
+                <option value="Online Purchase">Online Purchase</option>
+                <option value="Repo / Trade-In">Repo / Trade-In</option>
+              </select>
+            </div>
+            <div>
+              <label class="small muted" for="qrBindReceivedDateInput">RECEIVED DATE</label>
+              <input type="date" id="qrBindReceivedDateInput" style="width:100%;padding:6px 8px;font-size:12px;" />
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:8px;">
+            <div>
+              <label class="small muted" for="qrBindOrderNoInput">ORDER # / INVOICE (Optional)</label>
+              <input type="text" id="qrBindOrderNoInput" placeholder="e.g. INV-1024 or MO-123..." maxlength="40" style="width:100%;padding:6px 8px;font-size:12px;" />
+            </div>
+            <div>
+              <label class="small muted" for="qrBindCustomerInput">CUSTOMER / NOTES (Optional)</label>
+              <input type="text" id="qrBindCustomerInput" placeholder="Customer name or warranty note..." maxlength="80" style="width:100%;padding:6px 8px;font-size:12px;" />
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+            <button type="button" id="qrImeiBindSaveBtn" style="padding:7px 12px;font-size:12px;font-weight:800;min-height:0;">💾 Save IMEI &amp; Supplier</button>
+          </div>
+        </div>
+
+        <div id="qrWarrantyResultPanel" class="hidden" style="padding:11px 12px;border-radius:10px;margin-bottom:10px;background:rgba(16,185,129,0.09);border:1.5px solid rgba(52,211,153,0.45);"></div>
 
         <div id="qrSpotCheckBanner" class="hidden" style="padding:10px 12px;border-radius:10px;margin-bottom:10px;background:rgba(214,190,122,0.12);border:1.5px solid rgba(214,190,122,0.65);">
           <div style="font-size:11.5px;font-weight:900;color:#f3e2a2;margin-bottom:4px;">🎯 RANDOM PHYSICAL BOX SPOT-CHECK (ANTI-EMPTY-BOX SECURITY)</div>
@@ -2543,6 +3143,30 @@
           <button type="button" id="qrRefreshHistoryBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;">🔄 Refresh</button>
         </div>
         <div id="qrAuditHistoryList" style="max-height:52vh;overflow-y:auto;border:1px solid #243040;border-radius:9px;padding:6px;background:#0d1218;display:grid;gap:6px;"></div>
+      </div>
+
+      <div id="qrScanWarrantyView" class="hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div class="small muted">Search any bound IMEI, Model, Supplier, Order # or Customer for after-sales warranty &amp; supplier tracking.</div>
+          <button type="button" id="qrRefreshWarrantyBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;">🔄 Sync</button>
+        </div>
+        <div id="qrWarrantyKpiRow" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:8px;"></div>
+        <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px;margin-bottom:8px;">
+          <input type="text" id="qrWarrantySearchInput" placeholder="Search IMEI, model, serial, order #, customer..." style="padding:6px 9px;font-size:12px;" />
+          <select id="qrWarrantySupplierFilter" style="padding:6px 8px;font-size:12px;">
+            <option value="ALL">All Suppliers</option>
+            <option value="AB Main Supplier">AB Main Supplier</option>
+            <option value="A&K">A&amp;K</option>
+            <option value="Online Purchase">Online Purchase</option>
+            <option value="Repo / Trade-In">Repo / Trade-In</option>
+          </select>
+          <select id="qrWarrantyStatusFilter" style="padding:6px 8px;font-size:12px;">
+            <option value="ALL">All Status</option>
+            <option value="ON_HAND">On Hand</option>
+            <option value="SOLD">Sold</option>
+          </select>
+        </div>
+        <div id="qrWarrantyListWrap" style="max-height:46vh;overflow-y:auto;border:1px solid #243040;border-radius:9px;padding:6px;background:#0d1218;display:grid;gap:6px;"></div>
       </div>
     </div>
   </div>
@@ -2638,7 +3262,10 @@
 
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
         <strong style="font-size:12px;letter-spacing:0.6px;color:#4f493a;">SELECTED PRODUCTS</strong>
-        <div style="display:flex;gap:6px;align-items:center;">
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button type="button" id="reorderSystemInputBtn" class="download-icon" title="Open System Input Sheet Preview (PNG / Messenger)" style="background:#0f766e;color:#fff;border-color:#14b8a6;">
+            <span>🖼️ PNG / SYSTEM INPUT</span>
+          </button>
           <button type="button" id="reorderCopyBtn" class="download-icon" title="Copy Reorder Request" aria-label="Copy Reorder Request" style="background:#1c212b;color:#fff;border-color:#2c3442;">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
             <span>COPY</span>
@@ -2713,8 +3340,434 @@
     </div>
   </div>
 
-  <script src="../math-core.js?v=1798303459966"></script>
-  <script>window.AB_PORTAL_MODE="staff";</script><script src="../app.js?v=1798303459966"></script>
-  <script defer src="../qr-inventory.js?v=1798303459966"></script>
+  <!-- POS SUPPLIER ORDER ENTRY MODAL (A&K / ONLINE / AB MAIN) -->
+  <div id="posOrderModal" class="calc-modal hidden" role="dialog" aria-modal="true" aria-labelledby="posOrderModalTitle">
+    <div class="calc-modal-sheet pos-modal-sheet">
+      <div class="calc-modal-head pos-modal-head">
+        <div>
+          <h3 id="posOrderModalTitle" style="margin:0;color:var(--gold-bright);">🛒 POS Order Entry (A&amp;K / Online / AB)</h3>
+          <div class="small muted">Tap units to add with live Web AB SRP + historical A&amp;K / Online costs pre-filled.</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <button type="button" id="posOpenSavedBtn" class="secondary" style="padding:6px 11px;font-size:12px;">📂 Saved Orders</button>
+          <button type="button" id="posNewOrderBtn" class="secondary" style="padding:6px 11px;font-size:12px;">+ New Order</button>
+          <button type="button" id="closePosOrderBtn" class="secondary" style="padding:6px 12px;">✕ Close</button>
+        </div>
+      </div>
+
+      <div id="posEditingBanner" class="pos-editing-banner hidden"></div>
+
+      <div id="posSavedDrawer" class="pos-saved-drawer hidden">
+        <div class="pos-saved-drawer-head">
+          <strong>📂 Saved POS &amp; Supplier Orders (Click Open to Edit, Clone to Reuse, or PNG to Print)</strong>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input type="search" id="posSavedSearchInp" placeholder="Search saved orders..." style="min-height:28px;padding:3px 8px;font-size:11.5px;width:190px;" />
+            <button type="button" id="posCloseSavedBtn" class="secondary" style="padding:4px 9px;min-height:28px;font-size:11px;">✕</button>
+          </div>
+        </div>
+        <div id="posSavedDrawerList" class="pos-saved-drawer-list"></div>
+      </div>
+
+      <div class="pos-controls-bar">
+        <div class="pos-ctrl-group">
+          <span class="pos-ctrl-label">Supplier</span>
+          <div class="pos-pill-group" id="posSupplierTabs">
+            <button type="button" class="pos-pill active" data-supplier="A&amp;K">A&amp;K</button>
+            <button type="button" class="pos-pill" data-supplier="Online Purchase">Online Purchase</button>
+            <button type="button" class="pos-pill" data-supplier="AB Main Supplier">AB Main</button>
+          </div>
+        </div>
+
+        <div class="pos-ctrl-group">
+          <span class="pos-ctrl-label">Branch Mode</span>
+          <div class="pos-pill-group" id="posDistModeTabs">
+            <button type="button" class="pos-pill active" data-dist="single">📍 Single Branch</button>
+            <button type="button" class="pos-pill" data-dist="distributed">🏪 Distribute Branches</button>
+          </div>
+          <select id="posSingleBranchSel" aria-label="Target branch for single-branch order" style="min-height:32px;padding:4px 8px;font-size:12px;">
+            <option value="br-molave">Molave</option>
+            <option value="br-tambulig">Tambulig</option>
+            <option value="br-bonifacio">Bonifacio</option>
+          </select>
+        </div>
+
+        <div class="pos-ctrl-group pos-ctrl-title-group">
+          <input type="text" id="posOrderTitleInput" placeholder="Order label (e.g. A&K Order)" style="min-height:32px;padding:4px 9px;font-size:12px;flex:1;min-width:140px;" />
+          <label class="pos-check-label" title="Update saved A&K / Online / AB supplier costs when saving or previewing">
+            <input type="checkbox" id="posAutoSaveCostsChk" checked />
+            <span>Remember costs</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="pos-mobile-view-tabs" id="posMobilePaneTabs">
+        <button type="button" class="pos-pane-tab active" data-pane="catalog">📦 Pick Products</button>
+        <button type="button" class="pos-pane-tab" data-pane="cart">🛒 Order Cart (<span id="posMobileCartCount">0</span>)</button>
+      </div>
+
+      <div class="pos-workspace" id="posWorkspace">
+        <div class="pos-catalog-pane" id="posCatalogPane">
+          <div class="pos-search-bar">
+            <input type="search" id="posCatalogSearch" placeholder="🔍 Search model, specs, brand, or SKU (e.g. Smart 20, A200, Speaker)..." />
+            <button type="button" id="posCustomToggleBtn" class="secondary" style="white-space:nowrap;">+ Custom Item</button>
+          </div>
+
+          <div id="posCustomForm" class="pos-custom-form hidden">
+            <div style="font-size:11.5px;font-weight:700;color:var(--gold-bright);margin-bottom:6px;">+ Add Unlisted / New Item (e.g. Bluetooth Speaker- Brodu 2348)</div>
+            <div class="pos-custom-grid">
+              <input type="text" id="posCustomName" placeholder="Exact model / item name *" style="grid-column:span 2;" />
+              <input type="number" id="posCustomQty" min="1" step="1" value="1" placeholder="Pieces" />
+              <input type="number" id="posCustomCost" min="0" step="1" placeholder="Cost ₱" />
+              <input type="number" id="posCustomSrp" min="0" step="1" placeholder="SRP ₱" />
+              <button type="button" id="posAddCustomBtn" class="pos-add-custom-btn">+ Add to Cart</button>
+            </div>
+          </div>
+
+          <div class="pos-filter-strip">
+            <div class="pos-pill-group" id="posTypeFilterPills">
+              <button type="button" class="pos-pill active" data-type="ALL">All</button>
+              <button type="button" class="pos-pill" data-type="Cellphones">Cellphones</button>
+              <button type="button" class="pos-pill" data-type="Accessories">Accessories</button>
+            </div>
+            <select id="posBrandFilterSel" aria-label="Filter by brand" style="min-height:30px;padding:3px 8px;font-size:11.5px;">
+              <option value="">All Brands</option>
+            </select>
+          </div>
+
+          <div id="posCatalogGrid" class="pos-catalog-grid"></div>
+        </div>
+
+        <div class="pos-cart-pane" id="posCartPane">
+          <div class="pos-cart-summary" id="posCartSummaryBar"></div>
+
+          <div id="posDistQuickBar" class="pos-dist-quick hidden">
+            <div class="pos-branch-targets-row">
+              <span class="small muted" style="font-weight:700;">Distribute To:</span>
+              <label class="pos-br-chk"><input type="checkbox" class="pos-dist-br-chk" value="br-molave" checked /> Molave</label>
+              <label class="pos-br-chk"><input type="checkbox" class="pos-dist-br-chk" value="br-tambulig" checked /> Tambulig</label>
+              <label class="pos-br-chk"><input type="checkbox" class="pos-dist-br-chk" value="br-bonifacio" checked /> Bonifacio</label>
+              <button type="button" class="secondary pos-pair-btn" data-branches="br-molave,br-tambulig,br-bonifacio">All 3</button>
+              <button type="button" class="secondary pos-pair-btn" data-branches="br-tambulig,br-bonifacio">Tam + Bon</button>
+              <button type="button" class="secondary pos-pair-btn" data-branches="br-molave,br-tambulig">Mol + Tam</button>
+              <button type="button" class="secondary pos-pair-btn" data-branches="br-molave,br-bonifacio">Mol + Bon</button>
+            </div>
+            <div class="pos-split-btns-row">
+              <span class="small muted" style="font-weight:700;">Split Selected:</span>
+              <button type="button" class="secondary pos-quick-split-btn" data-mode="demand">📊 By Branch Need</button>
+              <button type="button" class="secondary pos-quick-split-btn" data-mode="weighted">⚖️ Weighted (Mol ×2)</button>
+              <button type="button" class="secondary pos-quick-split-btn" data-mode="even">≈ Even</button>
+            </div>
+          </div>
+
+          <div id="posCartList" class="pos-cart-list"></div>
+
+          <div id="posCartMsg" class="small" style="min-height:16px;padding:2px 0;"></div>
+
+          <div class="pos-cart-footer">
+            <button type="button" id="posClearCartBtn" class="secondary" style="color:#fca5a5;">🗑️ Clear</button>
+            <button type="button" id="posSavePendingBtn" class="secondary" style="background:#1c2536;color:#93c5fd;border-color:#3b82f6;">💾 Save Order</button>
+            <button type="button" id="posSaveCopyBtn" class="secondary hidden" style="background:#1e293b;color:#fde047;border-color:#eab308;">📄 Save Copy</button>
+            <button type="button" id="posOpenPreviewBtn" style="background:linear-gradient(135deg,#0f766e,#10b981);color:#fff;border-color:#34d399;font-weight:800;flex:1.4;">🖼️ Preview Sheet (PNG / Messenger)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- FOR SYSTEM INPUT SPREADSHEET PREVIEW, BRANCH DISTRIBUTION & PNG/MESSENGER EXPORT -->
+  <div id="systemInputPreviewModal" class="calc-modal hidden" role="dialog" aria-modal="true" aria-labelledby="sysInputModalTitle">
+    <div class="calc-modal-sheet sysinput-modal-sheet">
+      <div class="calc-modal-head sysinput-no-print">
+        <div>
+          <h3 id="sysInputModalTitle" style="margin:0;color:#1b1913;font-size:17px;">📋 FOR SYSTEM INPUT — Preview &amp; Send</h3>
+          <div id="sysInputModalSub" style="font-size:12px;color:#57534e;margin-top:2px;"></div>
+        </div>
+        <button type="button" id="closeSysInputBtn" style="padding:6px 12px;background:#fff;color:#1b1913;border:1px solid #d6d3d1;">✕ Close</button>
+      </div>
+
+      <div class="sysinput-toolbar sysinput-no-print">
+        <div class="sysinput-ctrl-block">
+          <span class="sysinput-ctrl-title">1. Sheet Columns</span>
+          <div class="sysinput-seg" id="sysInputCostTabs">
+            <button type="button" class="sysinput-seg-btn active" data-cost="1">With Cost (PIECES · COST · SRP)</button>
+            <button type="button" class="sysinput-seg-btn" data-cost="0">SRP Only (PIECES · SRP)</button>
+          </div>
+        </div>
+
+        <div class="sysinput-ctrl-block">
+          <span class="sysinput-ctrl-title">2. Branch Distribution</span>
+          <div class="sysinput-seg" id="sysInputDistTabs">
+            <button type="button" class="sysinput-seg-btn active" data-dist="single">One Branch Only</button>
+            <button type="button" class="sysinput-seg-btn" data-dist="distributed">Distribute to Branches</button>
+          </div>
+          <select id="sysInputSingleBranchSel" aria-label="Single branch selector" style="min-height:32px;padding:4px 10px;border-radius:7px;border:1px solid #a8a29e;background:#fff;color:#111;font-weight:700;font-size:12px;">
+            <option value="br-molave">MOLAVE</option>
+            <option value="br-tambulig">TAMBULIG</option>
+            <option value="br-bonifacio">BONIFACIO</option>
+          </select>
+        </div>
+
+        <div class="sysinput-ctrl-block hidden" id="sysInputGroupBlock">
+          <span class="sysinput-ctrl-title">3. Suppliers</span>
+          <div class="sysinput-seg" id="sysInputGroupTabs">
+            <button type="button" class="sysinput-seg-btn active" data-supgroup="0">Combined Sheet</button>
+            <button type="button" class="sysinput-seg-btn" data-supgroup="1">Separate A&amp;K / Online</button>
+          </div>
+        </div>
+
+        <div class="sysinput-ctrl-block" id="sysInputAbCostBlock">
+          <span class="sysinput-ctrl-title">Preview Cost &amp; SRP (Retains Orig.)</span>
+          <div class="sysinput-seg" id="sysInputAbBulkTabs">
+            <button type="button" class="sysinput-seg-btn active" data-abmode="original">Original (A&amp;K / Online)</button>
+            <button type="button" class="sysinput-seg-btn" data-abmode="all_ab">All → AB Main Price</button>
+            <button type="button" class="sysinput-seg-btn" data-abmode="pick" id="sysInputAbPickToggleBtn">Pick Cost &amp; SRP (0)</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="sysInputAbPickBox" class="sysinput-alloc-box sysinput-no-print hidden">
+        <div class="sysinput-alloc-head">
+          <div>
+            <strong>Preview Cost &amp; SRP Overrides (For Sent Picture Only)</strong>
+            <span class="muted small" style="margin-left:6px;color:#57534e;">(Retains original A&amp;K/Online costs &amp; Web AB SRP everywhere else)</span>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="sysinput-mini-btn" id="sysInputAbSelectAllBtn">Select All AB Main</button>
+            <button type="button" class="sysinput-mini-btn" id="sysInputAbSelectOnlineBtn">Online Only → AB Main</button>
+            <button type="button" class="sysinput-mini-btn" id="sysInputAbClearAllBtn">Reset All Orig. Cost</button>
+            <button type="button" class="sysinput-mini-btn" id="sysInputAbResetSrpBtn">Reset All Web SRP</button>
+          </div>
+        </div>
+        <div id="sysInputAbPickTableWrap" class="sysinput-alloc-table-wrap"></div>
+      </div>
+
+      <div id="sysInputAllocBox" class="sysinput-alloc-box sysinput-no-print hidden">
+        <div class="sysinput-alloc-head">
+          <div class="sysinput-br-targets">
+            <strong>Distribute To:</strong>
+            <label class="sysinput-br-chk-lbl"><input type="checkbox" class="sysinput-br-chk" value="br-molave" checked /> MOLAVE</label>
+            <label class="sysinput-br-chk-lbl"><input type="checkbox" class="sysinput-br-chk" value="br-tambulig" checked /> TAMBULIG</label>
+            <label class="sysinput-br-chk-lbl"><input type="checkbox" class="sysinput-br-chk" value="br-bonifacio" checked /> BONIFACIO</label>
+            <button type="button" class="sysinput-mini-btn" data-branch-set="br-molave,br-tambulig,br-bonifacio">All 3</button>
+            <button type="button" class="sysinput-mini-btn" data-branch-set="br-tambulig,br-bonifacio">Tam + Bon</button>
+            <button type="button" class="sysinput-mini-btn" data-branch-set="br-molave,br-tambulig">Mol + Tam</button>
+            <button type="button" class="sysinput-mini-btn" data-branch-set="br-molave,br-bonifacio">Mol + Bon</button>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+            <span style="font-size:11px;color:#57534e;font-weight:700;">Split Selected:</span>
+            <button type="button" class="sysinput-mini-btn" data-split="demand">By Branch Need</button>
+            <button type="button" class="sysinput-mini-btn" data-split="weighted">Weighted (Mol ×2)</button>
+            <button type="button" class="sysinput-mini-btn" data-split="even">Even</button>
+          </div>
+        </div>
+        <div id="sysInputAllocTableWrap" class="sysinput-alloc-table-wrap"></div>
+      </div>
+
+      <div id="sysInputStatusMsg" class="sysinput-status-msg sysinput-no-print"></div>
+
+      <div id="sysInputPaperStage" class="sysinput-paper-stage"></div>
+
+      <div class="sysinput-actions sysinput-no-print">
+        <button type="button" id="sysInputBackToPosBtn" class="hidden" style="background:#e7e5e4;color:#1c1917;border:1px solid #a8a29e;">← Edit in POS</button>
+        <button type="button" id="sysInputCopyTextBtn" style="background:#292524;color:#fff;border:1px solid #44403c;">📋 Copy Text</button>
+        <button type="button" id="sysInputPrintBtn" style="background:#fff;color:#1c1917;border:1px solid #a8a29e;">🖨️ Print / PDF</button>
+        <button type="button" id="sysInputDownloadPngBtn" style="background:#15803d;color:#fff;border:1px solid #166534;font-weight:800;">🖼️ Download PNG</button>
+        <button type="button" id="sysInputMessengerBtn" style="background:linear-gradient(135deg,#0084ff,#0062e0);color:#fff;border:1px solid #0284c7;font-weight:800;">💬 Send to Messenger</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BIR OR / RECEIPT ENTRY & PHOTO UPLOAD MODAL -->
+  <div id="birEntryModal" class="pos-modal hidden" role="dialog" aria-modal="true" aria-labelledby="birEntryModalTitle">
+    <div class="pos-modal-sheet" style="max-width:520px;">
+      <div class="pos-modal-head">
+        <h3 id="birEntryModalTitle" style="margin:0;">🧾 Upload OR / Receipt Photo</h3>
+        <button type="button" id="birEntryCloseBtn" class="secondary">✕ Close</button>
+      </div>
+      <form id="birEntryForm" style="display:flex;flex-direction:column;gap:10px;margin-top:8px;">
+        <input type="hidden" id="birEntryKind" value="or" />
+        <input type="hidden" id="birEntryId" value="" />
+        <input type="hidden" id="birEntrySaleKey" value="" />
+        <input type="hidden" id="birEntryRefNo" value="" />
+        <input type="hidden" id="birEntrySourceType" value="cash" />
+        <input type="hidden" id="birEntryExistingPhotoUrl" value="" />
+        <div id="birEntryLinkedBanner" class="bir-linked-banner hidden"></div>
+
+        <div class="bir-field-grid">
+          <label>Date
+            <input type="date" id="birEntryDate" required />
+          </label>
+          <label>Branch
+            <select id="birEntryBranch">
+              <option value="br-molave">Molave</option>
+              <option value="br-tambulig">Tambulig</option>
+              <option value="br-bonifacio">Bonifacio</option>
+            </select>
+          </label>
+          <label id="birEntryDocNoLabel">OR / SI Number *
+            <input type="text" id="birEntryDocNo" placeholder="e.g. OR-000142" />
+          </label>
+          <label>Amount (₱) *
+            <input type="number" step="0.01" min="0" id="birEntryAmount" required />
+          </label>
+        </div>
+
+        <div id="birEntryDisbFields" class="bir-field-grid hidden">
+          <label>Disbursement Category
+            <select id="birEntryCategory">
+              <option value="Purchases/COGS">Purchases / Inventory COGS</option>
+              <option value="Rent">Store Rent</option>
+              <option value="Utilities">Electricity / Internet / Water</option>
+              <option value="Supplies">Office &amp; Store Supplies</option>
+              <option value="Payroll">Salaries &amp; Wages</option>
+              <option value="Govt Benefits">SSS / PhilHealth / Pag-IBIG</option>
+              <option value="Taxes & Permits">Taxes, Mayor's / BIR Permits</option>
+              <option value="Repairs & Misc">Repairs / Freight / Misc</option>
+            </select>
+          </label>
+          <label>Supplier TIN (for Itemized)
+            <input type="text" id="birEntryTin" placeholder="e.g. 123-456-789-000" />
+          </label>
+        </div>
+
+        <label id="birEntryPartyLabel">Customer / Unit Description
+          <input type="text" id="birEntryParty" placeholder="Customer name or cellphone/accessory sold" />
+        </label>
+
+        <div class="sub-panel" style="padding:10px;">
+          <label class="small" style="display:block;font-weight:700;margin-bottom:6px;">📸 Receipt / OR Picture (Camera or Photo Library)</label>
+          <input type="file" id="birEntryPhotoFile" accept="image/*" />
+          <div id="birEntryPhotoPreviewWrap" class="hidden" style="margin-top:8px;display:flex;gap:10px;align-items:center;">
+            <img id="birEntryPhotoPreviewImg" src="" alt="Receipt Preview" style="max-height:110px;max-width:140px;border-radius:8px;border:1px solid var(--border-soft);object-fit:cover;" />
+            <div style="display:flex;flex-direction:column;gap:4px;">
+              <span id="birEntryPhotoStatus" class="muted small"></span>
+              <button type="button" id="birEntryRemovePhotoBtn" class="secondary" style="padding:4px 8px;min-height:0;font-size:11px;">🗑 Remove Photo</button>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+          <button type="button" id="birEntryCancelBtn" class="secondary">Cancel</button>
+          <button type="submit" id="birEntrySaveBtn" class="gold-btn">💾 Save &amp; Upload to Cloud</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- BIR RECEIPT IMAGE LIGHTBOX MODAL -->
+  <div id="birPhotoModal" class="pos-modal hidden" role="dialog" aria-modal="true" aria-label="BIR Receipt Viewer">
+    <div class="pos-modal-sheet" style="max-width:720px;">
+      <div class="pos-modal-head">
+        <h3 id="birPhotoModalTitle" style="margin:0;">🖼️ Receipt Image</h3>
+        <div style="display:flex;gap:8px;">
+          <a id="birPhotoDownloadLink" href="#" download="bir-receipt.jpg" class="secondary" style="text-decoration:none;padding:6px 10px;border-radius:8px;border:1px solid var(--border-soft);font-size:12px;">⬇ Save Image</a>
+          <button type="button" id="birPhotoCloseBtn" class="secondary">✕ Close</button>
+        </div>
+      </div>
+      <div style="text-align:center;margin-top:10px;max-height:76dvh;overflow:auto;">
+        <img id="birPhotoModalImg" src="" alt="Uploaded BIR Receipt" style="max-width:100%;border-radius:10px;border:1px solid var(--border-soft);" />
+      </div>
+    </div>
+  </div>
+
+  <!-- WEB AB STOCKSWAP INSPECT MODAL -->
+  <div id="webSwapDetailModal" class="pos-modal hidden" role="dialog" aria-modal="true" aria-labelledby="webSwapModalTitle">
+    <div class="pos-modal-sheet" style="max-width:600px;">
+      <div class="pos-modal-head">
+        <div>
+          <h3 id="webSwapModalTitle" style="margin:0;color:var(--gold-bright);">🔍 Web AB Stockswap Details</h3>
+          <div id="webSwapModalSub" class="small muted"></div>
+        </div>
+        <button type="button" id="webSwapModalCloseBtn" class="secondary">✕ Close</button>
+      </div>
+      <div id="webSwapModalBody" style="margin-top:10px;max-height:72dvh;overflow:auto;"></div>
+    </div>
+  </div>
+
+  <!-- CASHIER STOCKSWAP PRINT PREVIEW MODAL -->
+  <div id="cashierSwapPrintModal" class="calc-modal hidden" role="dialog" aria-modal="true" aria-labelledby="cashierSwapPrintTitle">
+    <div class="calc-modal-sheet" style="max-width:560px;">
+      <div class="calc-modal-head">
+        <h3 id="cashierSwapPrintTitle" style="margin:0;color:var(--gold-bright);">🖨️ Print Preview</h3>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" id="cashierSwapPrintCopyBtn" class="secondary btn-compact">📋 Copy</button>
+          <button type="button" id="cashierSwapPrintExecBtn" class="gold-btn btn-compact">🖨️ Print</button>
+          <button type="button" id="cashierSwapPrintCloseBtn" class="secondary btn-compact">✕ Close</button>
+        </div>
+      </div>
+      <div id="cashierSwapPrintSheet" class="swap-print-sheet" style="margin-top:10px;"></div>
+    </div>
+  </div>
+
+  <div id="incentivePayslipModal" class="calc-modal qfr-modal hidden" role="dialog" aria-modal="true" aria-label="Incentive Payslip">
+    <div class="qfr-shell" style="max-width:940px;">
+      <button type="button" id="ipsExitCleanBtn" class="qfr-exit-clean hidden">↩ Show Controls</button>
+      <div class="qfr-toolbar" style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+        <h3 style="margin:0;font-size:15px;">🧾 Incentive Payslip (Monthly Quota + Per-100 Accounts)</h3>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" id="ipsCleanToggleBtn" class="secondary" style="padding:5px 10px;font-size:11.5px;min-height:0;">📸 Screenshot View</button>
+          <button type="button" id="ipsPrintBtn" class="secondary" style="padding:5px 10px;font-size:11.5px;min-height:0;">🖨️ Print / PDF</button>
+          <button type="button" id="ipsCopyBtn" class="secondary" style="padding:5px 10px;font-size:11.5px;min-height:0;">📋 Copy</button>
+          <button type="button" id="closeIncentivePayslipBtn" class="secondary" style="padding:5px 10px;font-size:11.5px;min-height:0;">✕ Close</button>
+        </div>
+      </div>
+      <div class="qfr-toolbar" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px;">
+        <div>
+          <label class="small muted" for="ipsBranchSel">BRANCH</label>
+          <select id="ipsBranchSel" style="width:100%;padding:6px 8px;font-size:12px;">
+            <option value="br-molave">Molave</option>
+            <option value="br-tambulig">Tambulig</option>
+            <option value="br-bonifacio">Bonifacio</option>
+          </select>
+        </div>
+        <div>
+          <label class="small muted" for="ipsEmployeeSel">EMPLOYEE (FROM PAYROLL)</label>
+          <select id="ipsEmployeeSel" style="width:100%;padding:6px 8px;font-size:12px;"></select>
+        </div>
+        <div>
+          <label class="small muted" for="ipsMonthInp">MONTH</label>
+          <input type="month" id="ipsMonthInp" style="width:100%;padding:6px 8px;font-size:12px;" />
+        </div>
+        <div id="ipsCustomRoleWrap" class="hidden">
+          <label class="small muted" for="ipsRoleSel">POSITION / ROLE</label>
+          <select id="ipsRoleSel" style="width:100%;padding:6px 8px;font-size:12px;">
+            <option value="collector">Collector (CI)</option>
+            <option value="cashier">Cashier</option>
+            <option value="manager">Manager</option>
+            <option value="supervisor">Supervisor</option>
+            <option value="mgr_cashier">Mgr + Cashier (20% Combined)</option>
+          </select>
+        </div>
+        <div id="ipsCustomNameWrap" class="hidden">
+          <label class="small muted" for="ipsNameInp">EMPLOYEE NAME</label>
+          <div style="display:flex;gap:4px;">
+            <input type="text" id="ipsNameInp" list="ipsRosterDatalist" placeholder="Type name..." style="flex:1;min-width:0;padding:6px 8px;font-size:12px;" />
+            <button type="button" id="ipsSaveRosterBtn" class="secondary" style="padding:5px 8px;font-size:11px;min-height:0;" title="Save name to branch roster">💾</button>
+          </div>
+          <datalist id="ipsRosterDatalist"></datalist>
+        </div>
+      </div>
+      <div class="qfr-toolbar" id="ipsMgrChecklistWrap" style="margin-bottom:10px;border:1px solid #243040;border-radius:10px;background:#0f151d;padding:8px 10px;">
+        <button type="button" id="ipsMgrChecklistToggleBtn" class="secondary" style="width:100%;display:flex;justify-content:space-between;align-items:center;padding:4px 8px;font-size:12px;font-weight:700;text-align:left;min-height:0;">
+          <span>📋 Acting-Manager Checklist (Cashier → +15% Manager Share)</span>
+          <span id="ipsMgrChecklistBadge" style="font-size:11px;color:#fde68a;">Standard (5%)</span>
+        </button>
+        <div id="ipsMgrChecklistBody" class="hidden" style="margin-top:8px;padding-top:8px;border-top:1px dashed #243040;"></div>
+      </div>
+      <div id="incentivePayslipCard" style="background:#ffffff;color:#0f172a;border:1px solid #cbd5e1;border-radius:10px;padding:16px;"></div>
+      <div class="qfr-toolbar" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;">
+        <div id="ipsFinalizeStatus" class="small muted"></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" id="ipsExportCsvBtn" class="secondary" style="padding:6px 10px;font-size:11.5px;min-height:0;">📥 Export Payroll CSV</button>
+          <button type="button" id="ipsFinalizeBtn" style="padding:7px 14px;font-size:12px;font-weight:800;min-height:0;">🔒 Finalize &amp; Record Payout</button>
+        </div>
+      </div>
+      <div class="qfr-toolbar" id="ipsHistoryWrap" style="margin-top:10px;padding-top:10px;border-top:1px dashed #243040;"></div>
+    </div>
+  </div>
+
+  <script src="/math-core.js?v=70"></script>
+  <script src="/app.js?v=70"></script>
+  <script defer src="../qr-inventory.js?v=1798610398727"></script>
 </body>
 </html>

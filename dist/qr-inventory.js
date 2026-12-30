@@ -13,9 +13,105 @@
 
   const REGISTRY_WORKER_KEY = 'qr_sticker_registry';
   const REGISTRY_STORAGE_KEY = 'ab_qr_sticker_registry_v1';
+  const UNIT_IMEI_WORKER_KEY = 'qr_unit_imei_registry';
+  const UNIT_IMEI_STORAGE_KEY = 'ab_qr_unit_imei_registry_v1';
   const AUDIT_HISTORY_WORKER_KEY = 'qr_audit_history';
   const AUDIT_HISTORY_STORAGE_KEY = 'ab_qr_audit_history_v1';
   const UNLOCK_STORAGE_KEY = 'ab_qr_owner_pin_unlock_ts';
+
+  function defaultUnitImeiRegistry() {
+    return { v: 1, updatedAt: '', entries: {} };
+  }
+
+  function buildUnitRegistryKey(parsed) {
+    if (!parsed || typeof parsed !== 'object') return '';
+    if (parsed.kind === 'unit') {
+      const b = parsed.branchId || 'A';
+      const p = parsed.productId || '';
+      const batch = parsed.batchId || 'L';
+      const ser = parsed.serial != null ? String(parsed.serial) : '';
+      if (!p || !ser) return '';
+      return `unit::${b}::${p}::${batch}::${ser}`;
+    }
+    if (parsed.kind === 'repo') {
+      const rk = parsed.repoKey || parsed.accountNo || '';
+      return rk ? `repo::${rk}` : '';
+    }
+    if (parsed.kind === 'deposited') {
+      const dk = parsed.depKey || parsed.accountNo || '';
+      return dk ? `dep::${dk}` : '';
+    }
+    return '';
+  }
+
+  function upsertUnitImeiRecord(reg, entry = {}) {
+    const base = reg && typeof reg === 'object' ? reg : defaultUnitImeiRegistry();
+    const unitKey = String(entry.unitKey || '').trim();
+    if (!unitKey) return base;
+    const prev = (base.entries && base.entries[unitKey]) || {};
+    const nowIso = entry.updatedAt || new Date().toISOString();
+    const nextRec = {
+      ...prev,
+      ...entry,
+      unitKey,
+      status: entry.status || prev.status || 'ON_HAND',
+      updatedAt: nowIso,
+    };
+    return {
+      v: 1,
+      updatedAt: nowIso,
+      entries: { ...(base.entries || {}), [unitKey]: nextRec },
+    };
+  }
+
+  function markUnitRegistrySold(reg, opts = {}) {
+    const base = reg && typeof reg === 'object' ? reg : defaultUnitImeiRegistry();
+    const unitKey = String(opts.unitKey || buildUnitRegistryKey(opts.parsed) || '').trim();
+    if (!unitKey) return { ok: false, reason: 'No unique unit serial for this QR.', registry: base };
+    const prev = (base.entries && base.entries[unitKey]) || {};
+    const alreadySold = prev.status === 'SOLD';
+    const nowIso = new Date().toISOString();
+    const soldDate = String(opts.soldDate || nowIso.slice(0, 10));
+    const parsed = opts.parsed || {};
+    const nextReg = upsertUnitImeiRecord(base, {
+      unitKey,
+      kind: prev.kind || parsed.kind || 'unit',
+      branchId: prev.branchId || parsed.branchId || '',
+      productId: prev.productId || parsed.productId || parsed.accountNo || '',
+      modelLabel: opts.modelLabel || prev.modelLabel || parsed.productId || parsed.accountNo || unitKey,
+      batchId: prev.batchId || parsed.batchId || '',
+      serial: prev.serial || (parsed.serial != null ? String(parsed.serial) : ''),
+      supplier: prev.supplier || opts.supplier || 'AB Main Supplier',
+      status: 'SOLD',
+      soldDate,
+      soldOrderNo: opts.orderNo != null ? String(opts.orderNo).trim() : (prev.soldOrderNo || ''),
+      soldCustomer: opts.customer != null ? String(opts.customer).trim() : (prev.soldCustomer || ''),
+      soldByRole: opts.byRole || prev.soldByRole || '',
+      updatedAt: nowIso,
+      updatedBy: opts.byRole || prev.updatedBy || '',
+    });
+    return { ok: true, alreadySold, record: nextReg.entries[unitKey], registry: nextReg };
+  }
+
+  function lookupUnitRegistry(reg, query = '', opts = {}) {
+    const entries = Object.values((reg && reg.entries) || {});
+    const q = String(query || '').trim().toLowerCase();
+    const sup = String(opts.supplier || 'ALL');
+    const st = String(opts.status || 'ALL');
+    return entries
+      .filter((r) => {
+        if (!r || typeof r !== 'object') return false;
+        if (sup !== 'ALL' && String(r.supplier || '') !== sup) return false;
+        if (st !== 'ALL' && String(r.status || 'ON_HAND') !== st) return false;
+        if (!q) return true;
+        const hay = [
+          r.imei1, r.imei2, r.modelLabel, r.productId, r.supplier,
+          r.soldOrderNo, r.soldCustomer, r.serial, r.unitKey, r.branchId,
+        ].map((v) => String(v || '').toLowerCase()).join(' ');
+        return hay.includes(q);
+      })
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  }
 
   function escHtml(v) {
     return String(v == null ? '' : v)
@@ -448,16 +544,25 @@
       };
     }
 
-    if (actionMode === 'mark_sold' && parsed.kind !== 'repo') {
+    if (actionMode === 'mark_sold' && parsed.kind !== 'repo' && parsed.kind !== 'unit') {
       return {
         ok: false,
-        code: 'MARK_SOLD_REPO_ONLY',
+        code: 'MARK_SOLD_UNIT_ONLY',
         severity: 'warn',
-        reason: '"Quick Mark Repo as Sold" mode only works on Repo stickers — switch Scan Action back to "Verify On-Hand Count".',
+        reason: '"Mark Unit as Sold" only works on Brand-New Unit or Repo stickers — switch Scan Action to "Verify On-Hand Count" for Shelf/Deposited QRs.',
       };
     }
 
-    if (expectedScope && actionMode !== 'mark_sold') {
+    if ((actionMode === 'bind_imei' || actionMode === 'warranty') && parsed.kind !== 'unit' && parsed.kind !== 'repo') {
+      return {
+        ok: false,
+        code: 'UNIT_QR_REQUIRED',
+        severity: 'warn',
+        reason: 'IMEI Binding & Warranty Lookup requires a unique Unit or Repo QR sticker (not an Accessory Shelf QR).',
+      };
+    }
+
+    if (expectedScope && !['mark_sold', 'bind_imei', 'warranty'].includes(actionMode)) {
       const isUnitScope = expectedScope === 'brandnew' || expectedScope === 'accessories';
       const scopeMismatch =
         (parsed.kind === 'repo' && expectedScope !== 'repo') ||
@@ -822,6 +927,44 @@
     });
     if (!res.ok) throw new Error(`Worker HTTP ${res.status}`);
     return await res.json();
+  }
+
+  let cachedUnitImeiReg = defaultUnitImeiRegistry();
+
+  function mergeUnitImeiRegistries(localReg, remoteReg) {
+    const out = defaultUnitImeiRegistry();
+    const lEntries = (localReg && localReg.entries) || {};
+    const rEntries = (remoteReg && remoteReg.entries) || {};
+    const keys = new Set([...Object.keys(lEntries), ...Object.keys(rEntries)]);
+    for (const k of keys) {
+      const l = lEntries[k];
+      const r = rEntries[k];
+      if (!l) out.entries[k] = r;
+      else if (!r) out.entries[k] = l;
+      else out.entries[k] = String(r.updatedAt || '') >= String(l.updatedAt || '') ? r : l;
+    }
+    out.updatedAt = String(remoteReg?.updatedAt || localReg?.updatedAt || new Date().toISOString());
+    return out;
+  }
+
+  async function loadUnitImeiRegistry(force = false) {
+    const local = readStorageJson(UNIT_IMEI_STORAGE_KEY, defaultUnitImeiRegistry());
+    let merged = mergeUnitImeiRegistries(local, null);
+    try {
+      const remote = await qrFetchWorkerState(UNIT_IMEI_WORKER_KEY, force);
+      if (remote && typeof remote === 'object' && remote.entries) {
+        merged = mergeUnitImeiRegistries(local, remote);
+      }
+    } catch {}
+    cachedUnitImeiReg = merged;
+    writeStorageJson(UNIT_IMEI_STORAGE_KEY, merged);
+    return merged;
+  }
+
+  function persistUnitImeiRegistry(nextReg) {
+    cachedUnitImeiReg = nextReg;
+    writeStorageJson(UNIT_IMEI_STORAGE_KEY, nextReg);
+    qrPutWorkerState(UNIT_IMEI_WORKER_KEY, nextReg).catch(() => {});
   }
 
   function getDeviceTag() {
@@ -1537,6 +1680,7 @@
     await Promise.all([
       ensureQrScopeDataLoaded(initialScope),
       loadQrRegistry(true),
+      loadUnitImeiRegistry(false),
     ]);
     renderQrStickerModalList({ selectAllByDefault: true });
   }
@@ -1549,9 +1693,11 @@
     filter: 'missing',
     view: 'scanner',
     cameraActive: false,
+    cameraTargetInputId: '',
     stream: null,
     rafId: null,
     syncTimer: null,
+    activeBindContext: null,
     lastCode: '',
     lastCodeAt: 0,
     lastShelfLockCode: '',
@@ -1817,12 +1963,114 @@
     return true;
   }
 
+  function getModelLabelForParsed(parsed, expectedRows = []) {
+    if (!parsed) return '';
+    const uKey = buildUnitRegistryKey(parsed);
+    const existing = uKey && cachedUnitImeiReg.entries?.[uKey];
+    if (existing?.modelLabel) return existing.modelLabel;
+    if (parsed.kind === 'repo') {
+      const m = expectedRows.find((r) => r.key === parsed.repoKey);
+      return m?.label || parsed.accountNo || 'Repo Unit';
+    }
+    if (parsed.kind === 'unit') {
+      const m = expectedRows.find((r) => r.key === parsed.productId);
+      return m?.label || parsed.productId || 'Unit';
+    }
+    return parsed.accountNo || parsed.productId || 'Unit';
+  }
+
+  function openImeiBindPanel(parsed, modelLabel, { forMarkSold = false } = {}) {
+    const panel = document.getElementById('qrImeiBindPanel');
+    const warPanel = document.getElementById('qrWarrantyResultPanel');
+    if (!panel) return;
+    if (warPanel) warPanel.classList.add('hidden');
+    const unitKey = buildUnitRegistryKey(parsed);
+    const existing = (cachedUnitImeiReg.entries && cachedUnitImeiReg.entries[unitKey]) || {};
+    scanState.activeBindContext = { parsed, unitKey, modelLabel, forMarkSold };
+    const titleEl = document.getElementById('qrImeiBindTitle');
+    const subEl = document.getElementById('qrImeiBindSub');
+    if (titleEl) titleEl.textContent = forMarkSold ? `✅ Sold — Attach IMEI / Customer (${modelLabel})` : `🏷️ Bind IMEI & Supplier — ${modelLabel}`;
+    if (subEl) subEl.textContent = `${BRANCH_NAMES[parsed.branchId] || 'Branch'} · Serial #${parsed.serial || parsed.accountNo || '—'}${existing.imei1 ? ' · Already Bound' : ''}`;
+    const i1 = document.getElementById('qrBindImei1Input');
+    const i2 = document.getElementById('qrBindImei2Input');
+    const sup = document.getElementById('qrBindSupplierSelect');
+    const rcv = document.getElementById('qrBindReceivedDateInput');
+    const ord = document.getElementById('qrBindOrderNoInput');
+    const cust = document.getElementById('qrBindCustomerInput');
+    if (i1) i1.value = existing.imei1 || '';
+    if (i2) i2.value = existing.imei2 || '';
+    if (sup) sup.value = existing.supplier || (parsed.kind === 'repo' ? 'Repo / Trade-In' : 'AB Main Supplier');
+    if (rcv) rcv.value = existing.receivedDate || new Date().toISOString().slice(0, 10);
+    if (ord) ord.value = existing.soldOrderNo || '';
+    if (cust) cust.value = existing.soldCustomer || '';
+    panel.classList.remove('hidden');
+    i1?.focus();
+  }
+
+  function renderWarrantyResultPanel(parsed, modelLabel) {
+    const panel = document.getElementById('qrWarrantyResultPanel');
+    const bindPanel = document.getElementById('qrImeiBindPanel');
+    if (!panel) return;
+    if (bindPanel) bindPanel.classList.add('hidden');
+    const unitKey = buildUnitRegistryKey(parsed);
+    const rec = cachedUnitImeiReg.entries?.[unitKey];
+    const brName = BRANCH_NAMES[parsed.branchId] || parsed.branchId || '—';
+    if (!rec) {
+      panel.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <div style="font-size:12.5px;font-weight:900;color:#fde68a;">🛡️ ${escHtml(modelLabel)} (${escHtml(brName)} · #${escHtml(parsed.serial || parsed.accountNo || '—')})</div>
+            <div class="small muted" style="margin-top:2px;">No IMEI or Supplier bound to this QR serial yet.</div>
+          </div>
+          <button type="button" id="qrWarBindNowBtn" style="padding:5px 10px;font-size:11.5px;font-weight:800;min-height:0;">🏷️ Bind IMEI &amp; Supplier</button>
+        </div>`;
+      panel.classList.remove('hidden');
+      document.getElementById('qrWarBindNowBtn')?.addEventListener('click', () => openImeiBindPanel(parsed, modelLabel));
+      return;
+    }
+    const isSold = rec.status === 'SOLD';
+    const badgeColor = isSold ? '#fca5a5' : '#86efac';
+    const badgeText = isSold ? `SOLD (${escHtml(rec.soldDate || '—')})` : 'ON HAND';
+    panel.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+        <div>
+          <div style="font-size:13px;font-weight:900;color:#f8fafc;">🛡️ ${escHtml(rec.modelLabel || modelLabel)}</div>
+          <div class="small muted">${escHtml(brName)} · Serial #${escHtml(rec.serial || parsed.serial || parsed.accountNo || '—')}</div>
+        </div>
+        <span style="font-size:11px;font-weight:900;padding:3px 8px;border-radius:999px;border:1px solid ${badgeColor};color:${badgeColor};">${badgeText}</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px;font-size:11.5px;margin-bottom:8px;">
+        <div><span class="muted">Supplier:</span> <strong>${escHtml(rec.supplier || '—')}</strong></div>
+        <div><span class="muted">IMEI 1:</span> <strong>${escHtml(rec.imei1 || '—')}</strong></div>
+        <div><span class="muted">IMEI 2:</span> <strong>${escHtml(rec.imei2 || '—')}</strong></div>
+        <div><span class="muted">Received:</span> <strong>${escHtml(rec.receivedDate || '—')}</strong></div>
+        <div><span class="muted">Order #:</span> <strong>${escHtml(rec.soldOrderNo || '—')}</strong></div>
+        <div><span class="muted">Customer:</span> <strong>${escHtml(rec.soldCustomer || '—')}</strong></div>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+        <button type="button" id="qrWarEditBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;">🏷️ Edit IMEI / Supplier</button>
+        ${!isSold ? `<button type="button" id="qrWarMarkSoldBtn" style="padding:4px 10px;font-size:11px;font-weight:800;min-height:0;">✅ Mark Sold</button>` : ''}
+      </div>`;
+    panel.classList.remove('hidden');
+    document.getElementById('qrWarEditBtn')?.addEventListener('click', () => openImeiBindPanel(parsed, rec.modelLabel || modelLabel));
+    document.getElementById('qrWarMarkSoldBtn')?.addEventListener('click', () => {
+      const res = markUnitRegistrySold(cachedUnitImeiReg, { parsed, unitKey, modelLabel: rec.modelLabel || modelLabel, byRole: getCurrentActorRole() });
+      if (res.ok) {
+        persistUnitImeiRegistry(res.registry);
+        if (parsed.kind === 'repo') markRepoSoldByKey(parsed.repoKey, rec.modelLabel || modelLabel);
+        playScanTone('ok');
+        setScanFeedback('ok', `✅ Marked SOLD: ${rec.modelLabel || modelLabel} (IMEI: ${rec.imei1 || '—'})`);
+        renderWarrantyResultPanel(parsed, modelLabel);
+      }
+    });
+  }
+
   function handleScannedQrCode(rawText, { fromCamera = false } = {}) {
     const parsed = parseQrPayload(rawText);
     const activeBranch = getActiveBranchIdForQr();
     const secCheck = verifyQrSecurity(parsed, cachedRegistry, {
       expectedBranchId: activeBranch,
-      expectedScope: scanState.actionMode === 'mark_sold' ? '' : scanState.scope,
+      expectedScope: ['mark_sold', 'bind_imei', 'warranty'].includes(scanState.actionMode) ? '' : scanState.scope,
       actionMode: scanState.actionMode,
     });
     const timeLabel = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
@@ -1864,10 +2112,32 @@
     const legacyNote = secCheck.isLegacy ? ' (Legacy Unsigned QR)' : '';
     const expectedRows = getExpectedRowsForScan();
     const scanStamp = { at: new Date().toISOString(), byRole: getCurrentActorRole(), dev: getDeviceTag() };
+    const resolvedLabel = getModelLabelForParsed(parsed, expectedRows);
+
+    if (scanState.actionMode === 'bind_imei') {
+      playScanTone('ok');
+      setScanFeedback('ok', `🏷️ Ready to bind IMEI & Supplier for ${resolvedLabel} (#${parsed.serial || parsed.accountNo || ''})`);
+      openImeiBindPanel(parsed, resolvedLabel);
+      return;
+    }
+
+    if (scanState.actionMode === 'warranty') {
+      playScanTone('ok');
+      setScanFeedback('ok', `🛡️ Warranty & Supplier Lookup: ${resolvedLabel}`);
+      renderWarrantyResultPanel(parsed, resolvedLabel);
+      return;
+    }
 
     if (parsed.kind === 'repo') {
       const match = expectedRows.find((r) => r.key === parsed.repoKey);
       if (scanState.actionMode === 'mark_sold') {
+        const res = markUnitRegistrySold(cachedUnitImeiReg, {
+          parsed,
+          modelLabel: match?.label || parsed.accountNo,
+          supplier: 'Repo / Trade-In',
+          byRole: getCurrentActorRole(),
+        });
+        if (res.ok) persistUnitImeiRegistry(res.registry);
         markRepoSoldByKey(parsed.repoKey, match?.label || parsed.accountNo);
         return;
       }
@@ -1913,12 +2183,43 @@
 
     if (parsed.kind === 'unit' || parsed.kind === 'shelf') {
       const match = expectedRows.find((r) => r.key === parsed.productId);
+      if (parsed.kind === 'unit' && scanState.actionMode === 'mark_sold') {
+        const label = match?.label || resolvedLabel || parsed.productId;
+        const res = markUnitRegistrySold(cachedUnitImeiReg, {
+          parsed,
+          modelLabel: label,
+          byRole: getCurrentActorRole(),
+        });
+        if (res.ok) {
+          persistUnitImeiRegistry(res.registry);
+          const imeiTxt = res.record?.imei1 ? ` · IMEI ${res.record.imei1} (${res.record.supplier || 'AB Main Supplier'})` : '';
+          const msg = res.alreadySold
+            ? `✓ Already Marked SOLD (${res.record?.soldDate || ''}): ${label} #${parsed.serial}${imeiTxt}`
+            : `✅ Marked Brand-New Unit SOLD: ${label} #${parsed.serial}${imeiTxt} — Peel QR sticker before handing to buyer!`;
+          playScanTone(res.alreadySold ? 'dup' : 'ok');
+          setScanFeedback(res.alreadySold ? 'dup' : 'ok', msg,
+            `<button type="button" id="qrSoldAttachImeiBtn" class="secondary" style="padding:4px 10px;font-size:11.5px;min-height:0;border-color:rgba(56,189,248,0.55);color:#bae6fd;">🏷️ Attach IMEI / Order # / Customer</button>`);
+          document.getElementById('qrSoldAttachImeiBtn')?.addEventListener('click', () => openImeiBindPanel(parsed, label, { forMarkSold: true }));
+          renderQrScanDashboard();
+        }
+        return;
+      }
       if (!match) {
         playScanTone('err');
         const reason = `SKU ${parsed.productId} has 0 expected stock in this scope/branch (Extra or transferred unit!)`;
         scanState.issues.unshift({ code: parsed.raw, reason, severity: 'warn', at: timeLabel, byRole: getCurrentActorRole() });
         setScanFeedback('err', `⚠️ ${reason}`);
       } else if (parsed.kind === 'unit') {
+        const regRec = cachedUnitImeiReg.entries?.[buildUnitRegistryKey(parsed)];
+        if (regRec?.status === 'SOLD') {
+          playScanTone('err');
+          const reason = `ALREADY MARKED SOLD (${regRec.soldDate || 'Sold'}): ${match.label} #${parsed.serial}${regRec.imei1 ? ' · IMEI ' + regRec.imei1 : ''}`;
+          scanState.issues.unshift({ code: `${match.label} #${parsed.serial}`, reason, severity: 'warn', at: timeLabel, byRole: getCurrentActorRole() });
+          setScanFeedback('err', `⚠️ ${reason}`);
+          syncScanSessionWithCloud({ pushLocal: true });
+          renderQrScanDashboard();
+          return;
+        }
         if (!scanState.verifiedUnits[parsed.productId]) scanState.verifiedUnits[parsed.productId] = {};
         const branchTag = parsed.branchId || 'A';
         const serialKey = parsed.batchId ? `${branchTag}#${parsed.batchId}#${parsed.serial}` : `${branchTag}#${parsed.serial}`;
@@ -1939,7 +2240,8 @@
             setScanFeedback('err', `⚠️ Over-Count: ${match.label} (${nextCnt}/${match.expected})`);
           } else {
             playScanTone('ok');
-            setScanFeedback('ok', `✅ Verified: ${match.label} #${parsed.serial} (${nextCnt} / ${match.expected})${legacyNote}`);
+            const regBadge = regRec ? ` · ${regRec.supplier || ''}${regRec.imei1 ? ' · IMEI ' + regRec.imei1 : ''}` : '';
+            setScanFeedback('ok', `✅ Verified: ${match.label} #${parsed.serial} (${nextCnt} / ${match.expected})${regBadge}${legacyNote}`);
             maybeAutoSpotCheck();
           }
         }
@@ -2031,13 +2333,85 @@
       btn.style.color = act ? '#f3e2a2' : '';
     });
     document.getElementById('qrScanMainView')?.classList.toggle('hidden', nextView !== 'scanner');
+    document.getElementById('qrScanWarrantyView')?.classList.toggle('hidden', nextView !== 'warranty');
     document.getElementById('qrScanAlertsView')?.classList.toggle('hidden', nextView !== 'alerts');
     document.getElementById('qrScanHistoryView')?.classList.toggle('hidden', nextView !== 'history');
-    if (nextView === 'alerts') {
+    if (nextView === 'warranty') {
+      loadUnitImeiRegistry(false).then(() => renderWarrantyTab());
+    } else if (nextView === 'alerts') {
       loadQrRegistry(true).then(() => { updateAlertsBadge(); renderSecurityAlertsList(); });
     } else if (nextView === 'history') {
       renderAuditHistoryList();
     }
+  }
+
+  function renderWarrantyTab() {
+    const kpiRow = document.getElementById('qrWarrantyKpiRow');
+    const listWrap = document.getElementById('qrWarrantyListWrap');
+    if (!listWrap) return;
+    const allEntries = Object.values(cachedUnitImeiReg.entries || {});
+    const totalCount = allEntries.length;
+    const onHandCount = allEntries.filter((r) => (r.status || 'ON_HAND') !== 'SOLD').length;
+    const soldCount = allEntries.filter((r) => r.status === 'SOLD').length;
+    if (kpiRow) {
+      kpiRow.innerHTML = `
+        <div class="kpi"><div class="label">TOTAL BOUND</div><div class="val">${totalCount}</div></div>
+        <div class="kpi"><div class="label">ON HAND</div><div class="val" style="color:#86efac;">${onHandCount}</div></div>
+        <div class="kpi"><div class="label">SOLD</div><div class="val" style="color:#fca5a5;">${soldCount}</div></div>`;
+    }
+    const q = document.getElementById('qrWarrantySearchInput')?.value || '';
+    const sup = document.getElementById('qrWarrantySupplierFilter')?.value || 'ALL';
+    const st = document.getElementById('qrWarrantyStatusFilter')?.value || 'ALL';
+    const rows = lookupUnitRegistry(cachedUnitImeiReg, q, { supplier: sup, status: st });
+    if (!rows.length) {
+      listWrap.innerHTML = `<div class="small muted" style="padding:14px;text-align:center;">No matching IMEI / Warranty records yet. Switch Scan Action to <strong>🏷️ Bind IMEI + Supplier</strong> to register units.</div>`;
+      return;
+    }
+    listWrap.innerHTML = rows.slice(0, 150).map((r) => {
+      const isSold = r.status === 'SOLD';
+      const stBadge = isSold
+        ? `<span style="font-size:10.5px;font-weight:800;padding:2px 7px;border-radius:999px;border:1px solid #fca5a5;color:#fca5a5;">SOLD ${escHtml(r.soldDate || '')}</span>`
+        : `<span style="font-size:10.5px;font-weight:800;padding:2px 7px;border-radius:999px;border:1px solid #86efac;color:#86efac;">ON HAND</span>`;
+      return `
+        <div style="padding:8px 10px;border-radius:8px;border:1px solid #243040;background:#111822;display:grid;gap:4px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:12px;color:#f8fafc;">${escHtml(r.modelLabel || r.productId || r.unitKey)} <span class="muted" style="font-weight:500;">(${escHtml(BRANCH_NAMES[r.branchId] || r.branchId || '—')} · #${escHtml(r.serial || '—')})</span></strong>
+            ${stBadge}
+          </div>
+          <div class="small muted" style="display:flex;gap:10px;flex-wrap:wrap;">
+            <span>Supplier: <strong style="color:#e2e8f0;">${escHtml(r.supplier || '—')}</strong></span>
+            <span>IMEI 1: <strong style="color:#7dd3fc;">${escHtml(r.imei1 || '—')}</strong></span>
+            ${r.imei2 ? `<span>IMEI 2: <strong style="color:#7dd3fc;">${escHtml(r.imei2)}</strong></span>` : ''}
+            ${r.receivedDate ? `<span>Rcvd: ${escHtml(r.receivedDate)}</span>` : ''}
+            ${r.soldOrderNo ? `<span>Order: ${escHtml(r.soldOrderNo)}</span>` : ''}
+            ${r.soldCustomer ? `<span>Buyer: ${escHtml(r.soldCustomer)}</span>` : ''}
+          </div>
+          <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:2px;">
+            <button type="button" class="secondary qr-war-edit-row" data-uk="${escHtml(r.unitKey)}" style="padding:3px 8px;font-size:11px;min-height:0;">🏷️ Edit</button>
+            ${!isSold ? `<button type="button" class="qr-war-sold-row" data-uk="${escHtml(r.unitKey)}" style="padding:3px 9px;font-size:11px;font-weight:800;min-height:0;">✅ Mark Sold</button>` : ''}
+          </div>
+        </div>`;
+    }).join('');
+    listWrap.querySelectorAll('.qr-war-edit-row').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rec = cachedUnitImeiReg.entries?.[btn.dataset.uk];
+        if (!rec) return;
+        setScannerView('scanner');
+        openImeiBindPanel({ kind: rec.kind || 'unit', branchId: rec.branchId, productId: rec.productId, batchId: rec.batchId, serial: rec.serial, repoKey: rec.kind === 'repo' ? rec.unitKey.replace(/^repo::/, '') : '' }, rec.modelLabel || rec.productId);
+      });
+    });
+    listWrap.querySelectorAll('.qr-war-sold-row').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rec = cachedUnitImeiReg.entries?.[btn.dataset.uk];
+        if (!rec) return;
+        const res = markUnitRegistrySold(cachedUnitImeiReg, { unitKey: rec.unitKey, modelLabel: rec.modelLabel, byRole: getCurrentActorRole() });
+        if (res.ok) {
+          persistUnitImeiRegistry(res.registry);
+          if (rec.kind === 'repo') markRepoSoldByKey(rec.unitKey.replace(/^repo::/, ''), rec.modelLabel);
+          renderWarrantyTab();
+        }
+      });
+    });
   }
 
   function renderQrScanDashboard() {
@@ -2180,7 +2554,10 @@
       if (btn) btn.textContent = '⏹ Stop Camera';
 
       const useNative = typeof window.BarcodeDetector === 'function';
-      const detector = useNative ? new window.BarcodeDetector({ formats: ['qr_code'] }) : null;
+      const formats = scanState.cameraTargetInputId
+        ? ['code_128', 'ean_13', 'itf', 'code_39', 'qr_code']
+        : ['qr_code'];
+      const detector = useNative ? new window.BarcodeDetector({ formats }) : null;
       const jsQrFn = useNative ? null : await loadJsQrFallback().catch(() => null);
       const ctx2d = canvas ? canvas.getContext('2d', { willReadFrequently: true }) : null;
 
@@ -2203,6 +2580,15 @@
             scanState.lastShelfLockCode = '';
           } else {
             const now = Date.now();
+            if (scanState.cameraTargetInputId) {
+              const targetInp = document.getElementById(scanState.cameraTargetInputId);
+              if (targetInp) targetInp.value = detected.trim();
+              scanState.cameraTargetInputId = '';
+              playScanTone('ok');
+              setScanFeedback('ok', `📷 Scanned IMEI Barcode: ${detected.trim()}`);
+              stopQrCamera();
+              return;
+            }
             if (detected !== scanState.lastCode || now - scanState.lastCodeAt > 2000) {
               scanState.lastCode = detected;
               scanState.lastCodeAt = now;
@@ -2348,6 +2734,7 @@
     await Promise.all([
       ensureQrScopeDataLoaded(initialScope),
       loadQrRegistry(true),
+      loadUnitImeiRegistry(false),
     ]);
     restoreScanSession();
     renderQrScanDashboard();
@@ -2518,9 +2905,67 @@
     });
     document.getElementById('qrScanActionMode')?.addEventListener('change', (e) => {
       scanState.actionMode = e.currentTarget.value;
+      document.getElementById('qrImeiBindPanel')?.classList.add('hidden');
+      document.getElementById('qrWarrantyResultPanel')?.classList.add('hidden');
       renderQrScanDashboard();
     });
+    document.getElementById('qrImeiBindCloseBtn')?.addEventListener('click', () => {
+      document.getElementById('qrImeiBindPanel')?.classList.add('hidden');
+      scanState.activeBindContext = null;
+    });
+    document.getElementById('qrScanImei1CamBtn')?.addEventListener('click', () => {
+      scanState.cameraTargetInputId = 'qrBindImei1Input';
+      if (scanState.cameraActive) stopQrCamera();
+      startQrCamera();
+    });
+    document.getElementById('qrScanImei2CamBtn')?.addEventListener('click', () => {
+      scanState.cameraTargetInputId = 'qrBindImei2Input';
+      if (scanState.cameraActive) stopQrCamera();
+      startQrCamera();
+    });
+    document.getElementById('qrImeiBindSaveBtn')?.addEventListener('click', () => {
+      const ctx = scanState.activeBindContext;
+      if (!ctx || !ctx.unitKey) return;
+      const imei1 = document.getElementById('qrBindImei1Input')?.value.trim() || '';
+      const imei2 = document.getElementById('qrBindImei2Input')?.value.trim() || '';
+      const supplier = document.getElementById('qrBindSupplierSelect')?.value || 'AB Main Supplier';
+      const receivedDate = document.getElementById('qrBindReceivedDateInput')?.value || '';
+      const soldOrderNo = document.getElementById('qrBindOrderNoInput')?.value.trim() || '';
+      const soldCustomer = document.getElementById('qrBindCustomerInput')?.value.trim() || '';
+      if (!imei1) {
+        setScanFeedback('err', '⚠️ Please scan or type IMEI 1 before saving.');
+        return;
+      }
+      const nextReg = upsertUnitImeiRecord(cachedUnitImeiReg, {
+        unitKey: ctx.unitKey,
+        kind: ctx.parsed?.kind || 'unit',
+        branchId: ctx.parsed?.branchId || getActiveBranchIdForQr() || '',
+        productId: ctx.parsed?.productId || ctx.parsed?.accountNo || '',
+        modelLabel: ctx.modelLabel,
+        batchId: ctx.parsed?.batchId || '',
+        serial: ctx.parsed?.serial != null ? String(ctx.parsed.serial) : (ctx.parsed?.accountNo || ''),
+        imei1,
+        imei2,
+        supplier,
+        receivedDate,
+        status: ctx.forMarkSold ? 'SOLD' : undefined,
+        soldOrderNo,
+        soldCustomer,
+        updatedBy: getCurrentActorRole(),
+      });
+      persistUnitImeiRegistry(nextReg);
+      document.getElementById('qrImeiBindPanel')?.classList.add('hidden');
+      scanState.activeBindContext = null;
+      playScanTone('ok');
+      setScanFeedback('ok', `💾 Saved IMEI ${imei1} (${supplier}) for ${ctx.modelLabel}`);
+      renderQrScanDashboard();
+    });
+    document.getElementById('qrRefreshWarrantyBtn')?.addEventListener('click', () => loadUnitImeiRegistry(true).then(() => renderWarrantyTab()));
+    document.getElementById('qrWarrantySearchInput')?.addEventListener('input', () => renderWarrantyTab());
+    document.getElementById('qrWarrantySupplierFilter')?.addEventListener('change', () => renderWarrantyTab());
+    document.getElementById('qrWarrantyStatusFilter')?.addEventListener('change', () => renderWarrantyTab());
     document.getElementById('qrToggleCameraBtn')?.addEventListener('click', () => {
+      scanState.cameraTargetInputId = '';
       if (scanState.cameraActive) stopQrCamera();
       else startQrCamera();
     });
@@ -2652,6 +3097,11 @@
     encodeQrPayload,
     parseQrPayload,
     defaultQrRegistry,
+    defaultUnitImeiRegistry,
+    buildUnitRegistryKey,
+    upsertUnitImeiRecord,
+    markUnitRegistrySold,
+    lookupUnitRegistry,
     verifyQrSecurity,
     allocateStickerBatch,
     applyBatchVoidToRegistry,

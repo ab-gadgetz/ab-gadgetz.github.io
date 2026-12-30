@@ -21,6 +21,12 @@ const state = {
   activeCcView: 'compare',
   userRole: 'ADMIN',
   userBranchId: '',
+  quickRestockEnabled: true,
+  restockHideOldLduRepaired: true,
+  restockAutoSuggestActive: false,
+  cashierSwapType: 'Cellphones',
+  quickRestockBranchId: 'br-molave',
+  quickRestockPicks: new Map(),
 };
 
 const fmtCurrency = (n) =>
@@ -144,6 +150,7 @@ function syncInventoryToolHeaderState() {
   document.getElementById('inventorySummaryGrid')?.classList.toggle('hidden', !(isInv || tab === 'repos'));
   document.getElementById('invToolsWrap')?.classList.toggle('hidden', !isInv || state.userRole !== 'ADMIN');
   document.getElementById('cashierHeaderActions')?.classList.toggle('hidden', !isInv || state.userRole !== 'CASHIER');
+  document.getElementById('cashierRepoHeaderActions')?.classList.toggle('hidden', tab !== 'repos' || state.userRole !== 'CASHIER');
 
   // Remove Current Inventory filter bar, download logos, and brand grid when Repo & Pricing is active
   document.getElementById('invFilterBar')?.classList.toggle('hidden', isRepoTool);
@@ -205,10 +212,16 @@ async function refreshActiveTab() {
     if (tab === 'inventory') {
       await loadInventory();
       if (state.activeInvTool === 'restock') await loadPlanning();
+      if (state.activeInvTool === 'stockswap') {
+        await Promise.all([loadDemandIndexForSwaps(), loadStockSwapRequests(false)]);
+        renderStockSwapTool();
+      }
       if (state.activeInvTool === 'repo') {
         mountRepoPricingPanel('tool');
         await renderRepoPricingTool();
       }
+    } else if (tab === 'stockswap') {
+      await loadCashierStockSwapTab();
     } else if (tab === 'sales') {
       await loadSalesSummary();
     } else if (tab === 'cashflow') {
@@ -230,6 +243,8 @@ async function refreshActiveTab() {
     } else if (tab === 'repos') {
       mountRepoPricingPanel('tab');
       await renderRepoPricingTool();
+    } else if (tab === 'birBooks') {
+      await loadBirBooksTab();
     }
   } catch (err) {
     console.error('refreshActiveTab error:', err);
@@ -271,8 +286,15 @@ document.querySelectorAll('.inv-tool-btn').forEach((btn) => {
     });
     setInvToolsMenuOpen(false);
     syncInventoryToolHeaderState();
-    if (state.activeInvTool === 'restock' && !state.planning) loadPlanning();
-    if (state.activeInvTool === 'stockswap') renderStockSwapTool();
+    if (state.activeInvTool === 'restock') {
+      if (!state.planning) loadPlanning();
+      renderQuickRestockBar();
+    }
+    if (state.activeInvTool === 'stockswap') {
+      renderStockSwapTool();
+      loadDemandIndexForSwaps().then(() => { if (state.activeInvTool === 'stockswap') renderStockSwapTool(); });
+      loadStockSwapRequests(true).then(() => { if (state.activeInvTool === 'stockswap') renderStockSwapTool(); });
+    }
     if (state.activeInvTool === 'health') renderHealth();
     if (state.activeInvTool === 'repo') {
       mountRepoPricingPanel('tool');
@@ -311,6 +333,10 @@ let workerLivePromise = null;
 let workerRecCache = null;
 let workerRecFetchedAt = 0;
 let workerRecPromise = null;
+let workerInvCache = null;
+let workerInvFetchedAt = 0;
+let workerInvPromise = null;
+let workerInvUnavailableUntil = 0;
 let workerFollowupsCache = null;
 let workerFollowupsFetchedAt = 0;
 let workerQuotasCache = null;
@@ -344,6 +370,18 @@ function readCachedWorkerRec() {
     const cached = JSON.parse(localStorage.getItem('ab_worker_rec_v1') || 'null');
     if (cached && cached.syncedAt) {
       workerRecCache = cached;
+      return cached;
+    }
+  } catch {}
+  return null;
+}
+
+function readCachedWorkerInv() {
+  if (workerInvCache && workerInvCache.syncedAt) return workerInvCache;
+  try {
+    const cached = JSON.parse(localStorage.getItem('ab_worker_inv_v1') || 'null');
+    if (cached && cached.syncedAt) {
+      workerInvCache = cached;
       return cached;
     }
   } catch {}
@@ -433,6 +471,35 @@ async function fetchWorkerLiveReceivables(force = false) {
       if (workerRecPromise === p) workerRecPromise = null;
     });
   if (!force) workerRecPromise = p;
+  return p;
+}
+
+async function fetchWorkerLiveInventory(force = false) {
+  if (!force && workerInvUnavailableUntil > Date.now()) return readCachedWorkerInv();
+  if (!force && workerInvCache && Date.now() - workerInvFetchedAt < 15000) return workerInvCache;
+  if (!force && workerInvPromise) return workerInvPromise;
+  const qs = force ? `?force=1&_=${Date.now()}` : `?_=${Date.now()}`;
+  const p = fetchWorkerJson(`/api/live/inventory${qs}`, {}, 16000)
+    .then((data) => {
+      if (data && data.syncedAt) {
+        workerInvUnavailableUntil = 0;
+        workerInvCache = data;
+        workerInvFetchedAt = Date.now();
+        try { localStorage.setItem('ab_worker_inv_v1', JSON.stringify(data)); } catch {}
+      }
+      return workerInvCache || data;
+    })
+    .catch((err) => {
+      if (/HTTP 404/i.test(String(err?.message || ''))) {
+        workerInvUnavailableUntil = Date.now() + 60000;
+      }
+      if (workerInvCache) return workerInvCache;
+      return readCachedWorkerInv();
+    })
+    .finally(() => {
+      if (workerInvPromise === p) workerInvPromise = null;
+    });
+  if (!force) workerInvPromise = p;
   return p;
 }
 
@@ -800,13 +867,13 @@ async function syncFinancialCloudStores(force = false) {
     syncCloudKvState('cf_online_adj', 'ab_cf_online_adj_v1', {
       force,
       onApplied: () => {
-        if (state.activeTab === 'cashflow') renderCashFlow();
+        if (state.activeTab === 'cashflow' && state.salesFullCache) renderCashFlow();
       },
     }),
     syncCloudKvState('cf_remittances', 'ab_cf_remittances_v1', {
       force,
       onApplied: () => {
-        if (state.activeTab === 'cashflow') renderCashFlow();
+        if (state.activeTab === 'cashflow' && state.salesFullCache) renderCashFlow();
         if (state.activeTab === 'finance' && typeof renderFinanceExecutivePanels === 'function') renderFinanceExecutivePanels();
       },
     }),
@@ -1069,12 +1136,51 @@ function applyWorkerLiveToBundle(bundle, live) {
       const k = instKey(li);
       const rem = baseCounts.get(k) || 0;
       if (rem > 0) baseCounts.set(k, rem - 1);
-      else extraInst.push(li);
+      else extraInst.push({ ...li, balance: li.balance ?? (Number(li.amount) || 0), status: li.status || 'active' });
     }
     bundle.allInstallments = [...baseInst, ...extraInst];
   }
 
   return bundle;
+}
+
+function applyWorkerInventoryToBundle(bundle, invLive) {
+  if (!bundle || !invLive || !invLive.syncedAt) return { applied: false, changed: false, deliveriesChanged: false };
+  bundle._workerInv = invLive;
+  if (!bundle.inventory?.items?.length && !Array.isArray(bundle.allDeliveries)) {
+    return { applied: false, changed: false, deliveriesChanged: false };
+  }
+  const baseInvTs = String(bundle._invSyncedAt || bundle._baseSyncedAt || '');
+  const liveSyncedAt = String(invLive.syncedAt || '');
+  if (baseInvTs && liveSyncedAt && liveSyncedAt < baseInvTs) {
+    return { applied: false, changed: false, deliveriesChanged: false };
+  }
+  if (!window.ABMathCore || typeof window.ABMathCore.applyLiveInventorySnapshot !== 'function') {
+    return { applied: false, changed: false, deliveriesChanged: false };
+  }
+  const res = window.ABMathCore.applyLiveInventorySnapshot(bundle.inventory, bundle.allDeliveries, invLive, { baseSyncedAt: baseInvTs });
+  if (!res?.applied) return res || { applied: false, changed: false, deliverablesChanged: false };
+
+  bundle.inventory = res.inventory;
+  bundle.allDeliveries = res.allDeliveries;
+  bundle._invSyncedAt = liveSyncedAt;
+  bundle._workerInvApplied = true;
+  if (!bundle.syncedAt || liveSyncedAt >= String(bundle.syncedAt)) {
+    bundle.syncedAt = liveSyncedAt;
+    bundle.liveSynced = true;
+    bundle._workerApplied = true;
+  }
+  if (ghBundleCache === bundle) {
+    if (state.inventory) {
+      state.inventory = bundle.inventory;
+      state._invLoadedAt = Date.now();
+    }
+    if (Array.isArray(bundle.allDeliveries)) {
+      state.abDeliveries = bundle.allDeliveries;
+    }
+    if (res.changed) state._catalogCache = null;
+  }
+  return res;
 }
 
 const PORTAL_JSON_CACHE = 'ab-portal-v2';
@@ -1099,13 +1205,13 @@ async function fetchJsonWithCache(pathUrl, force = false, { onRevalidate = null 
       if (cachedRes) {
         const cachedData = await cachedRes.json();
         const cachedAt = Number(cachedRes.headers.get('x-ab-cached-at')) || 0;
-        if (Date.now() - cachedAt < 60000) {
+        if (Date.now() - cachedAt < 15000) {
           return cachedData;
         }
         staleCachedData = cachedData;
         // Stale-while-revalidate: return cached JSON immediately, refresh Cache Storage, and notify caller if newer build arrived
         const lastReval = ghJsonRevalidateTs.get(pathUrl) || 0;
-        if (Date.now() - lastReval > 30000) {
+        if (Date.now() - lastReval > 15000) {
           ghJsonRevalidateTs.set(pathUrl, Date.now());
           fetch(`${pathUrl}?v=${Date.now()}`, { cache: 'no-store' })
             .then((r) => (r.ok ? r.text() : null))
@@ -1142,8 +1248,9 @@ async function fetchJsonWithCache(pathUrl, force = false, { onRevalidate = null 
   }
 }
 
-async function getGhBundle(force = false) {
-  if (!force && ghBundleCache && Date.now() - ghBundleFetchedAt < 300000) return ghBundleCache;
+async function getGhBundle(force = false, opts = {}) {
+  const forceWorker = opts.forceWorker !== undefined ? Boolean(opts.forceWorker) : force;
+  if (!force && ghBundleCache && Date.now() - ghBundleFetchedAt < 45000) return ghBundleCache;
   if (!force && ghBundlePromise) return ghBundlePromise;
   const isStaffPortal = window.AB_PORTAL_MODE === 'staff' || (state.userRole && state.userRole !== 'ADMIN');
   const primaryUrl = isStaffPortal ? '../data/staff-bundle.json' : '../data/core-bundle.json';
@@ -1162,10 +1269,11 @@ async function getGhBundle(force = false) {
   if (force) {
     ghBundlePromise = Promise.all([
       fetchJsonWithCache(primaryUrl, true).catch(() => fetchJsonWithCache('../data/admin-bundle.json', true)),
-      fetchWorkerLiveCashflow(true).catch(() => null),
-      fetchWorkerState('preorder_units', true).catch(() => null),
+      fetchWorkerLiveCashflow(forceWorker).catch(() => null),
+      fetchWorkerLiveInventory(forceWorker).catch(() => null),
+      fetchWorkerState('preorder_units', forceWorker).catch(() => null),
     ])
-      .then(([data, workerLive, workerPo]) => {
+      .then(([data, workerLive, workerInv, workerPo]) => {
         if (data) data._baseSyncedAt = data.inventorySyncedAt || data.syncedAt || '';
         ghBundleCache = data;
         ghBundleFetchedAt = Date.now();
@@ -1176,6 +1284,7 @@ async function getGhBundle(force = false) {
           ghBundleCache._forceChunkSet = new Set(['inventory', 'movements', 'transactions', 'expenses', 'history-installments']);
         }
         if (workerLive) applyWorkerLiveToBundle(ghBundleCache, workerLive);
+        if (workerInv && ghBundleCache) applyWorkerInventoryToBundle(ghBundleCache, workerInv);
         applyWorkerPreOrder(ghBundleCache, workerPo);
         return ghBundleCache;
       })
@@ -1197,11 +1306,13 @@ async function getGhBundle(force = false) {
     freshCore._forceChunkSet = new Set(['inventory', 'movements', 'transactions', 'expenses', 'history-installments']);
     const prevWorkerLive = ghBundleCache?._workerLive || readCachedWorkerLive();
     const prevWorkerRec = ghBundleCache?._workerRec || readCachedWorkerRec();
+    const prevWorkerInv = ghBundleCache?._workerInv || readCachedWorkerInv();
     ghBundleCache = freshCore;
     ghBundleFetchedAt = Date.now();
     ghChunkCache.clear();
     if (prevWorkerLive) applyWorkerLiveToBundle(ghBundleCache, prevWorkerLive);
     if (prevWorkerRec) applyWorkerReceivablesToBundle(ghBundleCache, prevWorkerRec);
+    if (prevWorkerInv) applyWorkerInventoryToBundle(ghBundleCache, prevWorkerInv);
     state._invLoadedAt = 0;
     state._quotasLoadedAt = 0;
     state._recLoadedAt = 0;
@@ -1229,8 +1340,11 @@ async function getGhBundle(force = false) {
       if (cachedLive) applyWorkerLiveToBundle(ghBundleCache, cachedLive);
       const cachedRec = readCachedWorkerRec();
       if (cachedRec) applyWorkerReceivablesToBundle(ghBundleCache, cachedRec);
+      const cachedInv = readCachedWorkerInv();
+      if (cachedInv) applyWorkerInventoryToBundle(ghBundleCache, cachedInv);
 
       const prevLiveTs = cachedLive?.syncedAt || '';
+      const prevInvTs = cachedInv?.syncedAt || '';
       fetchWorkerLiveCashflow(false)
         .then((workerLive) => {
           if (workerLive?.syncedAt && workerLive.syncedAt !== prevLiveTs && ghBundleCache) {
@@ -1238,6 +1352,25 @@ async function getGhBundle(force = false) {
             state.salesFullCache = null;
             state._quotasLoadedAt = 0;
             scheduleActiveTabSoftRefresh(['sales', 'cashflow', 'finance', 'quotas', 'activity']);
+          }
+        })
+        .catch(() => {});
+      fetchWorkerLiveInventory(false)
+        .then((workerInv) => {
+          if (workerInv?.syncedAt && workerInv.syncedAt !== prevInvTs && ghBundleCache) {
+            const invRes = applyWorkerInventoryToBundle(ghBundleCache, workerInv);
+            if (invRes?.changed || invRes?.applied) {
+              if (state.inventory) {
+                state.inventory = ghBundleCache.inventory;
+                state._invLoadedAt = Date.now();
+              }
+              state._catalogCache = null;
+              populateSelects();
+              renderAdminActionAlerts();
+              if (invRes.changed) {
+                scheduleActiveTabSoftRefresh(['inventory', 'catalogs', 'websiteStock', 'activity', 'stockswap']);
+              }
+            }
           }
         })
         .catch(() => {});
@@ -1272,109 +1405,138 @@ async function getGhChunk(name, force = false, opts = {}) {
 
 async function ensureGhChunk(bundle, kind) {
   if (!bundle) return;
-  const expectedBaseTs = bundle._baseSyncedAt || '';
-  const loadAlignedChunk = async (chunkName, opts = {}) => {
-    const forceThis = Boolean(bundle._forceChunkSet?.has(kind) || bundle._forceReloadChunks);
-    if (bundle._forceChunkSet) bundle._forceChunkSet.delete(kind);
-    if (!bundle._forceChunkSet?.size) bundle._forceReloadChunks = false;
-    let d = await getGhChunk(chunkName, forceThis, opts).catch(() => null);
-    if (!forceThis && d && expectedBaseTs && d.syncedAt !== expectedBaseTs) {
-      d = await getGhChunk(chunkName, true).catch(() => d);
-    }
-    return d;
-  };
-  if (kind === 'inventory' && (!(bundle.inventory?.items?.length) || bundle._forceChunkSet?.has('inventory') || bundle._forceReloadChunks)) {
-    const d = await loadAlignedChunk('inventory-bundle', {
-      onRevalidate: (fresh) => {
-        if (!fresh?.inventory) return;
-        const freshTs = fresh.syncedAt || '';
-        if (freshTs && freshTs === bundle._invSyncedAt) return;
-        ghChunkCache.set('inventory-bundle', fresh);
-        bundle.inventory = fresh.inventory;
-        bundle._invSyncedAt = freshTs || bundle._invSyncedAt;
-        if (fresh.catalogRules) bundle.catalogRules = fresh.catalogRules;
-        if (fresh.abSupplierCatalog) bundle.abSupplierCatalog = fresh.abSupplierCatalog;
-        if (ghBundleCache === bundle) {
-          state._invLoadedAt = 0;
-          state._catalogCache = null;
-          scheduleActiveTabSoftRefresh(['inventory', 'catalogs']);
-        }
-      },
-    });
-    if (d?.syncedAt) bundle._invSyncedAt = d.syncedAt;
-    if (d?.inventory) bundle.inventory = d.inventory;
-    if (d?.catalogRules) bundle.catalogRules = d.catalogRules;
-    if (d?.abSupplierCatalog) bundle.abSupplierCatalog = d.abSupplierCatalog;
-    const applyWorkerPhotos = (workerPhotos) => {
-      if (!workerPhotos?.photos) return false;
-      bundle._workerPhotos = workerPhotos.photos;
-      let changed = false;
-      if (bundle.inventory?.items?.length) {
-        for (const it of bundle.inventory.items) {
-          if (Array.isArray(workerPhotos.photos[it.id])) {
-            const nextUrl = workerPhotos.photos[it.id][0] || '';
-            if (it.imageUrl !== nextUrl) changed = true;
-            it.imageUrls = workerPhotos.photos[it.id];
-            it.imageUrl = nextUrl;
-          }
-        }
+  if (!bundle._chunkPromises) bundle._chunkPromises = new Map();
+  if (bundle._chunkPromises.has(kind)) return bundle._chunkPromises.get(kind);
+
+  const run = (async () => {
+    const expectedBaseTs = bundle._baseSyncedAt || '';
+    const loadAlignedChunk = async (chunkName, opts = {}) => {
+      const forceThis = Boolean(bundle._forceChunkSet?.has(kind) || bundle._forceReloadChunks);
+      if (bundle._forceChunkSet) bundle._forceChunkSet.delete(kind);
+      if (!bundle._forceChunkSet?.size) bundle._forceReloadChunks = false;
+      let d = await getGhChunk(chunkName, forceThis, opts).catch(() => null);
+      if (!forceThis && d && expectedBaseTs && d.syncedAt !== expectedBaseTs) {
+        d = await getGhChunk(chunkName, true).catch(() => d);
       }
-      return changed;
+      return d;
     };
-    if (workerPhotosCache?.photos) {
-      applyWorkerPhotos(workerPhotosCache);
-    } else {
-      fetchWorkerState('product_photos', false)
-        .then((wp) => {
-          if (applyWorkerPhotos(wp)) {
+    if (kind === 'inventory' && (!(bundle.inventory?.items?.length) || bundle._forceChunkSet?.has('inventory') || bundle._forceReloadChunks)) {
+      const d = await loadAlignedChunk('inventory-bundle', {
+        onRevalidate: (fresh) => {
+          if (!fresh?.inventory) return;
+          const freshTs = fresh.syncedAt || '';
+          if (freshTs && freshTs === bundle._invSyncedAt) return;
+          ghChunkCache.set('inventory-bundle', fresh);
+          bundle.inventory = fresh.inventory;
+          bundle._invSyncedAt = freshTs || bundle._invSyncedAt;
+          if (fresh.catalogRules) bundle.catalogRules = fresh.catalogRules;
+          if (fresh.abSupplierCatalog) bundle.abSupplierCatalog = fresh.abSupplierCatalog;
+          const workerInv = bundle._workerInv || readCachedWorkerInv();
+          if (workerInv) applyWorkerInventoryToBundle(bundle, workerInv);
+          if (ghBundleCache === bundle) {
+            state.inventory = bundle.inventory;
+            state._invLoadedAt = Date.now();
             state._catalogCache = null;
             scheduleActiveTabSoftRefresh(['inventory', 'catalogs']);
           }
-        })
-        .catch(() => {});
-    }
-  } else if (kind === 'movements' && (!(bundle.allMovements?.length) || bundle._forceChunkSet?.has('movements'))) {
-    const d = await loadAlignedChunk('movements-bundle');
-    if (d?.allMovements) bundle.allMovements = d.allMovements;
-  } else if (kind === 'transactions' && (!bundle._txChunkLoaded || bundle._forceChunkSet?.has('transactions'))) {
-    bundle._txChunkLoaded = true;
-    if (!(bundle.portal_transactions?.length) || bundle._forceChunkSet?.has('transactions')) {
-      const d = await loadAlignedChunk('transactions-bundle');
-      if (d?.portal_transactions) {
-        bundle._baseTransactions = d.portal_transactions;
-        bundle.portal_transactions = d.portal_transactions;
+        },
+      });
+      if (d?.syncedAt) bundle._invSyncedAt = d.syncedAt;
+      if (d?.inventory) bundle.inventory = d.inventory;
+      if (d?.catalogRules) bundle.catalogRules = d.catalogRules;
+      if (d?.abSupplierCatalog) bundle.abSupplierCatalog = d.abSupplierCatalog;
+      const activeWorkerInv = bundle._workerInv || readCachedWorkerInv();
+      if (activeWorkerInv) applyWorkerInventoryToBundle(bundle, activeWorkerInv);
+      const applyWorkerPhotos = (workerPhotos) => {
+        if (!workerPhotos?.photos) return false;
+        bundle._workerPhotos = workerPhotos.photos;
+        let changed = false;
+        if (bundle.inventory?.items?.length) {
+          for (const it of bundle.inventory.items) {
+            if (Array.isArray(workerPhotos.photos[it.id])) {
+              const nextUrl = workerPhotos.photos[it.id][0] || '';
+              if (it.imageUrl !== nextUrl) changed = true;
+              it.imageUrls = workerPhotos.photos[it.id];
+              it.imageUrl = nextUrl;
+            }
+          }
+        }
+        return changed;
+      };
+      if (workerPhotosCache?.photos) {
+        applyWorkerPhotos(workerPhotosCache);
+      } else {
+        fetchWorkerState('product_photos', false)
+          .then((wp) => {
+            if (applyWorkerPhotos(wp)) {
+              state._catalogCache = null;
+              scheduleActiveTabSoftRefresh(['inventory', 'catalogs']);
+            }
+          })
+          .catch(() => {});
       }
-      if (d?.portal_online_payments) {
-        bundle._baseOnlinePayments = d.portal_online_payments;
-        bundle.portal_online_payments = d.portal_online_payments;
+    } else if (kind === 'movements' && (!(bundle.allMovements?.length) || bundle._forceChunkSet?.has('movements'))) {
+      const d = await loadAlignedChunk('movements-bundle');
+      if (d?.allMovements) bundle.allMovements = d.allMovements;
+    } else if (kind === 'transactions' && (!bundle._txChunkLoaded || bundle._forceChunkSet?.has('transactions'))) {
+      let ok = false;
+      if (!(bundle.portal_transactions?.length) || bundle._forceChunkSet?.has('transactions')) {
+        const d = await loadAlignedChunk('transactions-bundle');
+        if (d?.portal_transactions) {
+          bundle._baseTransactions = d.portal_transactions;
+          bundle.portal_transactions = d.portal_transactions;
+          ok = true;
+        }
+        if (d?.portal_online_payments) {
+          bundle._baseOnlinePayments = d.portal_online_payments;
+          bundle.portal_online_payments = d.portal_online_payments;
+        }
+      } else {
+        bundle._baseTransactions = bundle.portal_transactions;
+        bundle._baseOnlinePayments = bundle.portal_online_payments || [];
+        ok = true;
       }
-    } else {
-      bundle._baseTransactions = bundle.portal_transactions;
-      bundle._baseOnlinePayments = bundle.portal_online_payments || [];
-    }
-    if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
-  } else if (kind === 'expenses' && (!bundle._expChunkLoaded || bundle._forceChunkSet?.has('expenses'))) {
-    bundle._expChunkLoaded = true;
-    if (!(bundle.allExpenses?.length) || bundle._forceChunkSet?.has('expenses')) {
-      const d = await loadAlignedChunk('expenses-bundle');
-      if (d?.allExpenses) {
-        bundle._baseExpenses = d.allExpenses;
-        bundle.allExpenses = d.allExpenses;
+      if (ok) {
+        bundle._txChunkLoaded = true;
+        if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
       }
-    } else {
-      bundle._baseExpenses = bundle.allExpenses;
+    } else if (kind === 'expenses' && (!bundle._expChunkLoaded || bundle._forceChunkSet?.has('expenses'))) {
+      let ok = false;
+      if (!(bundle.allExpenses?.length) || bundle._forceChunkSet?.has('expenses')) {
+        const d = await loadAlignedChunk('expenses-bundle');
+        if (d?.allExpenses) {
+          bundle._baseExpenses = d.allExpenses;
+          bundle.allExpenses = d.allExpenses;
+          ok = true;
+        }
+      } else {
+        bundle._baseExpenses = bundle.allExpenses;
+        ok = true;
+      }
+      if (ok) {
+        bundle._expChunkLoaded = true;
+        if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
+      }
+    } else if (kind === 'history-installments' && (!bundle._historyInstLoaded || bundle._forceChunkSet?.has('history-installments'))) {
+      const d = await loadAlignedChunk('history-installments');
+      if (d?.historyInstallments) {
+        bundle._historyInstLoaded = true;
+        if (d.historyInstallments.length) {
+          const seenInst = new Set((bundle._baseInstallments || bundle.allInstallments || []).map((x) => `${x.branch_id || ''}::${x.account_no || x.sale_date}::${x.unit || ''}`));
+          const extraHist = d.historyInstallments.filter((x) => !seenInst.has(`${x.branch_id || ''}::${x.account_no || x.sale_date}::${x.unit || ''}`));
+          bundle._baseInstallments = [...(bundle._baseInstallments || bundle.allInstallments || []), ...extraHist];
+          bundle.allInstallments = [...(bundle.allInstallments || []), ...extraHist];
+          if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
+        }
+      }
     }
-    if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
-  } else if (kind === 'history-installments' && (!bundle._historyInstLoaded || bundle._forceChunkSet?.has('history-installments'))) {
-    bundle._historyInstLoaded = true;
-    const d = await loadAlignedChunk('history-installments');
-    if (d?.historyInstallments?.length) {
-      const seenInst = new Set((bundle._baseInstallments || bundle.allInstallments || []).map((x) => `${x.branch_id || ''}::${x.account_no || x.sale_date}::${x.unit || ''}`));
-      const extraHist = d.historyInstallments.filter((x) => !seenInst.has(`${x.branch_id || ''}::${x.account_no || x.sale_date}::${x.unit || ''}`));
-      bundle._baseInstallments = [...(bundle._baseInstallments || bundle.allInstallments || []), ...extraHist];
-      bundle.allInstallments = [...(bundle.allInstallments || []), ...extraHist];
-      if (bundle._workerLive) applyWorkerLiveToBundle(bundle, bundle._workerLive);
-    }
+  })();
+
+  bundle._chunkPromises.set(kind, run);
+  try {
+    return await run;
+  } finally {
+    if (bundle._chunkPromises.get(kind) === run) bundle._chunkPromises.delete(kind);
   }
 }
 
@@ -2199,6 +2361,8 @@ async function staticGhApi(url, opts = {}) {
     updateSyncPill({ ...(state.syncState || {}), isSyncing: true });
     workerLiveFetchedAt = 0;
     workerRecFetchedAt = 0;
+    workerInvFetchedAt = 0;
+    workerInvUnavailableUntil = 0;
     workerFollowupsFetchedAt = 0;
     workerQuotasFetchedAt = 0;
     workerPhotosFetchedAt = 0;
@@ -2208,11 +2372,23 @@ async function staticGhApi(url, opts = {}) {
     state._recLoadedAt = 0;
     state._catalogCache = null;
     syncFinancialCloudStores(true).catch(() => {});
-    const [b, rec] = await Promise.all([
+    const [b, rec, invLive] = await Promise.all([
       getGhBundle(true),
       fetchWorkerLiveReceivables(true).catch(() => null),
+      fetchWorkerLiveInventory(true).catch(() => null),
     ]);
     if (b && rec) applyWorkerReceivablesToBundle(b, rec);
+    if (b) {
+      await ensureGhChunk(b, 'inventory').catch(() => {});
+      if (invLive) applyWorkerInventoryToBundle(b, invLive);
+      if (b.inventory) {
+        state.inventory = b.inventory;
+        state._invLoadedAt = Date.now();
+      }
+      if (Array.isArray(b.allDeliveries)) {
+        state.abDeliveries = b.allDeliveries;
+      }
+    }
     state.salesFullCache = null;
     updateSyncPill({
       running: false,
@@ -2596,6 +2772,7 @@ async function staticGhApi(url, opts = {}) {
       quotas: { updatedAt: (hasPending ? local.updatedAt : '') || workerQ?.updatedAt || local.updatedAt || base.updatedAt, months: mergedMonths, visibleMonths: mergedVisible },
       _instCutoff: bundle.instCutoff || null,
       webSummaries: bundle.branchWebSummaries || {},
+      webAccountGroups: bundle.webAccountGroups || {},
       installments: bundle.allInstallments || [],
       payments: bundle.allPayments || [],
       pastDues: bundle.allPastDues || [],
@@ -2605,6 +2782,26 @@ async function staticGhApi(url, opts = {}) {
   }
   if (pathname === '/api/inventory') {
     await ensureGhChunk(bundle, 'inventory');
+    const cachedInv = bundle._workerInv || readCachedWorkerInv();
+    if (cachedInv && (!bundle._workerInvApplied || String(cachedInv.syncedAt || '') > String(bundle._invSyncedAt || ''))) {
+      applyWorkerInventoryToBundle(bundle, cachedInv);
+    }
+    if (!workerInvFetchedAt || (Date.now() - workerInvFetchedAt > 15000)) {
+      fetchWorkerLiveInventory(false)
+        .then((invLive) => {
+          if (!invLive?.syncedAt) return;
+          const res = applyWorkerInventoryToBundle(bundle, invLive);
+          if (res?.changed) {
+            state.inventory = bundle.inventory;
+            state._invLoadedAt = Date.now();
+            state._catalogCache = null;
+            populateSelects();
+            renderAdminActionAlerts();
+            if (state.activeTab === 'inventory' && typeof renderInventory === 'function') renderInventory();
+          }
+        })
+        .catch(() => {});
+    }
     if (bundle.allDeposits === undefined || !bundle._workerRecApplied) {
       fetchWorkerLiveReceivables(false)
         .then((rec) => {
@@ -2885,7 +3082,7 @@ async function staticGhApi(url, opts = {}) {
             applyWorkerReceivablesToBundle(bundle, workerRec);
             state._recLoadedAt = 0;
             state.salesFullCache = null;
-            scheduleActiveTabSoftRefresh(['receivables', 'quotas', 'repos']);
+            scheduleActiveTabSoftRefresh(['receivables', 'quotas', 'repos', 'cashflow', 'sales', 'finance']);
           }
         })
         .catch(() => {});
@@ -3118,11 +3315,21 @@ async function saveProductSupplierCosts(productId, { costAb, costAk, costOnline 
   // Sync any active restock plan rows for this product
   if (state.restockPlan?.length && prod) {
     const mode = document.querySelector('input[name="restockSupplierMode"]:checked')?.value || 'LOWEST';
-    const sup = resolveSupplierForProduct(prod, mode);
     for (const r of state.restockPlan) {
-      if (r.productId === productId && sup) {
-        r.supplier = sup.supplier;
-        r.unitCost = sup.unitCost;
+      if (r.productId !== productId) continue;
+      if (r.isQuickPick) {
+        const sup = resolveQuickRestockSupplier(prod, r.supplier);
+        if (sup) {
+          r.supplier = sup.supplier;
+          r.unitCost = sup.unitCost;
+          r.isEstimatedCost = sup.isEstimatedCost;
+        }
+      } else {
+        const sup = resolveSupplierForProduct(prod, mode);
+        if (sup) {
+          r.supplier = sup.supplier;
+          r.unitCost = sup.unitCost;
+        }
       }
     }
   }
@@ -3130,7 +3337,7 @@ async function saveProductSupplierCosts(productId, { costAb, costAk, costOnline 
 }
 
 async function loadInventory(forceRefresh = false) {
-  const fresh = !forceRefresh && state.inventory && Date.now() - (state._invLoadedAt || 0) < 300000;
+  const fresh = !forceRefresh && state.inventory && Date.now() - (state._invLoadedAt || 0) < 20000;
   if (!fresh) {
     state.inventory = await api('/api/inventory');
     state._invLoadedAt = Date.now();
@@ -3152,9 +3359,12 @@ async function loadInventory(forceRefresh = false) {
           item.cost_online = ov.cost_online;
         }
         const lov = lcOverrides[item.id];
-        if (lov) {
-          item.lifecycle_status = lov.lifecycle_status || item.lifecycle_status;
-          item.supplier_missing_since = lov.supplier_missing_since ?? item.supplier_missing_since;
+        const lovStatus = typeof lov === 'string' ? lov : lov?.lifecycle_status;
+        if (lovStatus) {
+          item.lifecycle_status = lovStatus;
+          if (lov && typeof lov === 'object' && lov.supplier_missing_since !== undefined) {
+            item.supplier_missing_since = lov.supplier_missing_since;
+          }
         }
         if (item.lifecycle_status === 'Subject to Phaseout' && item.supplier_missing_since && hasThreeMonthsPassedClient(item.supplier_missing_since, todayIso)) {
           item.lifecycle_status = 'Phaseout / Do Not Reorder';
@@ -3163,10 +3373,15 @@ async function loadInventory(forceRefresh = false) {
     }
     populateSelects();
     loadSupplierCatalog().catch(() => {});
+    if (IS_STATIC_GH) loadRemoteLifecycleOverrides().catch(() => {});
   }
   if (state.activeTab === 'inventory') {
     renderInventory();
     if (state.activeInvTool === 'health') renderHealth();
+  }
+  if (state.userRole === 'ADMIN' && !state._swapReqsBootLoaded) {
+    state._swapReqsBootLoaded = true;
+    loadStockSwapRequests(false).then(() => { renderAdminActionAlerts(); }).catch(() => {});
   }
   renderAdminActionAlerts();
 }
@@ -3179,6 +3394,11 @@ function renderAdminActionAlerts() {
     return;
   }
   const pills = [];
+  // 0. Pending Cashier Monday Stockswap Requests
+  const pendingSwaps = (state.stockSwapRequests || []).filter((r) => r && r.status === 'Pending');
+  if (pendingSwaps.length > 0) {
+    pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="stockswap" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(34,197,94,0.55);color:#86efac;background:rgba(22,101,52,0.35);">🔄 ${fmtNum(pendingSwaps.length)} Pending Stockswap Request${pendingSwaps.length === 1 ? '' : 's'}</button>`);
+  }
   // 1. Deposits turning repo-eligible (Overdue or This Month)
   const deps = state.quotasData?.deposits || ghBundleCache?.allDeposits || [];
   if (deps.length && typeof evaluateDepositRepoWindow === 'function' && typeof getDepositDatesMap === 'function') {
@@ -3232,6 +3452,15 @@ function renderAdminActionAlerts() {
       pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="restock" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(96,165,250,0.45);color:#bfdbfe;">📦 ${fmtNum(lowActiveCnt)} Low/Out Models</button>`);
     }
   }
+  // 4. Unapproved Web AB Stock Deductions (DAMAGE / FREE / REPLACEMENT on Cellphones or Acc >= ₱300)
+  const auditMovements = ghBundleCache?.allMovements || state.activity?.allMovements || [];
+  if (auditMovements.length && typeof getStockDeductionAuditRows === 'function') {
+    const pendingHighVal = getStockDeductionAuditRows(auditMovements, { risk: 'HIGH_VALUE', status: 'PENDING', allDates: true });
+    if (pendingHighVal.length > 0) {
+      const valSum = pendingHighVal.reduce((s, r) => s + r.totalValue, 0);
+      pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="deductions" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(239,68,68,0.65);color:#fecaca;background:rgba(153,27,27,0.4);">🚨 ${fmtNum(pendingHighVal.length)} Unapproved Stock Out (${fmtCurrency(valSum)})</button>`);
+    }
+  }
 
   if (!pills.length) {
     bar.classList.add('hidden');
@@ -3266,6 +3495,15 @@ function renderAdminActionAlerts() {
         switchTab('inventory');
         const restockBtn = document.querySelector('.inv-tool-btn[data-tool="restock"]');
         if (restockBtn && state.activeInvTool !== 'restock') restockBtn.click();
+      } else if (act === 'stockswap') {
+        switchTab('inventory');
+        const swBtn = document.querySelector('.inv-tool-btn[data-tool="stockswap"]');
+        if (swBtn && state.activeInvTool !== 'stockswap') swBtn.click();
+      } else if (act === 'deductions') {
+        switchTab('activity');
+        setTimeout(() => {
+          document.getElementById('stockDeductionAuditPanel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 120);
       }
     });
   });
@@ -3762,8 +4000,39 @@ function renderModelCard(item, visibleBranches) {
   const isSel = isAdmin && state.selectedProducts.has(item.id);
   const qtyCls = item.scopedAvail === 0 ? 'model-card-qty zero' : 'model-card-qty';
   const isFreebie = isFreebieAccessory(item);
+  const isRestockTapMode = isAdmin && state.activeInvTool === 'restock' && state.quickRestockEnabled !== false && !isRepoInventoryItem(item);
+  const pickedRows = isRestockTapMode
+    ? (state.restockPlan || []).filter((r) => r.productId === item.id && r.selected && Number(r.qty) > 0)
+    : [];
+  const pickedQty = pickedRows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+  const activeBrId = isRestockTapMode ? getActiveQuickRestockBranchId() : '';
+  const activeBrName = isRestockTapMode
+    ? (state.inventory?.branches?.find((b) => b.id === activeBrId)?.name || 'Molave')
+    : '';
+  const activeSupShort = isRestockTapMode ? getSupplierShortLabel(getActiveRestockSupplierMode()) : '';
+  const pickedTags = pickedRows.length
+    ? pickedRows
+        .map((r) => `${r.branchName}:${r.qty} (${getSupplierShortLabel(r.supplier)})`)
+        .join(' • ')
+    : '';
+  const cardClasses = [
+    'model-card',
+    isRestockTapMode ? 'restock-pick-mode' : '',
+    pickedQty > 0 ? 'restock-picked' : '',
+  ].filter(Boolean).join(' ');
+  const restockBarHtml = isRestockTapMode
+    ? `<div class="model-card-restock-bar">
+        ${pickedQty > 0
+          ? `<span style="color:#6ee7b7;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${String(pickedTags).replace(/"/g, '&quot;')}">✓ In Restock: ${fmtNum(pickedQty)} pc${pickedQty === 1 ? '' : 's'}</span>`
+          : `<span style="color:var(--gold-bright);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">+ Tap to add (${activeBrName} • ${activeSupShort})</span>`}
+        <span class="quick-restock-controls">
+          ${pickedQty > 0 ? `<button type="button" class="secondary quick-restock-dec-btn" data-quick-restock-dec="${item.id}" title="Remove 1 pc from ${activeBrName}">−</button><button type="button" class="quick-restock-inc-btn" data-quick-restock-inc="${item.id}" title="Add 1 more pc for ${activeBrName} (${activeSupShort})">+</button>` : ''}
+          <button type="button" class="secondary model-card-photo-btn" data-open-photo-id="${item.id}" title="Edit product photo / info">📷</button>
+        </span>
+      </div>`
+    : '';
   return `
-    <div class="model-card" ${isCashier ? `data-inv-calc-id="${item.id}" style="cursor:pointer;"` : isAdmin ? `data-admin-photo-id="${item.id}" style="cursor:pointer;${isSel ? 'border-color:var(--gold);background:linear-gradient(165deg,#332f20 0%,#1f1d16 100%);' : ''}"` : `style="${isSel ? 'border-color:var(--gold);background:linear-gradient(165deg,#332f20 0%,#1f1d16 100%);' : ''}"`}>
+    <div class="${cardClasses}" ${isCashier ? `data-inv-calc-id="${item.id}" style="cursor:pointer;"` : isAdmin ? `data-admin-photo-id="${item.id}" ${isRestockTapMode ? `data-restock-pick-id="${item.id}"` : ''} style="cursor:pointer;${isSel && pickedQty === 0 ? 'border-color:var(--gold);background:linear-gradient(165deg,#332f20 0%,#1f1d16 100%);' : ''}"` : `style="${isSel ? 'border-color:var(--gold);background:linear-gradient(165deg,#332f20 0%,#1f1d16 100%);' : ''}"`}>
       <div class="model-card-head">
         <div style="display:flex;gap:9px;align-items:center;min-width:0;">
           ${isAdmin ? `<input type="checkbox" class="model-select-chk" data-id="${item.id}" ${isSel ? 'checked' : ''} style="width:16px;height:16px;flex:0 0 16px;cursor:pointer;accent-color:var(--gold);" />` : ''}
@@ -3784,6 +4053,7 @@ function renderModelCard(item, visibleBranches) {
         ${isCashier && !isFreebie ? `<span style="color:var(--green);">Cash: <strong>${fmtCurrency(cashPrice)}</strong> <span style="color:var(--gold);margin-left:4px;">Options ›</span></span>` : ''}
         ${item.scopedAvail > 0 ? `<button type="button" class="secondary inv-item-qr-btn" data-qr-scope="${(item.product_type || 'Cellphones') === 'Accessories' ? 'accessories' : 'brandnew'}" data-qr-id="${item.id}" style="padding:2px 7px;font-size:10.5px;min-height:0;margin-left:auto;border-color:rgba(214,190,122,0.55);color:#dfd09b;" title="Print unique QR stickers for ${String(item.model || item.name || '').replace(/"/g, '&quot;')}">🏷️ QR</button>` : ''}
       </div>
+      ${restockBarHtml}
       ${lifecycleBadge}
     </div>
   `;
@@ -3792,6 +4062,7 @@ function renderModelCard(item, visibleBranches) {
 function renderInventory() {
   const data = state.inventory;
   if (!data) return;
+  if (typeof applyLifecycleOverridesToInventory === 'function') applyLifecycleOverridesToInventory();
 
   const { branches, items } = data;
   const globalBranchId = document.getElementById('globalBranch').value;
@@ -3799,7 +4070,11 @@ function renderInventory() {
     ? branches.filter((b) => b.id === globalBranchId)
     : branches;
 
-  const search = document.getElementById('invSearch').value.trim().toLowerCase();
+  const isRestockCardBrowse = state.userRole === 'ADMIN' && state.activeInvTool === 'restock' && state.quickRestockEnabled !== false;
+  const hideOldActive = isRestockCardBrowse && state.restockHideOldLduRepaired !== false;
+  const hideOldDemandIdx = hideOldActive && typeof buildRestockDemandIndex === 'function' ? buildRestockDemandIndex() : null;
+  const quickRestockSearch = isRestockCardBrowse ? (document.getElementById('restockQuickSearchInput')?.value || '').trim().toLowerCase() : '';
+  const search = quickRestockSearch || document.getElementById('invSearch').value.trim().toLowerCase();
   const cat = document.getElementById('invCategory').value;
   const stockView = getSelectedStockView();
   const selectedTypes = getSelectedProductTypes();
@@ -3846,8 +4121,20 @@ function renderInventory() {
     if (!matchSearch || !matchCat) continue;
 
     let matchView = true;
-    if (stockView === 'available') matchView = itemAvail > 0;
-    else if (stockView === 'missing_cost') matchView = itemAvail > 0 && (Number(item.cost_price) || 0) <= 0;
+    if (stockView === 'available') {
+      if (isRestockCardBrowse) {
+        const isAct = (item.lifecycle_status || 'Active') === 'Active';
+        if (!isAct) {
+          matchView = false;
+        } else if (hideOldActive && typeof isHiddenOldOrSpecialRestockItem === 'function') {
+          matchView = !isHiddenOldOrSpecialRestockItem(item, branches, hideOldDemandIdx);
+        } else {
+          matchView = true;
+        }
+      } else {
+        matchView = itemAvail > 0;
+      }
+    } else if (stockView === 'missing_cost') matchView = itemAvail > 0 && (Number(item.cost_price) || 0) <= 0;
     else if (stockView === 'subject_phaseout') matchView = item.lifecycle_status === 'Subject to Phaseout';
     else if (stockView === 'phaseout') matchView = item.lifecycle_status !== 'Active';
     else if (stockView === 'unavailable') matchView = itemAvail === 0;
@@ -4228,9 +4515,39 @@ function renderInventory() {
   });
 
   if (isAdmin) {
+    grid.querySelectorAll('.model-card-photo-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openAdminPhotoModal(btn.dataset.openPhotoId);
+      });
+    });
+    grid.querySelectorAll('.quick-restock-dec-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        quickAdjustRestockProduct(btn.dataset.quickRestockDec, -1, { updateSupplier: false });
+      });
+    });
+    grid.querySelectorAll('.quick-restock-inc-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        quickAdjustRestockProduct(btn.dataset.quickRestockInc, +1);
+      });
+    });
     grid.querySelectorAll('.model-card[data-admin-photo-id]').forEach((card) => {
       card.addEventListener('click', (e) => {
-        if (e.target.closest('.model-select-chk') || e.target.closest('.inv-item-qr-btn')) return;
+        if (
+          e.target.closest('.model-select-chk') ||
+          e.target.closest('.inv-item-qr-btn') ||
+          e.target.closest('.quick-restock-dec-btn') ||
+          e.target.closest('.quick-restock-inc-btn') ||
+          e.target.closest('.model-card-photo-btn')
+        ) {
+          return;
+        }
+        if (state.activeInvTool === 'restock' && state.quickRestockEnabled !== false && card.dataset.restockPickId) {
+          quickAdjustRestockProduct(card.dataset.restockPickId, +1);
+          return;
+        }
         openAdminPhotoModal(card.dataset.adminPhotoId);
       });
     });
@@ -4351,90 +4668,124 @@ function renderHealth() {
     </table>`;
 }
 
-function computeStockSwapSuggestions({ typeFilter = 'Cellphones', targetBranchId = 'ALL', modeFilter = 'ZERO_ONLY' } = {}) {
-  if (!state.inventory) return [];
-  const { branches, items } = state.inventory;
-  const suggestions = [];
+const STOCKSWAP_REQUESTS_KEY = 'branch_stockswap_requests';
+const STOCKSWAP_LOCAL_KEY = 'ab_stockswap_requests_v1';
+const STOCKSWAP_BRANCH_NAMES = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
 
-  for (const item of items) {
-    if (isRepoInventoryItem(item)) continue;
-    if ((item.lifecycle_status || 'Active') !== 'Active') continue;
-    const pType = item.product_type || 'Cellphones';
-    if (typeFilter !== 'ALL' && pType !== typeFilter) continue;
+function getClientManilaDayInfo(nowInput = new Date()) {
+  if (window.ABMathCore && typeof window.ABMathCore.getManilaWeekdayInfo === 'function') {
+    return window.ABMathCore.getManilaWeekdayInfo(nowInput);
+  }
+  const isoDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+  return { isoDate, weekday: 0, weekdayName: '', weekdayShort: '', isMonday: false, weekKey: isoDate, nextMondayIso: isoDate, nextMondayLabel: isoDate };
+}
 
-    // Build branch stock list for this product
-    const branchStates = branches.map((b) => {
-      const cell = item.byBranch[b.id] || { qtyAvailable: 0 };
-      return {
-        branchId: b.id,
-        branchName: b.name,
-        avail: Number(cell.qtyAvailable) || 0,
-      };
-    });
+function getLocalStockSwapRequests() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STOCKSWAP_LOCAL_KEY) || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
 
-    // Donors: branches with surplus >= 2 (keep at least 1 in donor, or 2 if donor is Molave and has >= 3)
-    const donors = branchStates
-      .map((bs) => {
-        const keepMin = bs.branchId === 'br-molave' && bs.avail >= 3 ? 2 : 1;
-        const surplus = Math.max(0, bs.avail - keepMin);
-        return { ...bs, remainingSurplus: surplus };
-      })
-      .filter((d) => d.remainingSurplus >= 1)
-      .sort((a, b) => b.remainingSurplus - a.remainingSurplus || b.avail - a.avail);
+function setLocalStockSwapRequests(list) {
+  try {
+    localStorage.setItem(STOCKSWAP_LOCAL_KEY, JSON.stringify((list || []).slice(0, 250)));
+  } catch {}
+}
 
-    if (!donors.length) continue;
-
-    // Needy branches: 0 stock (priority 1), or 1 stock when donor has >= 3 (priority 2)
-    const needy = branchStates
-      .filter((bs) => {
-        if (targetBranchId !== 'ALL' && bs.branchId !== targetBranchId) return false;
-        if (bs.avail === 0) return true;
-        if (modeFilter === 'ALL_BALANCE' && bs.avail === 1 && donors.some((d) => d.branchId !== bs.branchId && d.avail >= 3)) {
-          return true;
-        }
-        return false;
-      })
-      .sort((a, b) => a.avail - b.avail);
-
-    for (const target of needy) {
-      const donor = donors.find((d) => d.branchId !== target.branchId && d.remainingSurplus >= 1);
-      if (!donor) continue;
-      const desired = target.avail === 0 ? 1 : 1;
-      const swapQty = Math.min(donor.remainingSurplus, desired);
-      if (swapQty <= 0) continue;
-
-      donor.remainingSurplus -= swapQty;
-      suggestions.push({
-        productId: item.id,
-        sku: item.website_codes || item.sku,
-        model: item.model || item.name,
-        brand: item.brand || '',
-        productType: pType,
-        price: Number(item.base_price) || 0,
-        fromBranchId: donor.branchId,
-        fromBranch: donor.branchName,
-        fromBefore: donor.avail,
-        fromAfter: donor.avail - swapQty,
-        toBranchId: target.branchId,
-        toBranch: target.branchName,
-        toBefore: target.avail,
-        toAfter: target.avail + swapQty,
-        swapQty,
-        priority: target.avail === 0 ? '0-STOCK FILL' : 'BALANCE',
-        reason: target.avail === 0
-          ? `0 in ${target.branchName} • ${donor.branchName} has ${donor.avail}`
-          : `Low (${target.avail}) in ${target.branchName} • ${donor.branchName} has ${donor.avail}`,
-      });
+function mergeStockSwapRequestLists(localList, remoteList) {
+  const byId = new Map();
+  const stampOf = (r) => String(r?.completedAt || r?.reviewedAt || r?.updatedAt || r?.requestedAt || '');
+  for (const r of [...(localList || []), ...(remoteList || [])]) {
+    if (!r || !r.id) continue;
+    const prev = byId.get(r.id);
+    if (!prev || stampOf(r) >= stampOf(prev)) {
+      byId.set(r.id, r);
     }
   }
+  return [...byId.values()]
+    .sort((a, b) => String(b.requestedAt || '').localeCompare(String(a.requestedAt || '')))
+    .slice(0, 250);
+}
 
-  // Sort: 0-Stock Fills first, then highest donor stock, then lowest price
-  suggestions.sort((a, b) => {
-    if (a.toBefore !== b.toBefore) return a.toBefore - b.toBefore;
-    if (b.fromBefore !== a.fromBefore) return b.fromBefore - a.fromBefore;
-    return a.price - b.price || a.model.localeCompare(b.model);
-  });
-  return suggestions;
+async function loadStockSwapRequests(force = false) {
+  const local = getLocalStockSwapRequests();
+  state.stockSwapRequests = local;
+  try {
+    if (typeof fetchWorkerState === 'function') {
+      const rem = await fetchWorkerState(STOCKSWAP_REQUESTS_KEY, force).catch(() => null);
+      if (rem && Array.isArray(rem.requests)) {
+        const merged = mergeStockSwapRequestLists(local, rem.requests);
+        setLocalStockSwapRequests(merged);
+        state.stockSwapRequests = merged;
+      }
+    }
+  } catch {}
+  syncCashierStockSwapShortcutBtn();
+  return state.stockSwapRequests || [];
+}
+
+async function updateStockSwapRequestsInCloud(mutatorFn) {
+  const local = getLocalStockSwapRequests();
+  let baseList = local;
+  try {
+    if (typeof fetchWorkerState === 'function') {
+      const rem = await fetchWorkerState(STOCKSWAP_REQUESTS_KEY, true).catch(() => null);
+      if (rem && Array.isArray(rem.requests)) {
+        baseList = mergeStockSwapRequestLists(local, rem.requests);
+      }
+    }
+  } catch {}
+  const nextList = await mutatorFn(baseList.map((r) => ({ ...r })));
+  const cleaned = (Array.isArray(nextList) ? nextList : baseList)
+    .sort((a, b) => String(b.requestedAt || '').localeCompare(String(a.requestedAt || '')))
+    .slice(0, 250);
+  setLocalStockSwapRequests(cleaned);
+  state.stockSwapRequests = cleaned;
+  if (typeof putWorkerState === 'function') {
+    await putWorkerState(STOCKSWAP_REQUESTS_KEY, { updatedAt: new Date().toISOString(), requests: cleaned }).catch(() => {});
+  }
+  syncCashierStockSwapShortcutBtn();
+  if (state.userRole === 'ADMIN') renderAdminActionAlerts();
+  return cleaned;
+}
+
+async function loadDemandIndexForSwaps() {
+  if (!state.planning?.demandByProductBranch) {
+    try {
+      const p = await api('/api/planning');
+      if (p) state.planning = p;
+    } catch {}
+  }
+  return state.planning?.demandByProductBranch || buildRestockDemandIndex().byProdBranch;
+}
+
+function getStockSwapDemandLookup() {
+  if (state.planning?.demandByProductBranch && Object.keys(state.planning.demandByProductBranch).length > 0) {
+    return state.planning.demandByProductBranch;
+  }
+  return buildRestockDemandIndex().byProdBranch;
+}
+
+function computeStockSwapSuggestions({ typeFilter = 'Cellphones', targetBranchId = 'ALL', modeFilter = 'DEMAND_AND_ZERO', enforceMonday = false } = {}) {
+  if (!state.inventory) return [];
+  const { branches, items } = state.inventory;
+  const demandByProductBranch = getStockSwapDemandLookup();
+  if (window.ABMathCore && typeof window.ABMathCore.computeDemandSafeStockSwaps === 'function') {
+    return window.ABMathCore.computeDemandSafeStockSwaps({
+      items,
+      branches,
+      demandByProductBranch,
+      targetBranchId,
+      typeFilter,
+      modeFilter,
+      existingRequests: state.stockSwapRequests || [],
+      enforceMonday,
+    });
+  }
+  return [];
 }
 
 function formatSwapModelName(s) {
@@ -4486,11 +4837,444 @@ async function copyTextToClipboard(text) {
   return ok;
 }
 
+function formatSwapBadgeHtml(reqOrPriority) {
+  const txt = String(reqOrPriority || '');
+  if (/HIGH DEMAND/i.test(txt)) return `<span class="bir-badge-warn" style="border-color:rgba(239,68,68,0.5);background:rgba(239,68,68,0.16);color:#fca5a5;">🔥 ${escBirHtml ? escBirHtml(txt) : txt}</span>`;
+  if (/SHORTAGE/i.test(txt)) return `<span class="bir-badge-info">📈 ${txt}</span>`;
+  if (/Approved/i.test(txt)) return `<span class="bir-badge-ok">✓ Approved</span>`;
+  if (/Completed/i.test(txt)) return `<span class="bir-badge-info">📦 Received</span>`;
+  if (/Declined/i.test(txt)) return `<span class="bir-badge-warn" style="border-color:rgba(239,68,68,0.45);background:rgba(239,68,68,0.14);color:#fca5a5;">✕ Declined</span>`;
+  if (/Pending/i.test(txt)) return `<span class="bir-badge-warn">⏳ Pending Owner</span>`;
+  return `<span class="bir-badge-info">${txt}</span>`;
+}
+
+function getWebAbStockSwapsList() {
+  const scraped = Array.isArray(ghBundleCache?.webStockSwaps) ? ghBundleCache.webStockSwaps : [];
+  const mvs = state.planningActivity?.allMovements || ghBundleCache?.allMovements || [];
+  if (window.ABMathCore && typeof window.ABMathCore.buildWebStockSwapsFromMovements === 'function') {
+    const built = window.ABMathCore.buildWebStockSwapsFromMovements(mvs, scraped);
+    if (built.length > 0) return built;
+  }
+  return scraped;
+}
+
+function getReconciledStockSwapsState() {
+  const reqs = state.stockSwapRequests || [];
+  const webSwaps = getWebAbStockSwapsList();
+  if (window.ABMathCore && typeof window.ABMathCore.reconcileStockSwapsWithWebAb === 'function') {
+    return window.ABMathCore.reconcileStockSwapsWithWebAb(reqs, webSwaps);
+  }
+  return { requests: reqs, webSwaps, summary: { totalRequests: reqs.length, matchedReceived: 0, matchedInTransit: 0, candidateMatch: 0, notInWebAb: reqs.length, webTransferCount: 0, webIncomingCount: 0 } };
+}
+
+function formatWebSwapMatchBadgeHtml(r) {
+  const st = r?.webMatchState || 'NOT_IN_WEB_AB';
+  const sw = r?.matchedWebSwap;
+  const swNo = escBirHtml(sw?.swNo || r?.webSwNo || '');
+  const webSt = escBirHtml(sw?.status || '');
+  if (st === 'DECLINED') return `<span class="muted small">—</span>`;
+  if (st === 'MATCHED_RECEIVED') {
+    return `<span class="bir-badge-ok">✓ ${swNo || 'Web AB'} · ${webSt || 'RECIEVED'}</span>`;
+  }
+  if (st === 'MATCHED_IN_TRANSIT') {
+    return `<span class="bir-badge-info">🚚 ${swNo || 'Web AB'} · ${webSt || 'PENDING'}</span>`;
+  }
+  if (st === 'CANDIDATE_WEB_AB') {
+    return `<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+      <span class="bir-badge-warn">🔍 ${swNo || 'Match'} (${webSt})</span>
+      <button type="button" class="btn-compact swap-confirm-web-btn" data-id="${r.id}" data-swno="${swNo}" style="padding:2px 6px;min-height:0;font-size:10.5px;background:#15803d;color:#fff;border-color:#22c55e;">✓ Match</button>
+    </div>`;
+  }
+  return `<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+    <span class="small muted">Pending Web AB</span>
+    <button type="button" class="secondary btn-compact swap-link-web-btn" data-id="${r.id}" style="padding:2px 6px;min-height:0;font-size:10.5px;" title="Enter official Web AB SW #">🔗 SW #</button>
+  </div>`;
+}
+
+async function linkStockSwapToWebAbSwNo(reqId, initialSwNo = '') {
+  if (!reqId) return;
+  const entered = initialSwNo || window.prompt('Enter the Web AB Stockswap SW # (e.g. JCS-MO-2026-0079):', '') || '';
+  const cleanSw = entered.trim().toUpperCase();
+  if (!cleanSw) return;
+  const rec = getReconciledStockSwapsState();
+  const matchedWeb = (rec.webSwaps || []).find((w) => String(w.swNo || '').toUpperCase() === cleanSw);
+  const webReceived = matchedWeb && /RE(?:CEI|CIE)VED|COMPLETED/i.test(String(matchedWeb.status || ''));
+  const nowIso = new Date().toISOString();
+  await updateStockSwapRequestsInCloud((cur) =>
+    cur.map((r) =>
+      r.id === reqId
+        ? {
+            ...r,
+            webSwNo: cleanSw,
+            ...(webReceived && r.status !== 'Declined' ? { status: 'Completed', completedAt: nowIso } : {}),
+            updatedAt: nowIso,
+          }
+        : r
+    )
+  );
+  if (state.activeTab === 'stockswap') renderCashierStockSwapTab();
+  else renderStockSwapTool();
+}
+
+function wireWebSwapMatchRowButtons(rootEl) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll('.swap-confirm-web-btn').forEach((btn) => {
+    btn.addEventListener('click', () => linkStockSwapToWebAbSwNo(btn.dataset.id, btn.dataset.swno));
+  });
+  rootEl.querySelectorAll('.swap-link-web-btn').forEach((btn) => {
+    btn.addEventListener('click', () => linkStockSwapToWebAbSwNo(btn.dataset.id, ''));
+  });
+}
+
+function openWebSwapDetailModal(webSwap, allRequests = []) {
+  const modal = document.getElementById('webSwapDetailModal');
+  const titleEl = document.getElementById('webSwapModalTitle');
+  const subEl = document.getElementById('webSwapModalSub');
+  const bodyEl = document.getElementById('webSwapModalBody');
+  if (!modal || !bodyEl || !webSwap) return;
+
+  const isRec = /RE(?:CEI|CIE)VED|COMPLETED/i.test(String(webSwap.status || ''));
+  if (titleEl) titleEl.textContent = webSwap.swNo ? `🔍 Stockswap ${webSwap.swNo}` : `🔍 Web AB ${webSwap.kind === 'incoming' ? 'Incoming' : 'Transfer'}`;
+  if (subEl) subEl.textContent = `${webSwap.date || ''} • ${webSwap.fromBranch || webSwap.fromBranchId || '—'} → ${webSwap.toBranch || webSwap.toBranchId || '—'} • ${webSwap.status || ''}`;
+
+  const matchedReqs = (allRequests || []).filter((r) => (webSwap.matchedReqIds || []).includes(r.id));
+  const items = Array.isArray(webSwap.items) ? webSwap.items : [];
+
+  bodyEl.innerHTML = `
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+      <span class="${isRec ? 'bir-badge-ok' : 'bir-badge-warn'}">${escBirHtml(webSwap.status || 'PENDING')}</span>
+      ${webSwap.swNo ? `<span class="bir-badge-info">SW # ${escBirHtml(webSwap.swNo)}</span>` : ''}
+      ${matchedReqs.length ? `<span class="bir-badge-ok">✓ Matched ${matchedReqs.length} Portal Request(s)</span>` : ''}
+    </div>
+    ${
+      items.length
+        ? `<div class="table-wrap" style="margin-bottom:10px;">
+            <table style="font-size:12.5px;">
+              <thead>
+                <tr><th>Code</th><th>Unit / Model</th><th class="num">Qty</th></tr>
+              </thead>
+              <tbody>
+                ${items
+                  .map(
+                    (it) => `
+                  <tr>
+                    <td>${escBirHtml(it.code || '—')}</td>
+                    <td><strong>${escBirHtml(it.productName || it.model || 'Unit')}</strong></td>
+                    <td class="num"><strong>${fmtNum(it.qty || 1)}</strong></td>
+                  </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>`
+        : `<div class="muted small" style="margin-bottom:10px;padding:8px 10px;border:1px dashed var(--border-soft);border-radius:8px;">Header synced live from Web AB (/panel/cashier/stockswap). Unit breakdown will populate automatically when Stock Cards sync or open Web AB directly to inspect lines.</div>`
+    }
+    ${
+      matchedReqs.length
+        ? `<div class="sub-panel" style="padding:10px;">
+            <strong style="color:var(--gold-bright);font-size:12px;">Matched Portal Requests:</strong>
+            ${matchedReqs
+              .map(
+                (r) => `<div class="small" style="margin-top:4px;">• <strong>${formatSwapModelName(r)}</strong> (${r.qty} pc${r.qty > 1 ? 's' : ''}) — ${r.fromBranch} → ${r.toBranch} · ${formatSwapBadgeHtml(r.status)}</div>`
+              )
+              .join('')}
+          </div>`
+        : ''
+    }
+  `;
+  modal.classList.remove('hidden');
+}
+
+function renderWebAbStockSwapMirror(containerId, { branchId = '' } = {}) {
+  const wrap = document.getElementById(containerId);
+  if (!wrap) return;
+  const rec = getReconciledStockSwapsState();
+  const webSwaps = rec.webSwaps || [];
+  const filterBr = branchId && branchId !== 'ALL' ? branchId : '';
+
+  const transfers = webSwaps.filter((w) => w.kind === 'transfer' && (!filterBr || w.fromBranchId === filterBr));
+  // Combine explicit Incoming rows + Transfer rows destined to this branch (deduped by date+from+to)
+  const incMap = new Map();
+  for (const w of webSwaps) {
+    if (w.kind === 'incoming' && (!filterBr || w.toBranchId === filterBr)) {
+      const k = `${w.date}::${w.fromBranchId}::${w.toBranchId}`;
+      incMap.set(k, w);
+    }
+  }
+  for (const w of webSwaps) {
+    if (w.kind === 'transfer' && (!filterBr || w.toBranchId === filterBr)) {
+      const k = `${w.date}::${w.fromBranchId}::${w.toBranchId}`;
+      if (!incMap.has(k)) {
+        incMap.set(k, { ...w, id: `INC-FROM-${w.id}`, kind: 'incoming' });
+      } else {
+        const cur = incMap.get(k);
+        if (!cur.swNo && w.swNo) cur.swNo = w.swNo;
+        if ((!cur.items || !cur.items.length) && w.items?.length) cur.items = w.items;
+        if (w.matchedReqIds?.length && !cur.matchedReqIds?.length) cur.matchedReqIds = w.matchedReqIds;
+      }
+    }
+  }
+  const incomings = [...incMap.values()].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+  const statusPill = (w) => {
+    const st = String(w.status || 'PENDING').toUpperCase();
+    const cls = /RE(?:CEI|CIE)VED|COMPLETED/i.test(st) ? 'bir-badge-ok' : 'bir-badge-warn';
+    const matchTag = w.matchedReqIds?.length ? ' <span class="bir-badge-info" title="Matched to Portal Request">✓ Matched</span>' : '';
+    return `<span class="${cls}">${escBirHtml(st)}</span>${matchTag}`;
+  };
+
+  wrap.innerHTML = `
+    <div class="web-swap-split-grid">
+      <div class="web-swap-card">
+        <div class="web-swap-card-head">
+          <div>
+            <h4 style="margin:0;color:var(--gold-bright);">Transfers</h4>
+            <div class="small muted">Displays stock transfers to any branch (synced from Web AB)</div>
+          </div>
+          <span class="bir-badge-info">${transfers.length}</span>
+        </div>
+        ${
+          transfers.length
+            ? `<div class="table-wrap" style="max-height:300px;">
+                <table style="font-size:12px;">
+                  <thead>
+                    <tr><th>Date</th><th>SW #</th><th>Destination Branch</th><th>Status</th><th></th></tr>
+                  </thead>
+                  <tbody>
+                    ${transfers
+                      .slice(0, 40)
+                      .map(
+                        (w) => `
+                      <tr>
+                        <td style="white-space:nowrap;">${escBirHtml(w.date)}</td>
+                        <td style="white-space:nowrap;"><strong>${escBirHtml(w.swNo || '—')}</strong></td>
+                        <td><strong>${escBirHtml((w.toBranch || w.toBranchId || '').toUpperCase())}</strong></td>
+                        <td>${statusPill(w)}</td>
+                        <td><button type="button" class="secondary btn-compact web-swap-inspect-btn" data-wid="${escBirHtml(w.id)}" title="Inspect Stockswap Items">🔍</button></td>
+                      </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>`
+            : `<div class="muted small" style="padding:10px 0;">No Web AB outgoing Transfers recorded yet.</div>`
+        }
+      </div>
+
+      <div class="web-swap-card">
+        <div class="web-swap-card-head">
+          <div>
+            <h4 style="margin:0;color:var(--gold-bright);">Incomings</h4>
+            <div class="small muted">Displays incoming stocks from any branch (synced from Web AB)</div>
+          </div>
+          <span class="bir-badge-info">${incomings.length}</span>
+        </div>
+        ${
+          incomings.length
+            ? `<div class="table-wrap" style="max-height:300px;">
+                <table style="font-size:12px;">
+                  <thead>
+                    <tr><th>Date</th><th>Source Branch</th><th>Status</th><th></th></tr>
+                  </thead>
+                  <tbody>
+                    ${incomings
+                      .slice(0, 40)
+                      .map(
+                        (w) => `
+                      <tr>
+                        <td style="white-space:nowrap;">${escBirHtml(w.date)}</td>
+                        <td>
+                          <strong>${escBirHtml((w.fromBranch || w.fromBranchId || '').toUpperCase())}</strong>
+                          ${w.swNo ? `<div class="small muted">${escBirHtml(w.swNo)}</div>` : ''}
+                        </td>
+                        <td>${statusPill(w)}</td>
+                        <td><button type="button" class="secondary btn-compact web-swap-inspect-btn" data-wid="${escBirHtml(w.id)}" title="Inspect Incoming Stockswap">🔍</button></td>
+                      </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>`
+            : `<div class="muted small" style="padding:10px 0;">No Web AB Incomings recorded yet.</div>`
+        }
+      </div>
+    </div>
+  `;
+
+  const byWid = new Map([...transfers, ...incomings].map((w) => [w.id, w]));
+  wrap.querySelectorAll('.web-swap-inspect-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const w = byWid.get(btn.dataset.wid);
+      if (w) openWebSwapDetailModal(w, rec.requests || []);
+    });
+  });
+}
+
+function renderAdminSwapRequestsPanel() {
+  const box = document.getElementById('adminSwapRequestsPanel');
+  if (!box) return;
+  const rec = getReconciledStockSwapsState();
+  const list = rec.requests || [];
+  const pending = list.filter((r) => r.status === 'Pending');
+  const approved = list.filter((r) => r.status === 'Approved');
+  const filterVal = state.adminSwapReqFilter || 'active';
+  const shown = list.filter((r) => {
+    if (filterVal === 'pending') return r.status === 'Pending';
+    if (filterVal === 'active') return r.status === 'Pending' || r.status === 'Approved';
+    return true;
+  });
+
+  if (!list.length) {
+    box.innerHTML = `<div class="muted small">📥 <strong>Cashier Stockswap Requests:</strong> No stockswap requests submitted yet (${rec.summary.webTransferCount} Web AB Transfers · ${rec.summary.webIncomingCount} Incomings synced).</div>`;
+    return;
+  }
+
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <strong style="color:var(--gold-bright);">📥 Cashier Stockswap Requests vs Web AB</strong>
+        ${pending.length ? `<span class="bir-badge-warn">${pending.length} Pending</span>` : ''}
+        ${approved.length ? `<span class="bir-badge-ok">${approved.length} Approved</span>` : ''}
+        <span class="bir-badge-ok">✓ ${rec.summary.matchedReceived} Recieved in Web AB</span>
+        ${rec.summary.notInWebAb ? `<span class="bir-badge-warn">${rec.summary.notInWebAb} Pending Web AB</span>` : ''}
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <select id="adminSwapReqFilterSel" style="min-height:30px;padding:3px 8px;font-size:11.5px;">
+          <option value="active" ${filterVal === 'active' ? 'selected' : ''}>Pending &amp; Approved</option>
+          <option value="pending" ${filterVal === 'pending' ? 'selected' : ''}>Pending Only (${pending.length})</option>
+          <option value="all" ${filterVal === 'all' ? 'selected' : ''}>All History (${list.length})</option>
+        </select>
+        ${pending.length ? `<button type="button" id="adminApproveAllSwapsBtn" class="btn-compact" style="background:#15803d;color:#fff;border-color:#22c55e;">✓ Approve All (${pending.length})</button>` : ''}
+        ${approved.length ? `<button type="button" id="adminCopyApprovedSwapsBtn" class="secondary btn-compact">📋 Copy Approved Slips</button>` : ''}
+      </div>
+    </div>
+    ${
+      shown.length
+        ? `<div class="table-wrap" style="max-height:280px;">
+            <table style="font-size:12px;">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Model</th>
+                  <th>Transfer</th>
+                  <th>Demand &amp; Donor Safety</th>
+                  <th>Qty</th>
+                  <th>Status</th>
+                  <th>Web AB Match</th>
+                  <th>Owner Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${shown
+                  .slice(0, 60)
+                  .map(
+                    (r) => `
+                  <tr>
+                    <td>
+                      <div style="font-weight:700;">${r.requestedDate || r.weekKey || ''}</div>
+                      <div class="muted small">by ${r.requestedByBranchName || r.toBranch || ''}</div>
+                    </td>
+                    <td>
+                      <strong>${formatSwapModelName(r)}</strong>
+                      ${r.note ? `<div class="small" style="color:#fde68a;">"${String(r.note).replace(/</g, '&lt;')}"</div>` : ''}
+                    </td>
+                    <td><strong>${r.fromBranch}</strong> → <strong style="color:var(--gold-bright);">${r.toBranch}</strong></td>
+                    <td class="small muted">
+                      <div>${r.fromBranch}: ${r.fromBefore} (keeps ${r.fromProtectedFloor ?? '-'}+ · 30d ${r.fromSold30 ?? 0})</div>
+                      <div>${r.toBranch}: ${r.toBefore} (30d ${r.toSold30 ?? 0} · 90d ${r.toSold90 ?? 0})</div>
+                    </td>
+                    <td class="num"><strong>${r.qty} pc${r.qty > 1 ? 's' : ''}</strong></td>
+                    <td>${formatSwapBadgeHtml(r.status)}</td>
+                    <td>${formatWebSwapMatchBadgeHtml(r)}</td>
+                    <td style="white-space:nowrap;">
+                      ${
+                        r.status === 'Pending'
+                          ? `<button type="button" class="btn-compact adm-swap-act" data-act="Approved" data-id="${r.id}" style="background:#15803d;color:#fff;border-color:#22c55e;">✓ Approve</button>
+                             <button type="button" class="secondary btn-compact adm-swap-act" data-act="Declined" data-id="${r.id}" style="color:#fca5a5;">✕</button>`
+                          : r.status === 'Approved'
+                            ? `<button type="button" class="secondary btn-compact adm-swap-act" data-act="Completed" data-id="${r.id}" style="color:#bae6fd;">📦 Mark Received</button>`
+                            : `<span class="muted small">${String(r.reviewedAt || '').slice(0, 10)}</span>`
+                      }
+                    </td>
+                  </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>`
+        : `<div class="muted small">No requests in this filter view.</div>`
+    }
+  `;
+
+  wireWebSwapMatchRowButtons(box);
+
+  box.querySelector('#adminSwapReqFilterSel')?.addEventListener('change', (e) => {
+    state.adminSwapReqFilter = e.target.value;
+    renderAdminSwapRequestsPanel();
+  });
+
+  box.querySelector('#adminApproveAllSwapsBtn')?.addEventListener('click', async () => {
+    const nowIso = new Date().toISOString();
+    await updateStockSwapRequestsInCloud((all) =>
+      all.map((r) => (r.status === 'Pending' ? { ...r, status: 'Approved', reviewedAt: nowIso, reviewedBy: 'Owner' } : r))
+    );
+    renderStockSwapTool();
+  });
+
+  box.querySelector('#adminCopyApprovedSwapsBtn')?.addEventListener('click', async () => {
+    const approvedRows = (state.stockSwapRequests || []).filter((r) => r.status === 'Approved').map((r) => ({ ...r, swapQty: r.qty }));
+    const byFrom = new Map();
+    for (const s of approvedRows) {
+      if (!byFrom.has(s.fromBranch)) byFrom.set(s.fromBranch, []);
+      byFrom.get(s.fromBranch).push(s);
+    }
+    const text = [...byFrom.entries()].map(([bn, rows]) => buildBranchSwapCopyText(bn, rows)).filter(Boolean).join('\n\n');
+    const ok = await copyTextToClipboard(text);
+    const stEl = document.getElementById('stockSwapCopyStatus');
+    if (stEl) {
+      stEl.textContent = ok ? '✓ Copied all Approved Monday stockswap transfer slips.' : 'Unable to copy automatically.';
+      stEl.style.color = ok ? 'var(--gold-bright)' : 'var(--danger)';
+    }
+  });
+
+  box.querySelectorAll('.adm-swap-act').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id;
+      const nextStatus = btn.dataset.act;
+      const nowIso = new Date().toISOString();
+      await updateStockSwapRequestsInCloud((all) =>
+        all.map((r) =>
+          r.id === id
+            ? {
+                ...r,
+                status: nextStatus,
+                reviewedAt: nowIso,
+                reviewedBy: 'Owner',
+                ...(nextStatus === 'Completed' ? { completedAt: nowIso } : {}),
+              }
+            : r
+        )
+      );
+      renderStockSwapTool();
+    });
+  });
+}
+
 function renderStockSwapTool() {
+  const dayInfo = getClientManilaDayInfo();
+  const noteEl = document.getElementById('adminSwapWindowNote');
+  if (noteEl) {
+    noteEl.className = dayInfo.isMonday ? 'bir-badge-ok' : 'bir-badge-warn';
+    noteEl.textContent = dayInfo.isMonday ? '🟢 Monday Ready' : '🔒 Monday Only';
+  }
+  renderAdminSwapRequestsPanel();
+  const adminBrFilter = document.getElementById('globalBranch')?.value || '';
+  renderWebAbStockSwapMirror('adminWebSwapsMirrorWrap', { branchId: adminBrFilter });
+
   const typeFilter = document.getElementById('swapTypeFilter')?.value || 'Cellphones';
   const targetBranchId = document.getElementById('swapBranchFilter')?.value || 'ALL';
-  const modeFilter = document.getElementById('swapModeFilter')?.value || 'ZERO_ONLY';
-  const list = computeStockSwapSuggestions({ typeFilter, targetBranchId, modeFilter });
+  const modeFilter = document.getElementById('swapModeFilter')?.value || 'DEMAND_AND_ZERO';
+  const list = computeStockSwapSuggestions({ typeFilter, targetBranchId, modeFilter, enforceMonday: false });
   state.lastStockSwaps = list;
 
   const branches = state.inventory?.branches || [
@@ -4517,9 +5301,14 @@ function renderStockSwapTool() {
           <div class="summary-box" style="display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;">
             <span class="small muted">${b.name} &middot; IN / OUT / NET</span>
             <strong style="font-size:15px;">${st.inQty} / ${st.outQty} / ${net} pcs</strong>
-            <button type="button" class="btn btn-secondary btn-compact swap-copy-btn" data-branch="${b.name}" title="Copy ${b.name} Branch stockswap message" ${st.outQty === 0 ? 'disabled style="opacity:0.45;"' : ''}>
-              ${copyIconSvg}
-            </button>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button type="button" class="btn btn-secondary btn-compact swap-copy-btn" data-branch="${b.name}" title="Copy ${b.name} Branch stockswap message" ${st.outQty === 0 ? 'disabled style="opacity:0.45;"' : ''}>
+                ${copyIconSvg}
+              </button>
+              <button type="button" class="btn btn-secondary btn-compact swap-print-btn" data-branch="${b.name}" title="Print Preview ${b.name} Branch stockswap" ${st.outQty === 0 ? 'disabled style="opacity:0.45;"' : ''}>
+                🖨️
+              </button>
+            </div>
           </div>
         `;
       })
@@ -4543,6 +5332,16 @@ function renderStockSwapTool() {
         }
       });
     });
+
+    sumEl.querySelectorAll('.swap-print-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const branchName = btn.dataset.branch;
+        openCashierSwapPrintPreview(
+          (state.lastStockSwaps || []).filter((s) => s.fromBranch === branchName),
+          `${branchName} Branch Stockswap`
+        );
+      });
+    });
   }
 
   const listEl = document.getElementById('stockSwapGroupedList');
@@ -4552,7 +5351,7 @@ function renderStockSwapTool() {
   if (statusEl) statusEl.textContent = '';
 
   if (!list.length) {
-    listEl.innerHTML = '<div class="muted small" style="padding:10px 0;">All branches are balanced—no stock swaps needed right now.</div>';
+    listEl.innerHTML = '<div class="muted small" style="padding:10px 0;">All donor branches are protected by their current demand floors—no safe stock swaps needed right now.</div>';
     return;
   }
 
@@ -4576,8 +5375,11 @@ function renderStockSwapTool() {
           ${rows
             .map(
               (s) => `
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:5px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
-              <span style="font-size:13px;">${formatSwapModelName(s)}</span>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.06);flex-wrap:wrap;">
+              <div>
+                <div style="font-size:13px;font-weight:600;">${formatSwapModelName(s)} ${formatSwapBadgeHtml(s.priority)}</div>
+                <div class="small muted">${s.reason || ''}</div>
+              </div>
               <strong style="color:var(--gold-bright);white-space:nowrap;">${s.swapQty} ${s.swapQty === 1 ? 'pc' : 'pcs'}</strong>
             </div>`
             )
@@ -4587,11 +5389,16 @@ function renderStockSwapTool() {
     }
     sections.push(`
       <div class="sub-panel" style="margin-top:8px;padding:12px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <strong style="color:var(--gold-bright);font-size:14px;">${fromBranch} Branch</strong>
-          <button type="button" class="btn btn-secondary btn-compact swap-copy-btn" data-branch="${fromBranch}" title="Copy ${fromBranch} Branch stockswap">
-            ${copyIconSvg} <span>Copy</span>
-          </button>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="color:var(--gold-bright);font-size:14px;">${fromBranch} Branch (Transferring Out — Demand Protected)</strong>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn-secondary btn-compact swap-copy-btn" data-branch="${fromBranch}" title="Copy ${fromBranch} Branch stockswap">
+              ${copyIconSvg} <span>Copy</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-compact swap-print-btn" data-branch="${fromBranch}" title="Print Preview ${fromBranch} Branch stockswap">
+              🖨️ Print Preview
+            </button>
+          </div>
         </div>
         ${destHtml.join('')}
       </div>
@@ -4611,6 +5418,16 @@ function renderStockSwapTool() {
           : `Unable to copy automatically.`;
         statusEl.style.color = ok ? 'var(--gold-bright)' : 'var(--danger)';
       }
+    });
+  });
+
+  listEl.querySelectorAll('.swap-print-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const branchName = btn.dataset.branch;
+      openCashierSwapPrintPreview(
+        (state.lastStockSwaps || []).filter((s) => s.fromBranch === branchName),
+        `${branchName} Branch Stockswap`
+      );
     });
   });
 }
@@ -4740,6 +5557,542 @@ document.getElementById('swapTypeFilter')?.addEventListener('change', renderStoc
 document.getElementById('swapBranchFilter')?.addEventListener('change', renderStockSwapTool);
 document.getElementById('swapModeFilter')?.addEventListener('change', renderStockSwapTool);
 document.getElementById('stockSwapPdfBtn')?.addEventListener('click', downloadStockSwapPdf);
+
+function syncCashierStockSwapShortcutBtn() {
+  const dayInfo = getClientManilaDayInfo();
+  const branchId = state.userBranchId || '';
+  const openCnt = (state.stockSwapRequests || []).filter(
+    (r) =>
+      r &&
+      ((r.toBranchId === branchId && (r.status === 'Pending' || r.status === 'Approved')) ||
+        (r.fromBranchId === branchId && r.status === 'Approved'))
+  ).length;
+  const quickBtn = document.getElementById('cashierQuickSwapBtn');
+  if (quickBtn) {
+    quickBtn.innerHTML = dayInfo.isMonday
+      ? `🟢 Suggest Mon Swap${openCnt ? ` (${openCnt})` : ''}`
+      : `🔒 Mon Swap${openCnt ? ` (${openCnt})` : ''}`;
+    quickBtn.style.borderColor = dayInfo.isMonday ? 'rgba(34,197,94,0.65)' : 'rgba(214,190,122,0.4)';
+    quickBtn.style.color = dayInfo.isMonday ? '#86efac' : '#dfd09b';
+  }
+  const tabBtn = document.querySelector('#cashierTabSwitch .cashier-switch-btn[data-tab="stockswap"]');
+  if (tabBtn) {
+    tabBtn.textContent = openCnt ? `🔄 Stockswap (${openCnt})` : '🔄 Stockswap';
+  }
+}
+
+async function loadCashierStockSwapTab(force = false) {
+  await Promise.all([loadInventory(force), loadDemandIndexForSwaps(), loadStockSwapRequests(force)]);
+  const dayInfo = getClientManilaDayInfo();
+  if (dayInfo.isMonday) {
+    const branchId = state.userBranchId || 'br-molave';
+    const list = computeStockSwapSuggestions({
+      typeFilter: 'Cellphones',
+      targetBranchId: 'ALL',
+      modeFilter: 'DEMAND_AND_ZERO',
+      enforceMonday: true,
+    }).filter((s) => s.fromBranchId === branchId);
+    state.cashierSwapSuggestions = list;
+    state.cashierSwapSuggestedOnce = true;
+  }
+  renderCashierStockSwapTab();
+}
+
+function getCashierSelectedSwapRows(toBranchFilter = '') {
+  const items = state.cashierSwapSuggestions || [];
+  const rows = [];
+  items.forEach((s, idx) => {
+    if (toBranchFilter && s.toBranch !== toBranchFilter) return;
+    const chk = document.querySelector(`#cashierSwapSuggestionsList .cashier-swap-chk[data-idx="${idx}"]`);
+    if (chk && !chk.checked) return;
+    const qtyInp = document.querySelector(`#cashierSwapSuggestionsList .cashier-swap-qty[data-idx="${idx}"]`);
+    const maxSafe = Math.max(1, Number(s.fromSafeSurplus || s.swapQty) || 1);
+    const qty = Math.max(1, Math.min(maxSafe, Math.round(Number(qtyInp?.value) || s.swapQty || 1)));
+    rows.push({ ...s, swapQty: qty });
+  });
+  return rows;
+}
+
+function buildSwapsCopyBlocks(swaps) {
+  const ordered = [];
+  const seen = new Set();
+  for (const name of [...BRANCH_ORDER, ...(swaps || []).map((s) => s.fromBranch)]) {
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const text = buildBranchSwapCopyText(name, swaps);
+    if (text) ordered.push({ fromBranch: name, text });
+  }
+  return ordered;
+}
+
+function openCashierSwapPrintPreview(swaps, titleLabel = 'Stockswap Print Preview') {
+  const blocks = buildSwapsCopyBlocks(swaps);
+  const msgEl = state.activeTab === 'inventory'
+    ? document.getElementById('stockSwapCopyStatus')
+    : document.getElementById('cashierSwapActionMsg');
+  if (!blocks.length) {
+    if (msgEl) {
+      msgEl.innerHTML = `<span style="color:#fcd34d;">Select at least 1 item to preview.</span>`;
+    }
+    return;
+  }
+  const modal = document.getElementById('cashierSwapPrintModal');
+  const titleEl = document.getElementById('cashierSwapPrintTitle');
+  const sheetEl = document.getElementById('cashierSwapPrintSheet');
+  if (!modal || !sheetEl) return;
+  const esc = (v) => (typeof escBirHtml === 'function' ? escBirHtml(v) : String(v || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'));
+  state._cashierPrintPlainText = blocks.map((b) => b.text).join('\n\n---\n\n');
+  if (titleEl) titleEl.textContent = `🖨️ ${titleLabel}`;
+  sheetEl.innerHTML = blocks.map((b) => `<div class="swap-print-block">${esc(b.text)}</div>`).join('');
+  const copyBtn = document.getElementById('cashierSwapPrintCopyBtn');
+  if (copyBtn) copyBtn.textContent = '📋 Copy';
+  modal.classList.remove('hidden');
+}
+
+function execCashierSwapPrint() {
+  document.body.classList.add('printing-swap-slip');
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    document.body.classList.remove('printing-swap-slip');
+  };
+  window.addEventListener('afterprint', cleanup, { once: true });
+  setTimeout(cleanup, 1500);
+  window.print();
+}
+
+function renderCashierStockSwapTab() {
+  const branchId = state.userBranchId || 'br-molave';
+  const branchName = STOCKSWAP_BRANCH_NAMES[branchId] || 'Branch';
+  const dayInfo = getClientManilaDayInfo();
+
+  const subEl = document.getElementById('cashierSwapBranchSub');
+  if (subEl) {
+    subEl.textContent = `${branchName} Branch`;
+  }
+
+  const banner = document.getElementById('cashierSwapMondayBanner');
+  if (banner) {
+    if (dayInfo.isMonday) {
+      banner.style.borderColor = 'rgba(34,197,94,0.55)';
+      banner.style.background = 'rgba(22,101,52,0.22)';
+      banner.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="bir-badge-ok">🟢 MONDAY READY</span>
+          <strong style="color:#f8fafc;">${dayInfo.isoDate}</strong>
+        </div>
+        <button type="button" id="cashierSuggestSwapsBtn" style="min-height:40px;font-weight:800;background:#15803d;color:#fff;border-color:#22c55e;">🔍 Suggest Stockswaps</button>
+      `;
+    } else {
+      banner.style.borderColor = 'rgba(245,158,11,0.55)';
+      banner.style.background = 'rgba(180,83,9,0.16)';
+      banner.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="bir-badge-warn">🔒 MONDAY ONLY</span>
+          <span class="small muted">${dayInfo.weekdayName} · ${dayInfo.isoDate}</span>
+        </div>
+        <button type="button" id="cashierSuggestSwapsBtn" disabled style="min-height:40px;opacity:0.55;cursor:not-allowed;">🔒 Monday Only</button>
+      `;
+    }
+    banner.querySelector('#cashierSuggestSwapsBtn')?.addEventListener('click', handleCashierSuggestSwapsClick);
+  }
+
+  const copyIconSvg = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
+
+  const sugCard = document.getElementById('cashierSwapSuggestionsCard');
+  const sugListEl = document.getElementById('cashierSwapSuggestionsList');
+  if (sugCard && sugListEl) {
+    if (!dayInfo.isMonday || !state.cashierSwapSuggestedOnce) {
+      sugCard.classList.add('hidden');
+      sugListEl.innerHTML = '';
+    } else {
+      sugCard.classList.remove('hidden');
+      const items = state.cashierSwapSuggestions || [];
+      if (!items.length) {
+        sugListEl.innerHTML = `<div class="muted small" style="padding:10px 0;">No stockswaps available.</div>`;
+      } else {
+        const byTo = new Map();
+        items.forEach((s, idx) => {
+          if (!byTo.has(s.toBranch)) byTo.set(s.toBranch, []);
+          byTo.get(s.toBranch).push({ s, idx });
+        });
+        const sections = [];
+        for (const [toBranch, entries] of byTo.entries()) {
+          sections.push(`
+            <div class="sub-panel" style="margin-top:8px;padding:12px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong style="color:var(--gold-bright);font-size:14px;">${branchName} Branch → ${toBranch}</strong>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                  <button type="button" class="btn btn-secondary btn-compact cashier-branch-copy-btn" data-branch="${toBranch}" title="Copy Stockswap to ${toBranch}">
+                    ${copyIconSvg} <span>Copy</span>
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-compact cashier-branch-print-btn" data-branch="${toBranch}" title="Print Preview Stockswap to ${toBranch}">
+                    🖨️ Print Preview
+                  </button>
+                </div>
+              </div>
+              <div style="margin-top:8px;">
+                <div style="font-weight:700;font-size:13px;color:var(--text);margin-bottom:4px;">Stockswap to ${toBranch}:</div>
+                ${entries
+                  .map(({ s, idx }) => {
+                    const disabledAttr = s.alreadyRequestedThisWeek ? 'disabled' : '';
+                    const checkedAttr = s.alreadyRequestedThisWeek ? '' : 'checked';
+                    return `
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.06);flex-wrap:wrap;">
+                      <label style="display:flex;align-items:center;gap:8px;margin:0;cursor:pointer;font-size:13px;font-weight:600;color:var(--text);text-transform:none;letter-spacing:0;">
+                        <input type="checkbox" class="cashier-swap-chk" data-idx="${idx}" ${checkedAttr} ${disabledAttr} style="width:auto;min-height:0;" />
+                        <span>${formatSwapModelName(s)}</span>
+                        ${s.alreadyRequestedThisWeek ? '<span class="bir-badge-ok">✓ Submitted</span>' : ''}
+                      </label>
+                      <div style="display:flex;align-items:center;gap:5px;white-space:nowrap;">
+                        <input type="number" class="cashier-swap-qty" data-idx="${idx}" min="1" max="${s.fromSafeSurplus || s.swapQty}" step="1" value="${s.swapQty}" ${disabledAttr} style="width:56px;min-height:32px;text-align:center;" />
+                        <span class="small muted">pcs</span>
+                      </div>
+                    </div>`;
+                  })
+                  .join('')}
+              </div>
+            </div>
+          `);
+        }
+        sugListEl.innerHTML = sections.join('');
+
+        sugListEl.querySelectorAll('.cashier-branch-copy-btn').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const toBranch = btn.dataset.branch;
+            const text = buildBranchSwapCopyText(branchName, getCashierSelectedSwapRows(toBranch));
+            const msgEl = document.getElementById('cashierSwapActionMsg');
+            if (!text) {
+              if (msgEl) msgEl.innerHTML = `<span style="color:#fcd34d;">Select at least 1 item to transfer to ${toBranch} to copy.</span>`;
+              return;
+            }
+            const ok = await copyTextToClipboard(text);
+            if (msgEl) {
+              msgEl.innerHTML = ok
+                ? `<span style="color:var(--gold-bright);">Copied Stockswap to ${toBranch}.</span>`
+                : `<span style="color:var(--danger);">Unable to copy automatically.</span>`;
+            }
+          });
+        });
+
+        sugListEl.querySelectorAll('.cashier-branch-print-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const toBranch = btn.dataset.branch;
+            openCashierSwapPrintPreview(getCashierSelectedSwapRows(toBranch), `${branchName} → ${toBranch} Stockswap`);
+          });
+        });
+      }
+      const subBtn = document.getElementById('cashierSubmitSwapsBtn');
+      if (subBtn) subBtn.disabled = !items.some((x) => !x.alreadyRequestedThisWeek);
+    }
+  }
+
+  renderCashierSwapRequestsTracker();
+}
+
+function renderCashierSwapRequestsTracker() {
+  const listEl = document.getElementById('cashierSwapRequestsList');
+  if (!listEl) return;
+  const branchId = state.userBranchId || 'br-molave';
+  const branchName = STOCKSWAP_BRANCH_NAMES[branchId] || 'Branch';
+  const viewMode = state.cashierSwapViewMode || 'incoming';
+  document.querySelectorAll('#cashierSwapReqSubTabs .bir-sub-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.csview === viewMode);
+  });
+
+  const rec = getReconciledStockSwapsState();
+  const sumBadgeEl = document.getElementById('cashierWebSwapMatchSummary');
+  if (sumBadgeEl) {
+    sumBadgeEl.innerHTML = rec.summary.totalRequests
+      ? `<span class="bir-badge-ok">✓ ${rec.summary.matchedReceived} Web AB</span> ${rec.summary.notInWebAb ? `<span class="bir-badge-warn">${rec.summary.notInWebAb} Unmatched</span>` : ''}`
+      : '';
+  }
+
+  const all = rec.requests || [];
+  const filtered = all.filter((r) => {
+    if (!r) return false;
+    if (viewMode === 'outgoing') return r.fromBranchId === branchId && (r.status === 'Approved' || r.status === 'Completed');
+    return r.toBranchId === branchId;
+  });
+
+  if (!filtered.length) {
+    listEl.innerHTML = viewMode === 'outgoing'
+      ? `<div class="muted small" style="padding:10px 0;">No Owner-approved transfers to send out from ${branchName} yet.</div>`
+      : `<div class="muted small" style="padding:10px 0;">No stockswap requests submitted for ${branchName} yet.</div>`;
+  } else {
+    listEl.innerHTML = `
+      <div class="table-wrap" style="max-height:340px;">
+        <table style="font-size:12.5px;">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Model</th>
+              <th>${viewMode === 'outgoing' ? 'Send To Branch' : 'From Branch'}</th>
+              <th>Qty</th>
+              <th>Status</th>
+              <th>Web AB Match</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered
+              .slice(0, 60)
+              .map(
+                (r) => `
+              <tr>
+                <td>
+                  <strong>${r.requestedDate || r.weekKey || ''}</strong>
+                  <div class="small muted">${String(r.requestedAt || '').slice(0, 10)}</div>
+                </td>
+                <td>
+                  <strong>${formatSwapModelName(r)}</strong>
+                  ${r.note ? `<div class="small muted">Note: ${String(r.note).replace(/</g, '&lt;')}</div>` : ''}
+                </td>
+                <td><strong>${viewMode === 'outgoing' ? r.toBranch : r.fromBranch}</strong></td>
+                <td class="num"><strong>${r.qty} pc${r.qty > 1 ? 's' : ''}</strong></td>
+                <td>${formatSwapBadgeHtml(r.status)}</td>
+                <td>${formatWebSwapMatchBadgeHtml(r)}</td>
+                <td style="white-space:nowrap;">
+                  ${
+                    viewMode === 'incoming' && r.status === 'Approved'
+                      ? `<button type="button" class="btn-compact cashier-swap-recv-btn" data-id="${r.id}" style="background:#15803d;color:#fff;border-color:#22c55e;">✓ Mark Received</button>`
+                      : viewMode === 'outgoing' && r.status === 'Approved'
+                        ? `<button type="button" class="secondary btn-compact cashier-swap-copy-btn" data-id="${r.id}">📋 Copy Slip</button>`
+                        : `<span class="muted small">${r.completedAt ? String(r.completedAt).slice(0, 10) : (r.reviewedAt ? String(r.reviewedAt).slice(0, 10) : 'Awaiting Owner')}</span>`
+                  }
+                </td>
+              </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    wireWebSwapMatchRowButtons(listEl);
+
+    listEl.querySelectorAll('.cashier-swap-recv-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.id;
+        const nowIso = new Date().toISOString();
+        await updateStockSwapRequestsInCloud((cur) =>
+          cur.map((r) => (r.id === id ? { ...r, status: 'Completed', completedAt: nowIso, completedByBranch: branchId } : r))
+        );
+        const msgEl = document.getElementById('cashierSwapActionMsg');
+        if (msgEl) msgEl.innerHTML = `<span style="color:#86efac;">✓ Marked stockswap as Received by ${branchName}.</span>`;
+        renderCashierSwapRequestsTracker();
+      });
+    });
+
+    listEl.querySelectorAll('.cashier-swap-copy-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const req = (state.stockSwapRequests || []).find((r) => r.id === btn.dataset.id);
+        if (!req) return;
+        const txt = buildBranchSwapCopyText(branchName, [{ ...req, swapQty: req.qty }]);
+        const ok = await copyTextToClipboard(txt);
+        const msgEl = document.getElementById('cashierSwapActionMsg');
+        if (msgEl) msgEl.textContent = ok ? `✓ Copied transfer slip for ${formatSwapModelName(req)}.` : 'Unable to copy automatically.';
+      });
+    });
+  }
+
+  renderWebAbStockSwapMirror('cashierWebSwapsMirrorWrap', { branchId });
+}
+
+async function handleCashierSuggestSwapsClick() {
+  const dayInfo = getClientManilaDayInfo();
+  const msgEl = document.getElementById('cashierSwapActionMsg');
+  if (!dayInfo.isMonday) {
+    if (msgEl) {
+      msgEl.innerHTML = `<span style="color:#fcd34d;">🔒 Available Monday only.</span>`;
+    }
+    return;
+  }
+  const btn = document.getElementById('cashierSuggestSwapsBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Calculating demand & surplus...'; }
+  try {
+    if (!state.inventory?.items?.length) await loadInventory();
+    await loadDemandIndexForSwaps();
+    await loadStockSwapRequests(true);
+    const branchId = state.userBranchId || 'br-molave';
+    const list = computeStockSwapSuggestions({
+      typeFilter: 'Cellphones',
+      targetBranchId: 'ALL',
+      modeFilter: 'DEMAND_AND_ZERO',
+      enforceMonday: true,
+    }).filter((s) => s.fromBranchId === branchId);
+    state.cashierSwapSuggestions = list;
+    state.cashierSwapSuggestedOnce = true;
+    if (msgEl) {
+      msgEl.innerHTML = list.length
+        ? `<span style="color:#86efac;">✓ ${list.length} item${list.length === 1 ? '' : 's'} ready.</span>`
+        : `<span class="muted">No stockswaps available.</span>`;
+    }
+    renderCashierStockSwapTab();
+  } finally {
+    if (btn && dayInfo.isMonday) { btn.disabled = false; btn.textContent = '🔍 Suggest Stockswaps'; }
+  }
+}
+
+async function submitCashierStockSwapRequests() {
+  const dayInfo = getClientManilaDayInfo();
+  const msgEl = document.getElementById('cashierSwapActionMsg');
+  if (!dayInfo.isMonday) {
+    if (msgEl) msgEl.innerHTML = `<span style="color:#fcd34d;">🔒 Submissions are locked today (${dayInfo.weekdayName}) — available Monday only.</span>`;
+    return;
+  }
+  const branchId = state.userBranchId || 'br-molave';
+  const branchName = STOCKSWAP_BRANCH_NAMES[branchId] || 'Branch';
+  const checkedBoxes = [...document.querySelectorAll('#cashierSwapSuggestionsList .cashier-swap-chk:checked')];
+  if (!checkedBoxes.length) {
+    if (msgEl) msgEl.innerHTML = `<span style="color:#fcd34d;">Select at least 1 stockswap item to submit.</span>`;
+    return;
+  }
+
+  const note = String(document.getElementById('cashierSwapNoteInput')?.value || '').trim().slice(0, 160);
+  const subBtn = document.getElementById('cashierSubmitSwapsBtn');
+  if (subBtn) { subBtn.disabled = true; subBtn.textContent = 'Submitting...'; }
+  try {
+    const selectedEntries = [];
+    for (const chk of checkedBoxes) {
+      const idx = Number(chk.dataset.idx);
+      const row = state.cashierSwapSuggestions?.[idx];
+      if (!row || row.alreadyRequestedThisWeek) continue;
+      const qtyInp = document.querySelector(`#cashierSwapSuggestionsList .cashier-swap-qty[data-idx="${idx}"]`);
+      const maxSafe = Math.max(1, Number(row.fromSafeSurplus || row.swapQty) || 1);
+      const reqQty = Math.max(1, Math.min(maxSafe, Math.round(Number(qtyInp?.value) || row.swapQty || 1)));
+      selectedEntries.push({ row, reqQty });
+    }
+    if (!selectedEntries.length) {
+      if (msgEl) msgEl.innerHTML = `<span style="color:#fcd34d;">Selected items were already submitted this Monday.</span>`;
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let addedCount = 0;
+    await updateStockSwapRequestsInCloud((existing) => {
+      const openKeys = new Set(
+        existing
+          .filter((r) => (r.status === 'Pending' || r.status === 'Approved') && (!r.weekKey || r.weekKey === dayInfo.weekKey))
+          .map((r) => `${r.productId}::${r.fromBranchId}::${r.toBranchId}`)
+      );
+      const next = [...existing];
+      for (const { row, reqQty } of selectedEntries) {
+        const pk = `${row.productId}::${row.fromBranchId}::${row.toBranchId}`;
+        if (openKeys.has(pk)) continue;
+        openKeys.add(pk);
+        addedCount++;
+        const seq = String(next.length + 1).padStart(2, '0');
+        next.unshift({
+          id: `SWP-${dayInfo.isoDate.replace(/-/g, '')}-${branchId.replace('br-', '').toUpperCase()}-${seq}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+          weekKey: dayInfo.weekKey,
+          requestedDate: dayInfo.isoDate,
+          requestedAt: nowIso,
+          requestedByRole: state.userRole || 'CASHIER',
+          requestedByBranchId: branchId,
+          requestedByBranchName: branchName,
+          fromBranchId: row.fromBranchId,
+          fromBranch: row.fromBranch,
+          fromBefore: row.fromBefore,
+          fromProtectedFloor: row.fromProtectedFloor,
+          fromSold30: row.fromSold30,
+          fromSold90: row.fromSold90,
+          toBranchId: row.toBranchId,
+          toBranch: row.toBranch,
+          toBefore: row.toBefore,
+          toSold30: row.toSold30,
+          toSold90: row.toSold90,
+          productId: row.productId,
+          sku: row.sku,
+          model: row.model,
+          brand: row.brand,
+          productType: row.productType,
+          qty: reqQty,
+          maxSafeQty: row.swapQty,
+          reason: row.reason,
+          note,
+          status: 'Pending',
+          reviewedAt: '',
+          reviewedBy: '',
+        });
+      }
+      return next;
+    });
+
+    if (document.getElementById('cashierSwapNoteInput')) document.getElementById('cashierSwapNoteInput').value = '';
+    // Recompute outgoing transfer suggestions with updated reserved quantities
+    state.cashierSwapSuggestions = computeStockSwapSuggestions({
+      typeFilter: 'Cellphones',
+      targetBranchId: 'ALL',
+      modeFilter: 'DEMAND_AND_ZERO',
+      enforceMonday: true,
+    }).filter((s) => s.fromBranchId === branchId);
+    if (msgEl) {
+      msgEl.innerHTML = `<span style="color:#86efac;">✓ Submitted ${addedCount} Monday stockswap request${addedCount === 1 ? '' : 's'} for ${branchName} to Owner!</span>`;
+    }
+    renderCashierStockSwapTab();
+  } finally {
+    if (subBtn) { subBtn.disabled = false; subBtn.textContent = '📤 Submit Selected Stockswaps'; }
+  }
+}
+
+document.getElementById('cashierQuickSwapBtn')?.addEventListener('click', () => {
+  switchTab('stockswap');
+});
+document.getElementById('cashierSwapRefreshBtn')?.addEventListener('click', () => loadCashierStockSwapTab(true));
+document.getElementById('adminSwapPrintAllBtn')?.addEventListener('click', () => {
+  openCashierSwapPrintPreview(state.lastStockSwaps || [], 'Stockswap Print Preview');
+});
+document.getElementById('cashierSwapPrintAllBtn')?.addEventListener('click', () => {
+  openCashierSwapPrintPreview(getCashierSelectedSwapRows(''), 'Stockswap Print Preview');
+});
+document.getElementById('cashierReqPrintBtn')?.addEventListener('click', () => {
+  const branchId = state.userBranchId || 'br-molave';
+  const viewMode = state.cashierSwapViewMode || 'incoming';
+  const rec = getReconciledStockSwapsState();
+  const rows = (rec.requests || [])
+    .filter((r) => {
+      if (!r) return false;
+      if (viewMode === 'outgoing') return r.fromBranchId === branchId && (r.status === 'Approved' || r.status === 'Completed');
+      return r.toBranchId === branchId;
+    })
+    .map((r) => ({ ...r, swapQty: r.qty }));
+  openCashierSwapPrintPreview(rows, viewMode === 'outgoing' ? 'Approved Outgoing Stockswaps' : 'Requested Stockswaps');
+});
+document.getElementById('cashierSwapPrintCopyBtn')?.addEventListener('click', async () => {
+  const txt = state._cashierPrintPlainText || '';
+  if (!txt) return;
+  const ok = await copyTextToClipboard(txt);
+  const btn = document.getElementById('cashierSwapPrintCopyBtn');
+  if (btn) btn.textContent = ok ? '✓ Copied' : 'Copy Failed';
+});
+document.getElementById('cashierSwapPrintExecBtn')?.addEventListener('click', execCashierSwapPrint);
+document.getElementById('cashierSwapPrintCloseBtn')?.addEventListener('click', () => {
+  document.getElementById('cashierSwapPrintModal')?.classList.add('hidden');
+});
+document.getElementById('cashierSwapPrintModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'cashierSwapPrintModal') e.currentTarget.classList.add('hidden');
+});
+document.getElementById('cashierSwapSelectAllBtn')?.addEventListener('click', () => {
+  document.querySelectorAll('#cashierSwapSuggestionsList .cashier-swap-chk:not(:disabled)').forEach((c) => { c.checked = true; });
+});
+document.getElementById('cashierSwapClearBtn')?.addEventListener('click', () => {
+  document.querySelectorAll('#cashierSwapSuggestionsList .cashier-swap-chk').forEach((c) => { c.checked = false; });
+});
+document.getElementById('cashierSubmitSwapsBtn')?.addEventListener('click', submitCashierStockSwapRequests);
+document.getElementById('webSwapModalCloseBtn')?.addEventListener('click', () => {
+  document.getElementById('webSwapDetailModal')?.classList.add('hidden');
+});
+document.getElementById('webSwapDetailModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'webSwapDetailModal') e.currentTarget.classList.add('hidden');
+});
+document.querySelectorAll('#cashierSwapReqSubTabs .bir-sub-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.cashierSwapViewMode = btn.dataset.csview || 'incoming';
+    renderCashierSwapRequestsTracker();
+  });
+});
 
 const SUPPLIER_ORDER = ['AB Main Supplier', 'A&K', 'Online Purchase'];
 const BRANCH_ORDER = ['Molave', 'Tambulig', 'Bonifacio'];
@@ -4930,6 +6283,23 @@ function getProductMovementSummary(item, demandIdx) {
   return { sold: 0, sold90: 0, sold30: 0, restocked: 0, totalMovements: 0 };
 }
 
+function isHiddenOldOrSpecialRestockItem(item, branches, demandIdx) {
+  if (!item) return true;
+  const label = `${item.name || ''} ${item.model || ''} ${item.sku || ''}`;
+  if (/\bLDU\b|\bREPAIRED\b/i.test(label)) return true;
+  let totalAvail = 0;
+  for (const b of branches || []) totalAvail += Number(item.byBranch?.[b.id]?.qtyAvailable) || 0;
+  if (totalAvail > 0) return false;
+  const hasAnyCost =
+    Number(item.cost_price) > 0 ||
+    Number(item.cost_ab) > 0 ||
+    Number(item.cost_ak) > 0 ||
+    Number(item.cost_online) > 0;
+  if (hasAnyCost) return false;
+  const mv = getProductMovementSummary(item, demandIdx);
+  return mv.sold === 0 && mv.sold90 === 0 && mv.restocked === 0;
+}
+
 function isObsoleteOrNonMoving(item, branches, demandIdx) {
   let totalAvail = 0;
   for (const b of branches) totalAvail += Number(item.byBranch?.[b.id]?.qtyAvailable) || 0;
@@ -4946,17 +6316,88 @@ function isObsoleteOrNonMoving(item, branches, demandIdx) {
   return { status: 'ACTIVE_MOVING', label: 'Active / Moving', totalAvail, mv };
 }
 
-async function markProductsPhaseout(productIds) {
-  if (!productIds || !productIds.length) return;
-  for (const id of productIds) {
-    const prod = state.inventory?.items?.find((i) => i.id === id);
-    if (prod) prod.lifecycle_status = 'Phaseout / Do Not Reorder';
+const LIFECYCLE_OVERRIDES_STORAGE_KEY = 'ab_lifecycle_overrides_v1';
+let lifecycleOverridesLoadedRemote = false;
+
+function getLifecycleOverrides() {
+  const local = readLocalJson(LIFECYCLE_OVERRIDES_STORAGE_KEY, {});
+  return local && typeof local === 'object' ? local : {};
+}
+
+function applyLifecycleOverridesToInventory() {
+  const items = state.inventory?.items;
+  if (!items || !items.length) return;
+  const map = getLifecycleOverrides();
+  const keys = Object.keys(map);
+  if (!keys.length) return;
+  for (const it of items) {
+    const ov = map[it.id];
+    const st = typeof ov === 'string' ? ov : ov?.lifecycle_status;
+    if (st) it.lifecycle_status = st;
   }
+}
+
+async function loadRemoteLifecycleOverrides() {
+  if (lifecycleOverridesLoadedRemote) return;
+  lifecycleOverridesLoadedRemote = true;
+  try {
+    const remote = await getWorkerState('product_lifecycle_overrides');
+    const remoteMap = remote?.overrides && typeof remote.overrides === 'object' ? remote.overrides : {};
+    const localMap = getLifecycleOverrides();
+    const merged = { ...remoteMap, ...localMap };
+    if (Object.keys(merged).length) {
+      writeLocalJson(LIFECYCLE_OVERRIDES_STORAGE_KEY, merged);
+      applyLifecycleOverridesToInventory();
+      if (state.activeTab === 'inventory') renderInventory();
+    }
+  } catch {}
+}
+
+async function saveLifecycleOverrides(productIds, status = 'Phaseout / Do Not Reorder') {
+  if (!productIds || !productIds.length) return;
+  const map = getLifecycleOverrides();
+  const nowIso = new Date().toISOString();
+  for (const id of productIds) {
+    if (status === 'Active') {
+      map[id] = { lifecycle_status: 'Active', updatedAt: nowIso };
+    } else {
+      map[id] = { lifecycle_status: status, updatedAt: nowIso };
+    }
+  }
+  writeLocalJson(LIFECYCLE_OVERRIDES_STORAGE_KEY, map);
+  putWorkerState('product_lifecycle_overrides', {
+    updatedAt: nowIso,
+    overrides: map,
+  }).catch(() => {});
+}
+
+async function markProductsPhaseout(productIds, status = 'Phaseout / Do Not Reorder') {
+  const ids = [...new Set((productIds || []).filter(Boolean))];
+  if (!ids.length) return;
+  const idSet = new Set(ids);
+  for (const id of ids) {
+    const prod = state.inventory?.items?.find((i) => i.id === id);
+    if (prod) prod.lifecycle_status = status;
+  }
+  if (status !== 'Active') {
+    if (state.quickRestockPicks instanceof Map) {
+      for (const [k, v] of state.quickRestockPicks.entries()) {
+        if (idSet.has(v?.productId)) state.quickRestockPicks.delete(k);
+      }
+    }
+    if (Array.isArray(state.restockPlan)) {
+      state.restockPlan = state.restockPlan.filter((r) => !idSet.has(r.productId));
+    }
+    if (state.selectedProducts instanceof Set) {
+      for (const id of ids) state.selectedProducts.delete(id);
+    }
+  }
+  await saveLifecycleOverrides(ids, status);
   if (!IS_STATIC_GH) {
     try {
       await api('/api/products/lifecycle', {
         method: 'PATCH',
-        body: JSON.stringify({ productIds, status: 'Phaseout / Do Not Reorder' }),
+        body: JSON.stringify({ productIds: ids, status }),
       });
     } catch (err) {
       alert(err.message);
@@ -4964,6 +6405,7 @@ async function markProductsPhaseout(productIds) {
   }
   buildRestockDraftPlan();
   renderRestockCards();
+  renderQuickRestockBar();
   renderInventory();
 }
 
@@ -5075,7 +6517,20 @@ function buildPendingOrdersLookup() {
   return { byProdBranch, byProd };
 }
 
-function buildRestockDraftPlan() {
+function buildRestockDraftPlan(opts = {}) {
+  const allowAutoSuggest = opts.autoSelect === true || state.restockAutoSuggestActive === true;
+  const autoWrap = document.getElementById('restockAutoSuggestWrap');
+  if (autoWrap) autoWrap.classList.toggle('hidden', !allowAutoSuggest);
+  const autoBtn = document.getElementById('autoSuggestRestockBtn');
+  if (autoBtn) {
+    autoBtn.classList.toggle('active', allowAutoSuggest);
+    autoBtn.textContent = allowAutoSuggest ? '✓ AUTO-SUGGEST ON' : '✨ AUTO-SUGGEST';
+  }
+  if (!allowAutoSuggest) {
+    state.restockPlan = [];
+    mergeQuickPicksIntoRestockPlan();
+    return state.restockPlan;
+  }
   if (!state.inventory) return [];
   const mode = document.querySelector('input[name="restockSupplierMode"]:checked')?.value || 'LOWEST';
   const priorityMode = document.getElementById('restockPriorityMode')?.value || 'LOW_END_DEMAND';
@@ -5290,8 +6745,419 @@ function buildRestockDraftPlan() {
   }
 
   state.restockPlan = candidates;
+  mergeQuickPicksIntoRestockPlan();
   renderObsoleteAuditUI(obsoleteList);
-  return candidates;
+  return state.restockPlan;
+}
+
+function getActiveQuickRestockBranchId() {
+  const globalBranchId = document.getElementById('globalBranch')?.value || '';
+  if (globalBranchId && (globalBranchId === 'br-molave' || globalBranchId === 'br-tambulig' || globalBranchId === 'br-bonifacio')) {
+    return globalBranchId;
+  }
+  return state.quickRestockBranchId || 'br-molave';
+}
+
+function getActiveRestockSupplierMode() {
+  return document.querySelector('input[name="restockSupplierMode"]:checked')?.value || 'LOWEST';
+}
+
+function getSupplierShortLabel(modeOrName) {
+  const s = String(modeOrName || '').trim().toUpperCase();
+  if (s === 'AB' || s.includes('AB MAIN')) return 'AB Main';
+  if (s === 'AK' || s.includes('A&K')) return 'A&K';
+  if (s === 'ONLINE' || s.includes('ONLINE')) return 'Online';
+  return 'Lowest';
+}
+
+function resolveQuickRestockSupplier(item, mode = 'LOWEST') {
+  const ab = Number(item?.cost_ab) || 0;
+  const ak = Number(item?.cost_ak) || 0;
+  const on = Number(item?.cost_online) || 0;
+  const fallbackCost = Number(item?.cost_price) || 0;
+  const srp = Number(item?.base_price) || 0;
+  const estFallback = srp > 0 ? Math.round(srp * 0.85) : 0;
+
+  if (mode === 'AB' || mode === 'AB Main Supplier') {
+    const unitCost = ab > 0 ? ab : fallbackCost > 0 ? fallbackCost : estFallback;
+    return { supplier: 'AB Main Supplier', unitCost, isEstimatedCost: !(ab > 0) };
+  }
+  if (mode === 'AK' || mode === 'A&K') {
+    const unitCost = ak > 0 ? ak : ab > 0 ? ab : fallbackCost > 0 ? fallbackCost : estFallback;
+    return { supplier: 'A&K', unitCost, isEstimatedCost: !(ak > 0) };
+  }
+  if (mode === 'ONLINE' || mode === 'Online Purchase') {
+    const unitCost = on > 0 ? on : fallbackCost > 0 ? fallbackCost : estFallback;
+    return { supplier: 'Online Purchase', unitCost, isEstimatedCost: !(on > 0) };
+  }
+  const sup = resolveSupplierForProduct(item, 'LOWEST') || { supplier: 'AB Main Supplier', unitCost: 0 };
+  const rawCost = Number(sup.unitCost) || 0;
+  const useEst = rawCost <= 0 && estFallback > 0;
+  return {
+    supplier: sup.supplier,
+    unitCost: useEst ? estFallback : rawCost,
+    isEstimatedCost: useEst,
+  };
+}
+
+function createQuickRestockRow(item, branchObj, supplierMode, qty = 1) {
+  const sup = resolveQuickRestockSupplier(item, supplierMode);
+  const price = Number(item.base_price) || 0;
+  const websiteCost = Number(item.cost_price) || 0;
+  const savingsVsWebsite = !sup.isEstimatedCost && websiteCost > 0 && websiteCost <= price * 1.05 && sup.unitCost > 0
+    ? websiteCost - sup.unitCost
+    : 0;
+  const tier = getCellphonePriceTier(item);
+  const avail = Math.max(0, Number(item.byBranch?.[branchObj.id]?.qtyAvailable) || 0);
+  const reorderPoint = Math.max(1, Number(item.byBranch?.[branchObj.id]?.reorderPoint) || 1);
+  return {
+    key: `${item.id}::${branchObj.id}`,
+    productId: item.id,
+    brand: item.brand || '',
+    model: item.model || item.name,
+    displayModel: formatSwapModelName({ brand: item.brand || '', model: item.model || item.name }),
+    sku: item.website_codes || item.sku || '',
+    imageUrl: item.imageUrl || '',
+    branchId: branchObj.id,
+    branchName: branchObj.name,
+    supplier: sup.supplier,
+    unitCost: Number(sup.unitCost) || 0,
+    isEstimatedCost: Boolean(sup.isEstimatedCost),
+    srp: price,
+    tierKey: tier.key,
+    tierRank: tier.rank,
+    tierLabel: tier.label,
+    tierColor: tier.color,
+    websiteCost,
+    savingsVsWebsite,
+    avail,
+    pendingQty: 0,
+    pendingRefs: [],
+    effectiveAvail: avail,
+    coveredByPending: false,
+    excludedUnavailable: false,
+    reorderPoint,
+    targetQty: Math.max(avail + qty, reorderPoint),
+    suggestedQty: qty,
+    rawNeededWithoutPending: qty,
+    savedByPendingQty: 0,
+    branchDemand30: 0,
+    branchDemand90: 0,
+    branchAllSold: 0,
+    storewideDemand30: 0,
+    storewideDemand90: 0,
+    storewideAllSold: 0,
+    qty,
+    selected: true,
+    isQuickPick: true,
+  };
+}
+
+function mergeQuickPicksIntoRestockPlan() {
+  if (!Array.isArray(state.restockPlan)) state.restockPlan = [];
+  if (!(state.quickRestockPicks instanceof Map)) state.quickRestockPicks = new Map();
+  if (!state.quickRestockPicks.size) return state.restockPlan;
+  const byKey = new Map(state.restockPlan.map((r, i) => [r.key, i]));
+  for (const [key, pick] of state.quickRestockPicks.entries()) {
+    if (!pick || !(Number(pick.qty) > 0)) {
+      state.quickRestockPicks.delete(key);
+      continue;
+    }
+    if (byKey.has(key)) {
+      const idx = byKey.get(key);
+      Object.assign(state.restockPlan[idx], {
+        qty: Number(pick.qty) || 1,
+        selected: true,
+        supplier: pick.supplier,
+        unitCost: Number(pick.unitCost) || 0,
+        isEstimatedCost: Boolean(pick.isEstimatedCost),
+        isQuickPick: true,
+      });
+    } else {
+      state.restockPlan.push({ ...pick });
+      byKey.set(key, state.restockPlan.length - 1);
+    }
+  }
+  return state.restockPlan;
+}
+
+function syncQuickPickFromPlanRow(row) {
+  if (!row?.key) return;
+  if (!(state.quickRestockPicks instanceof Map)) state.quickRestockPicks = new Map();
+  if (row.selected && Number(row.qty) > 0 && (row.isQuickPick || state.quickRestockPicks.has(row.key))) {
+    row.isQuickPick = true;
+    state.quickRestockPicks.set(row.key, { ...row });
+  } else {
+    row.isQuickPick = false;
+    state.quickRestockPicks.delete(row.key);
+  }
+}
+
+function quickAdjustRestockProduct(productId, delta = 1, opts = {}) {
+  const items = state.inventory?.items || [];
+  const branches = state.inventory?.branches || [];
+  const item = items.find((x) => x.id === productId);
+  if (!item) return;
+  const statusEl = document.getElementById('restockQuickStatus');
+  if (isRepoInventoryItem(item)) {
+    if (statusEl) {
+      statusEl.style.color = '#fbbf24';
+      statusEl.textContent = 'Repo units cannot be added to supplier restock.';
+    }
+    return;
+  }
+  const branchId = opts.branchId || getActiveQuickRestockBranchId();
+  const branchObj = branches.find((b) => b.id === branchId) || branches[0] || { id: branchId, name: branchId === 'br-tambulig' ? 'Tambulig' : branchId === 'br-bonifacio' ? 'Bonifacio' : 'Molave' };
+  const supplierMode = opts.supplierMode || getActiveRestockSupplierMode();
+  if (!Array.isArray(state.restockPlan)) state.restockPlan = [];
+  if (!(state.quickRestockPicks instanceof Map)) state.quickRestockPicks = new Map();
+
+  const key = `${productId}::${branchObj.id}`;
+  const existingIdx = state.restockPlan.findIndex((r) => r.key === key);
+  const existing = existingIdx >= 0 ? state.restockPlan[existingIdx] : state.quickRestockPicks.get(key) || null;
+
+  if (existing) {
+    const baseQty = existing.selected ? (Number(existing.qty) || 0) : 0;
+    const newQty = baseQty + Number(delta || 0);
+    if (newQty <= 0) {
+      existing.qty = 0;
+      existing.selected = false;
+      existing.isQuickPick = false;
+      state.quickRestockPicks.delete(key);
+      if (statusEl) {
+        statusEl.style.color = 'var(--muted)';
+        statusEl.textContent = `Removed ${existing.displayModel} (${branchObj.name}).`;
+      }
+    } else {
+      existing.qty = newQty;
+      existing.selected = true;
+      existing.isQuickPick = true;
+      if (delta > 0 && opts.updateSupplier !== false) {
+        const sup = resolveQuickRestockSupplier(item, supplierMode);
+        existing.supplier = sup.supplier;
+        existing.unitCost = Number(sup.unitCost) || 0;
+        existing.isEstimatedCost = Boolean(sup.isEstimatedCost);
+      }
+      if (existingIdx < 0) state.restockPlan.push(existing);
+      state.quickRestockPicks.set(key, { ...existing });
+      if (statusEl) {
+        statusEl.style.color = '#34d399';
+        statusEl.textContent = `${delta > 0 ? '+' : ''}${delta} ${existing.displayModel} → ${branchObj.name} (${getSupplierShortLabel(existing.supplier)}, ${newQty} pc${newQty === 1 ? '' : 's'}).`;
+      }
+    }
+  } else if (delta > 0) {
+    const row = createQuickRestockRow(item, branchObj, supplierMode, delta);
+    state.restockPlan.push(row);
+    state.quickRestockPicks.set(key, { ...row });
+    if (statusEl) {
+      statusEl.style.color = '#34d399';
+      statusEl.textContent = `Added ${row.displayModel} → ${branchObj.name} (${getSupplierShortLabel(row.supplier)}).`;
+    }
+  }
+
+  renderQuickRestockBar();
+  renderRestockCards();
+  renderInventory();
+}
+
+function updateQuickRestockSupplier(key, newSupplierName) {
+  const row = (state.restockPlan || []).find((r) => r.key === key);
+  if (!row) return;
+  const item = (state.inventory?.items || []).find((x) => x.id === row.productId);
+  if (item) {
+    const sup = resolveQuickRestockSupplier(item, newSupplierName);
+    row.supplier = sup.supplier;
+    row.unitCost = Number(sup.unitCost) || 0;
+    row.isEstimatedCost = Boolean(sup.isEstimatedCost);
+  } else {
+    row.supplier = newSupplierName;
+  }
+  row.isQuickPick = true;
+  if (!(state.quickRestockPicks instanceof Map)) state.quickRestockPicks = new Map();
+  state.quickRestockPicks.set(key, { ...row });
+  renderQuickRestockBar();
+  renderRestockCards();
+  renderInventory();
+}
+
+async function updateQuickRestockCost(key, rawVal) {
+  const row = (state.restockPlan || []).find((r) => r.key === key);
+  if (!row) return;
+  const parsed = Math.max(0, Number(rawVal) || 0);
+  row.unitCost = parsed;
+  row.isEstimatedCost = false;
+  row.isQuickPick = true;
+  if (!(state.quickRestockPicks instanceof Map)) state.quickRestockPicks = new Map();
+  state.quickRestockPicks.set(key, { ...row });
+
+  const supPayload = {};
+  if (row.supplier === 'A&K') supPayload.costAk = parsed;
+  else if (row.supplier === 'Online Purchase') supPayload.costOnline = parsed;
+  else supPayload.costAb = parsed;
+
+  try {
+    await saveProductSupplierCosts(row.productId, supPayload);
+  } catch {}
+
+  const stEl = document.getElementById('restockQuickStatus');
+  if (stEl) {
+    stEl.style.color = '#34d399';
+    stEl.textContent = `Saved ${row.displayModel} (${getSupplierShortLabel(row.supplier)}) cost: ${fmtCurrency(parsed)}.`;
+  }
+  renderQuickRestockBar();
+  renderRestockCards();
+}
+
+async function copyCurrentRestockPlan(statusEl, triggerBtn = null) {
+  mergeQuickPicksIntoRestockPlan();
+  const text = buildReorderCopyText(null);
+  if (!text) {
+    if (statusEl) {
+      statusEl.style.color = '#fbbf24';
+      statusEl.textContent = 'Select or tap at least one product card first.';
+    }
+    return false;
+  }
+  const ok = await copyTextToClipboard(text);
+  if (statusEl) {
+    statusEl.style.color = ok ? '#34d399' : '#f87171';
+    statusEl.textContent = ok ? '✓ Copied Reorder request to clipboard!' : 'Unable to copy automatically.';
+  }
+  if (ok && triggerBtn) {
+    const orig = triggerBtn.dataset.origLabel || triggerBtn.textContent;
+    triggerBtn.dataset.origLabel = orig;
+    triggerBtn.textContent = '✓ COPIED';
+    setTimeout(() => {
+      if (triggerBtn.isConnected) triggerBtn.textContent = orig;
+    }, 1800);
+  }
+  return ok;
+}
+
+function compareRestockRowsByBrandAndCost(a, b) {
+  const getBrandKey = (r) => {
+    const raw = String(r?.brand || '').trim().toLowerCase();
+    if (raw) return raw;
+    const first = String(r?.displayModel || r?.model || '').trim().split(/\s+/)[0] || '';
+    return first.toLowerCase();
+  };
+  const ba = getBrandKey(a);
+  const bb = getBrandKey(b);
+  const ra = INVENTORY_BRAND_ORDER.indexOf(ba);
+  const rb = INVENTORY_BRAND_ORDER.indexOf(bb);
+  const oa = ra < 0 ? INVENTORY_BRAND_ORDER.length : ra;
+  const ob = rb < 0 ? INVENTORY_BRAND_ORDER.length : rb;
+  if (oa !== ob) return oa - ob;
+  if (ba !== bb) return ba.localeCompare(bb);
+  const ca = Number(a?.unitCost) || 0;
+  const cb = Number(b?.unitCost) || 0;
+  if (ca !== cb) return ca - cb;
+  return String(a?.displayModel || a?.model || '').localeCompare(String(b?.displayModel || b?.model || ''));
+}
+
+function renderQuickRestockBar() {
+  const card = document.getElementById('restockQuickPickCard');
+  if (!card) return;
+  const supMode = getActiveRestockSupplierMode();
+  const branchId = getActiveQuickRestockBranchId();
+
+  const toggleEl = document.getElementById('restockQuickPickToggle');
+  if (toggleEl) toggleEl.checked = state.quickRestockEnabled !== false;
+  const hideOldEl = document.getElementById('restockHideOldToggle');
+  if (hideOldEl) hideOldEl.checked = state.restockHideOldLduRepaired !== false;
+
+  card.querySelectorAll('#restockQuickSupplierBtns .restock-quick-pill').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.supplierMode === supMode);
+  });
+  card.querySelectorAll('#restockQuickBranchBtns .restock-quick-pill').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.branchId === branchId);
+  });
+
+  mergeQuickPicksIntoRestockPlan();
+  const selected = (state.restockPlan || [])
+    .filter((r) => r.selected && Number(r.qty) > 0)
+    .sort(compareRestockRowsByBrandAndCost);
+  const totalPcs = selected.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+  const totalCost = selected.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.unitCost) || 0), 0);
+
+  const sumEl = document.getElementById('restockQuickSummary');
+  if (sumEl) {
+    sumEl.innerHTML = `<strong>${fmtNum(selected.length)}</strong> item(s) • <strong>${fmtNum(totalPcs)}</strong> pc${totalPcs === 1 ? '' : 's'} • Est. <strong style="color:var(--gold-bright);">${fmtCurrency(totalCost)}</strong>`;
+  }
+
+  const listEl = document.getElementById('restockQuickList');
+  if (!listEl) return;
+  if (!selected.length) {
+    listEl.classList.add('hidden');
+    listEl.innerHTML = '';
+    return;
+  }
+  listEl.classList.remove('hidden');
+  listEl.innerHTML = selected
+    .map((r) => {
+      const escKey = String(r.key || '').replace(/"/g, '&quot;');
+      const costNum = Number(r.unitCost) || 0;
+      const estTag = r.isEstimatedCost ? ' (est)' : '';
+      return `<div class="restock-quick-chip">
+        <div class="restock-quick-chip-top">
+          <div style="min-width:0;">
+            <div class="restock-quick-chip-title">${r.displayModel}</div>
+            <div class="small muted">${r.branchName}${estTag} • Line: ${fmtCurrency(costNum * (Number(r.qty) || 0))}</div>
+          </div>
+          <button type="button" class="secondary quick-chip-rm-btn" data-key="${escKey}" style="min-height:22px;padding:0 6px;font-size:11px;" title="Remove">✕</button>
+        </div>
+        <div class="restock-quick-chip-bot">
+          <select class="quick-chip-sup-sel" data-key="${escKey}">
+            ${SUPPLIER_ORDER.map((s) => `<option value="${s}" ${r.supplier === s ? 'selected' : ''}>${getSupplierShortLabel(s)}</option>`).join('')}
+          </select>
+          <label class="quick-chip-cost-wrap" title="Edit unit cost for ${getSupplierShortLabel(r.supplier)}">
+            <span>₱</span>
+            <input type="number" step="0.01" min="0" class="quick-chip-cost-inp" data-key="${escKey}" value="${costNum}" />
+          </label>
+          <span class="restock-quick-stepper">
+            <button type="button" class="secondary quick-chip-dec-btn" data-pid="${r.productId}" data-bid="${r.branchId}">−</button>
+            <strong style="min-width:20px;text-align:center;font-size:12px;">${fmtNum(r.qty)}</strong>
+            <button type="button" class="quick-chip-inc-btn" data-pid="${r.productId}" data-bid="${r.branchId}">+</button>
+          </span>
+        </div>
+      </div>`;
+    })
+    .join('');
+
+  listEl.querySelectorAll('.quick-chip-sup-sel').forEach((sel) => {
+    sel.addEventListener('change', (e) => {
+      updateQuickRestockSupplier(e.target.dataset.key, e.target.value);
+    });
+  });
+  listEl.querySelectorAll('.quick-chip-cost-inp').forEach((inp) => {
+    inp.addEventListener('change', (e) => {
+      updateQuickRestockCost(e.target.dataset.key, e.target.value);
+    });
+  });
+  listEl.querySelectorAll('.quick-chip-dec-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      quickAdjustRestockProduct(btn.dataset.pid, -1, { branchId: btn.dataset.bid, updateSupplier: false });
+    });
+  });
+  listEl.querySelectorAll('.quick-chip-inc-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      quickAdjustRestockProduct(btn.dataset.pid, +1, { branchId: btn.dataset.bid, updateSupplier: false });
+    });
+  });
+  listEl.querySelectorAll('.quick-chip-rm-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const row = (state.restockPlan || []).find((r) => r.key === btn.dataset.key);
+      if (row) {
+        row.qty = 0;
+        row.selected = false;
+        row.isQuickPick = false;
+      }
+      state.quickRestockPicks?.delete(btn.dataset.key);
+      renderQuickRestockBar();
+      renderRestockCards();
+      renderInventory();
+    });
+  });
 }
 
 function getFilteredRestockRows() {
@@ -5550,8 +7416,12 @@ function renderRestockCards() {
   grid.querySelectorAll('.reorder-row-chk').forEach((chk) => {
     chk.addEventListener('change', (e) => {
       const idx = Number(e.target.dataset.idx);
-      if (state.restockPlan?.[idx]) state.restockPlan[idx].selected = e.target.checked;
+      if (state.restockPlan?.[idx]) {
+        state.restockPlan[idx].selected = e.target.checked;
+        syncQuickPickFromPlanRow(state.restockPlan[idx]);
+      }
       renderRestockCards();
+      if (state.activeInvTool === 'restock') renderInventory();
     });
   });
 
@@ -5563,10 +7433,14 @@ function renderRestockCards() {
       if (state.restockPlan?.[idx]) {
         state.restockPlan[idx].qty = val;
         if (val === 0) state.restockPlan[idx].selected = false;
+        syncQuickPickFromPlanRow(state.restockPlan[idx]);
       }
       renderRestockCards();
+      if (state.activeInvTool === 'restock') renderInventory();
     });
   });
+
+  renderQuickRestockBar();
 
   grid.querySelectorAll('.restock-save-cost-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -5717,10 +7591,14 @@ function markLocalPoDeleted(poId) {
   } catch {}
 }
 
-async function loadAbDeliveries() {
+async function loadAbDeliveries(forceLive = false) {
   if (IS_STATIC_GH) {
     try {
       const b = await getGhBundle();
+      if (forceLive || !workerInvFetchedAt || (Date.now() - workerInvFetchedAt > 15000)) {
+        const invLive = await fetchWorkerLiveInventory(forceLive).catch(() => null);
+        if (b && invLive) applyWorkerInventoryToBundle(b, invLive);
+      }
       state.abDeliveries = Array.isArray(b?.allDeliveries) ? b.allDeliveries : [];
     } catch {
       state.abDeliveries = [];
@@ -5763,6 +7641,7 @@ async function loadSavedPurchaseOrders() {
         } catch {
           parsedItems = [];
         }
+        const fmtStore = typeof loadSysInputFormatStore === 'function' ? loadSysInputFormatStore() : {};
         const seededObj = {
           id: s.id,
           title: s.title,
@@ -5772,6 +7651,7 @@ async function loadSavedPurchaseOrders() {
           expectedDate: s.expected_date || s.expectedDate || '',
           abDeliveryRefs: s.ab_delivery_refs || s.abDeliveryRefs || '',
           items: parsedItems,
+          previewFormat: s.previewFormat || fmtStore[s.id] || undefined,
           createdAt: s.created_at || s.createdAt || new Date().toISOString(),
           updatedAt: s.updated_at || s.updatedAt || new Date().toISOString(),
         };
@@ -5780,8 +7660,12 @@ async function loadSavedPurchaseOrders() {
           added = true;
         } else {
           const idx = byLocalId.get(s.id);
+          const preservedFmt = local[idx]?.previewFormat || seededObj.previewFormat;
           if (String(seededObj.updatedAt) > String(local[idx]?.updatedAt || '')) {
-            local[idx] = seededObj;
+            local[idx] = preservedFmt ? { ...seededObj, previewFormat: preservedFmt } : seededObj;
+            added = true;
+          } else if (!local[idx]?.previewFormat && preservedFmt) {
+            local[idx] = { ...local[idx], previewFormat: preservedFmt };
             added = true;
           }
         }
@@ -5797,6 +7681,7 @@ async function loadSavedPurchaseOrders() {
     state.savedOrders = local
       .map((o) => ({ ...o, ...computeOrderSummaryMetrics(o.items, o.status) }))
       .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+    if (typeof scheduleRemotePosSavedOrdersMerge === 'function') scheduleRemotePosSavedOrdersMerge();
     return state.savedOrders;
   }
   try {
@@ -6157,6 +8042,8 @@ function renderSavedOrdersPanel() {
           <div class="po-order-actions">
             <button type="button" class="saved-po-edit-btn" data-poid="${o.id}">${o.status === 'Draft' ? 'EDIT / FINALIZE' : 'EDIT / RECORD DELIVERY'}</button>
             <button type="button" class="secondary saved-po-preview-btn" data-poid="${o.id}">${o.status === 'Draft' ? 'PREVIEW / FINALIZE' : 'PREVIEW'}</button>
+            <button type="button" class="secondary saved-po-pos-btn" data-poid="${o.id}" title="Load & Edit in POS Order Entry">POS</button>
+            <button type="button" class="secondary saved-po-sysinput-btn" data-poid="${o.id}" title="Open System Input Sheet (PNG / Messenger)">PNG</button>
             <button type="button" class="secondary saved-po-copy-btn" data-poid="${o.id}">COPY</button>
             <button type="button" class="secondary saved-po-pdf-btn" data-poid="${o.id}">PDF</button>
             <button type="button" class="secondary saved-po-del-btn" data-poid="${o.id}" style="color:var(--danger);">✕</button>
@@ -6180,6 +8067,22 @@ function renderSavedOrdersPanel() {
       state.previewOrderOverride = ord;
       renderReorderPreviewModal();
       document.getElementById('reorderPreviewModal')?.classList.remove('hidden');
+    });
+  });
+
+  listEl.querySelectorAll('.saved-po-sysinput-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ord = (state.savedOrders || []).find((o) => o.id === btn.dataset.poid);
+      if (!ord) return;
+      openSystemInputPreviewFromOrder(ord);
+    });
+  });
+
+  listEl.querySelectorAll('.saved-po-pos-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ord = (state.savedOrders || []).find((o) => o.id === btn.dataset.poid);
+      if (!ord) return;
+      openOrderInPosModal(ord, { asClone: false });
     });
   });
 
@@ -6609,6 +8512,8 @@ function renderSavedOrderInlineEditor(statusMsg = '') {
         <button type="button" id="mainPoFillDeliveredBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;" title="Mark all lines as physically delivered equal to Approved Qty (tagged Not Yet in AB Web)">MARK ALL DELIVERED</button>
         <button type="button" id="mainPoMatchAbBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;" title="Sync & match from AB Web /panel/deliveries">MATCH AB WEB (${recentDeliveries.length})</button>
         <button type="button" id="mainPoPreviewBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;">PREVIEW</button>
+        <button type="button" id="mainPoPosBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;" title="Open in POS Order Entry">🛒 POS</button>
+        <button type="button" id="mainPoSystemInputBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;" title="Open System Input Sheet (PNG / Messenger)">PNG SHEET</button>
         <button type="button" id="mainPoCopyBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;">COPY</button>
         <button type="button" id="mainPoCloseBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;">CLOSE</button>
       </div>
@@ -6834,6 +8739,14 @@ function renderSavedOrderInlineEditor(statusMsg = '') {
     state.previewOrderOverride = po;
     renderReorderPreviewModal();
     document.getElementById('reorderPreviewModal')?.classList.remove('hidden');
+  });
+
+  wrap.querySelector('#mainPoSystemInputBtn')?.addEventListener('click', () => {
+    openSystemInputPreviewFromOrder(po);
+  });
+
+  wrap.querySelector('#mainPoPosBtn')?.addEventListener('click', () => {
+    openOrderInPosModal(po, { asClone: false });
   });
 
   wrap.querySelector('#mainPoCopyBtn')?.addEventListener('click', async (e) => {
@@ -7343,13 +9256,16 @@ async function createSavedOrderFromDraft(opts = {}) {
     initialStatus = 'Sent to Supplier',
     excludeUnchecked = false,
     openInPreview = false,
+    ignoreBudgetCap = false,
   } = opts || {};
+  mergeQuickPicksIntoRestockPlan();
   if (!state.restockPlan) buildRestockDraftPlan();
   let draftSelected = (state.restockPlan || []).filter(
     (r) => r.selected && Number(r.qty) > 0 && (!excludeUnchecked || !state.previewUncheckedKeys?.has(r.key))
   );
-  // Enforce the Net Order Budget cap at save time so a plan can never exceed it (e.g. ₱200,000)
-  const budgetCap = parseMoneyInput(document.getElementById('restockBudgetInput')?.value);
+  // Enforce the Net Order Budget cap at save time so a budgeted plan can never exceed it (skip for manual card-click picks)
+  const hasQuickPick = draftSelected.some((r) => r.isQuickPick);
+  const budgetCap = ignoreBudgetCap || hasQuickPick ? 0 : parseMoneyInput(document.getElementById('restockBudgetInput')?.value);
   let trimmedNote = '';
   if (budgetCap > 0) {
     let spent = 0;
@@ -7470,13 +9386,14 @@ function getGroupedReorderPlan(overrideOrder = null, filterPreviewUnchecked = fa
       ? state.previewOrderOverride
       : null;
 
-  const selected = activeOrd
+  const selected = (activeOrd
     ? activeOrd.items
         .map((r, idx) => ({ ...r, _itemIdx: idx }))
         .filter((r) => r.approved !== false && Number(r.qty) > 0)
     : (state.restockPlan || []).filter(
         (r) => r.selected && Number(r.qty) > 0 && (!filterPreviewUnchecked || !state.previewUncheckedKeys?.has(r.key))
-      );
+      )
+  ).slice().sort(compareRestockRowsByBrandAndCost);
 
   const bySupplier = new Map();
   for (const sup of SUPPLIER_ORDER) bySupplier.set(sup, new Map());
@@ -7500,7 +9417,8 @@ function getGroupedReorderPlan(overrideOrder = null, filterPreviewUnchecked = fa
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
     });
     for (const bName of sortedBranchNames) {
-      branchesOut.push({ branchName: bName, rows: branchMap.get(bName) });
+      const bRows = branchMap.get(bName).slice().sort(compareRestockRowsByBrandAndCost);
+      branchesOut.push({ branchName: bName, rows: bRows });
     }
     ordered.push({ supplier, branches: branchesOut });
   }
@@ -7516,7 +9434,7 @@ function buildReorderCopyText(overrideOrder = null) {
     for (const bGroup of supGroup.branches) {
       const lines = [bGroup.branchName];
       for (const r of bGroup.rows) {
-        lines.push(`${r.displayModel} — ${r.qty} ${r.qty === 1 ? 'pc' : 'pcs'}`);
+        lines.push(`${r.displayModel} - ${r.qty} ${r.qty === 1 ? 'pc' : 'pcs'}`);
       }
       parts.push(lines.join('\n'));
     }
@@ -8190,8 +10108,8 @@ function updateOrderFundsSummaryUI(syncToInput = true) {
     `;
   }
   const budgetInp = document.getElementById('restockBudgetInput');
-  // Never wipe a budget the owner typed manually (e.g. ₱200,000) with the auto Net Order Budget (often ₱0)
-  if (budgetInp && syncToInput && !state.budgetManual) {
+  // Only sync Net Order Budget into #restockBudgetInput when the Order Funds panel is present
+  if (budgetInp && sumGrid && syncToInput && !state.budgetManual) {
     budgetInp.value = formatMoneyInput(Math.max(0, t.netOrderBudget));
   }
 }
@@ -8391,6 +10309,7 @@ function renderPlanning() {
   renderSavedOrdersPanel();
   buildRestockDraftPlan();
   renderRestockCards();
+  renderQuickRestockBar();
 }
 
 document.getElementById('savedOrdersToggle')?.addEventListener('click', () => {
@@ -8489,21 +10408,140 @@ document.getElementById('addDeductionBtn')?.addEventListener('click', () => {
 document.getElementById('buildRestockPlanBtn')?.addEventListener('click', () => {
   state.previewOrderOverride = null;
   state.previewUncheckedKeys = new Set();
-  buildRestockDraftPlan();
+  state.restockAutoSuggestActive = true;
+  buildRestockDraftPlan({ autoSelect: true });
   renderRestockCards();
+  renderQuickRestockBar();
   renderReorderPreviewModal();
   document.getElementById('reorderPreviewModal')?.classList.remove('hidden');
+});
+
+document.getElementById('autoSuggestRestockBtn')?.addEventListener('click', () => {
+  state.restockAutoSuggestActive = !state.restockAutoSuggestActive;
+  buildRestockDraftPlan({ autoSelect: state.restockAutoSuggestActive });
+  renderRestockCards();
+  renderQuickRestockBar();
+  renderInventory();
+  const stEl = document.getElementById('restockQuickStatus');
+  if (stEl) {
+    stEl.style.color = state.restockAutoSuggestActive ? '#60a5fa' : 'var(--muted)';
+    stEl.textContent = state.restockAutoSuggestActive
+      ? 'Auto-suggest loaded based on low stock & branch demand.'
+      : 'Auto-suggest turned off (manual 1-click mode).';
+  }
+});
+
+document.getElementById('restockQuickSearchInput')?.addEventListener('input', () => {
+  renderInventory();
 });
 
 document.getElementById('previewRestockPlanBtn')?.addEventListener('click', () => {
   state.previewOrderOverride = null;
   state.previewUncheckedKeys = new Set();
   if (!state.restockPlan) buildRestockDraftPlan();
+  mergeQuickPicksIntoRestockPlan();
   renderReorderPreviewModal();
   document.getElementById('reorderPreviewModal')?.classList.remove('hidden');
 });
 
+document.getElementById('copyRestockPlanBtn')?.addEventListener('click', (e) => {
+  copyCurrentRestockPlan(document.getElementById('restockQuickStatus'), e.currentTarget);
+});
+
 document.getElementById('saveNewRestockOrderBtn')?.addEventListener('click', () => createSavedOrderFromDraft());
+
+document.getElementById('restockQuickPickToggle')?.addEventListener('change', (e) => {
+  state.quickRestockEnabled = Boolean(e.target.checked);
+  renderInventory();
+});
+
+document.getElementById('restockHideOldToggle')?.addEventListener('change', (e) => {
+  state.restockHideOldLduRepaired = Boolean(e.target.checked);
+  renderInventory();
+});
+
+document.querySelectorAll('#restockQuickSupplierBtns .restock-quick-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.supplierMode || 'LOWEST';
+    const radio = document.querySelector(`input[name="restockSupplierMode"][value="${mode}"]`);
+    if (radio) radio.checked = true;
+    renderQuickRestockBar();
+    renderInventory();
+  });
+});
+
+document.querySelectorAll('#restockQuickBranchBtns .restock-quick-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const bId = btn.dataset.branchId || 'br-molave';
+    state.quickRestockBranchId = bId;
+    const globalSel = document.getElementById('globalBranch');
+    if (globalSel && globalSel.value && globalSel.value !== bId) {
+      globalSel.value = bId;
+    }
+    renderQuickRestockBar();
+    renderInventory();
+  });
+});
+
+document.getElementById('quickRestockPreviewBtn')?.addEventListener('click', () => {
+  state.previewOrderOverride = null;
+  state.previewUncheckedKeys = new Set();
+  mergeQuickPicksIntoRestockPlan();
+  renderReorderPreviewModal();
+  document.getElementById('reorderPreviewModal')?.classList.remove('hidden');
+});
+
+document.getElementById('quickRestockCopyBtn')?.addEventListener('click', (e) => {
+  copyCurrentRestockPlan(document.getElementById('restockQuickStatus'), e.currentTarget);
+});
+
+document.getElementById('quickRestockSaveBtn')?.addEventListener('click', () => {
+  createSavedOrderFromDraft({ ignoreBudgetCap: true });
+});
+
+document.getElementById('quickRestockPhaseoutBtn')?.addEventListener('click', async () => {
+  const pickedIds = [...new Set(
+    (state.restockPlan || [])
+      .filter((r) => r.selected && Number(r.qty) > 0 && r.productId)
+      .map((r) => r.productId)
+  )];
+  const checkedIds = [...(state.selectedProducts || [])];
+  const ids = [...new Set([...pickedIds, ...checkedIds])];
+  const stEl = document.getElementById('restockQuickStatus');
+  if (!ids.length) {
+    if (stEl) {
+      stEl.style.color = '#fbbf24';
+      stEl.textContent = 'Click or check at least one product card first to mark as Phaseout / Hide.';
+    }
+    return;
+  }
+  await markProductsPhaseout(ids, 'Phaseout / Do Not Reorder');
+  if (stEl) {
+    stEl.style.color = '#34d399';
+    stEl.textContent = `✓ Marked ${ids.length} model${ids.length === 1 ? '' : 's'} as Phaseout & hidden from cards.`;
+  }
+});
+
+document.getElementById('quickRestockClearBtn')?.addEventListener('click', () => {
+  state.restockAutoSuggestActive = false;
+  if (state.quickRestockPicks instanceof Map) state.quickRestockPicks.clear();
+  state.restockPlan = [];
+  const autoWrap = document.getElementById('restockAutoSuggestWrap');
+  if (autoWrap) autoWrap.classList.add('hidden');
+  const autoBtn = document.getElementById('autoSuggestRestockBtn');
+  if (autoBtn) {
+    autoBtn.classList.remove('active');
+    autoBtn.textContent = '✨ AUTO-SUGGEST';
+  }
+  const stEl = document.getElementById('restockQuickStatus');
+  if (stEl) {
+    stEl.style.color = 'var(--muted)';
+    stEl.textContent = 'Cleared selected restock items (manual 1-click mode).';
+  }
+  renderQuickRestockBar();
+  renderRestockCards();
+  renderInventory();
+});
 
 document.getElementById('restockPriorityMode')?.addEventListener('change', () => {
   buildRestockDraftPlan();
@@ -8521,6 +10559,8 @@ document.querySelectorAll('input[name="restockSupplierMode"]').forEach((r) => {
     state.previewUncheckedKeys = new Set();
     buildRestockDraftPlan();
     renderRestockCards();
+    renderQuickRestockBar();
+    renderInventory();
   });
 });
 
@@ -9589,6 +11629,135 @@ function renderPreOrderUnitsPanel() {
     });
   });
 }
+
+const BRANCH_CONTACTS_STORAGE_KEY = 'ab_branch_contacts_v1';
+
+function getLocalBranchContacts() {
+  return readLocalJson(BRANCH_CONTACTS_STORAGE_KEY, null);
+}
+
+function getBranchContactsState() {
+  const local = getLocalBranchContacts();
+  const cloud = CLOUD_KV_MEM.get('branch_contacts') || ghBundleCache?.branchContacts;
+  const localTs = Date.parse(local?.updatedAt || 0) || 0;
+  const cloudTs = Date.parse(cloud?.updatedAt || 0) || 0;
+  const src = cloudTs > localTs ? (cloud?.branches || {}) : (local?.branches || cloud?.branches || {});
+  const out = {};
+  for (const [bid, name] of [['br-molave', 'Molave'], ['br-tambulig', 'Tambulig'], ['br-bonifacio', 'Bonifacio']]) {
+    const cur = src?.[bid] || {};
+    out[bid] = {
+      name,
+      phone: String(cur.phone || '').trim(),
+      messengerUrl: String(cur.messengerUrl || '').trim(),
+    };
+  }
+  return out;
+}
+
+function renderBranchContactsPanel() {
+  const panel = document.getElementById('branchContactsPanel');
+  if (!panel || panel.classList.contains('hidden')) return;
+  const contacts = getBranchContactsState();
+  const mc = typeof ABMathCore !== 'undefined' ? ABMathCore : null;
+  const escBrAttr = (v) => String(v || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const rowHtml = Object.entries(contacts).map(([bid, info]) => {
+    const links = mc?.buildBranchInquiryLinks
+      ? mc.buildBranchInquiryLinks({ branch: { name: info.name, phone: info.phone, messengerUrl: info.messengerUrl }, message: 'Test' })
+      : { hasPhone: false, hasMessenger: false, displayPhone: '' };
+    const statusBadges = [
+      links.hasPhone ? `<span style="color:#86efac;">📞 Call &amp; SMS ready (${escBrAttr(links.displayPhone)})</span>` : '<span class="muted">No mobile # yet</span>',
+      links.hasMessenger ? '<span style="color:#93c5fd;">💬 Messenger ready</span>' : '<span class="muted">No m.me link yet</span>',
+    ].join(' · ');
+    return `
+      <div style="padding:8px 10px;border:1px solid var(--border-soft);border-radius:10px;background:rgba(255,255,255,0.02);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+          <strong style="color:var(--gold-bright);font-size:12.5px;">${info.name} Branch</strong>
+          <span class="small">${statusBadges}</span>
+        </div>
+        <div class="grid-2" style="gap:8px;">
+          <div>
+            <label style="margin:0 0 3px;font-size:10.5px;">MOBILE # (CALL / SMS)</label>
+            <input type="text" class="br-contact-phone" data-bid="${bid}" value="${escBrAttr(info.phone)}" placeholder="0917 123 4567" style="font-size:12.5px;padding:6px 8px;" />
+          </div>
+          <div>
+            <label style="margin:0 0 3px;font-size:10.5px;">MESSENGER LINK (m.me/...)</label>
+            <input type="text" class="br-contact-msg" data-bid="${bid}" value="${escBrAttr(info.messengerUrl)}" placeholder="https://m.me/yourpage" style="font-size:12.5px;padding:6px 8px;" />
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  panel.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+      <div>
+        <strong style="color:#86efac;font-size:12.5px;">📞 Public Catalog Direct Inquiry Buttons</strong>
+        <div class="small muted">Saved numbers &amp; Messenger links go live immediately on /molave/, /tambulig/, and /bonifacio/.</div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button type="button" id="saveBranchContactsBtn" style="padding:5px 12px;font-size:11.5px;font-weight:800;">💾 Save Live</button>
+        <button type="button" id="closeBranchContactsBtn" class="secondary" style="padding:5px 10px;font-size:11px;">✕ Close</button>
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;">${rowHtml}</div>
+    <div id="branchContactsMsg" class="small" style="margin-top:6px;"></div>
+  `;
+
+  panel.querySelector('#closeBranchContactsBtn')?.addEventListener('click', () => panel.classList.add('hidden'));
+  panel.querySelector('#saveBranchContactsBtn')?.addEventListener('click', async () => {
+    const saveBtn = panel.querySelector('#saveBranchContactsBtn');
+    const msgEl = panel.querySelector('#branchContactsMsg');
+    const branches = {};
+    for (const bid of ['br-molave', 'br-tambulig', 'br-bonifacio']) {
+      const rawPhone = String(panel.querySelector(`.br-contact-phone[data-bid="${bid}"]`)?.value || '').trim();
+      const rawMsg = String(panel.querySelector(`.br-contact-msg[data-bid="${bid}"]`)?.value || '').trim();
+      const normPhone = mc?.normalizePhPhoneContact ? mc.normalizePhPhoneContact(rawPhone) : { valid: Boolean(rawPhone), e164: rawPhone };
+      const normMessenger = mc?.normalizeMessengerLink ? mc.normalizeMessengerLink(rawMsg) : rawMsg;
+      if (rawPhone && !normPhone.valid) {
+        if (msgEl) { msgEl.textContent = `Invalid phone number on ${contacts[bid].name}. Use e.g. 0917 123 4567.`; msgEl.style.color = '#fca5a5'; }
+        return;
+      }
+      if (rawMsg && !normMessenger) {
+        if (msgEl) { msgEl.textContent = `Invalid Messenger link on ${contacts[bid].name}. Use m.me/pagename or facebook.com/...`; msgEl.style.color = '#fca5a5'; }
+        return;
+      }
+      branches[bid] = {
+        phone: normPhone.valid ? normPhone.e164 : '',
+        messengerUrl: normMessenger,
+      };
+    }
+    const payload = { updatedAt: new Date().toISOString(), branches };
+    writeLocalJson(BRANCH_CONTACTS_STORAGE_KEY, payload);
+    CLOUD_KV_MEM.set('branch_contacts', payload);
+    if (ghBundleCache) ghBundleCache.branchContacts = payload;
+    if (saveBtn) saveBtn.disabled = true;
+    if (msgEl) { msgEl.textContent = 'Saving to Cloudflare D1...'; msgEl.style.color = '#cbd5e1'; }
+    try {
+      await putWorkerState('branch_contacts', payload);
+      renderBranchContactsPanel();
+      const nextMsgEl = panel.querySelector('#branchContactsMsg');
+      if (nextMsgEl) { nextMsgEl.textContent = '✓ Saved live! Customer catalogs now show active Call / SMS / Messenger buttons.'; nextMsgEl.style.color = '#86efac'; }
+    } catch (err) {
+      if (msgEl) { msgEl.textContent = `Saved locally; cloud sync error: ${err.message}`; msgEl.style.color = '#fbbf24'; }
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  });
+}
+
+document.getElementById('toggleBranchContactsBtn')?.addEventListener('click', () => {
+  const panel = document.getElementById('branchContactsPanel');
+  if (!panel) return;
+  const opening = panel.classList.contains('hidden');
+  panel.classList.toggle('hidden');
+  if (opening) {
+    renderBranchContactsPanel();
+    syncCloudKvState('branch_contacts', BRANCH_CONTACTS_STORAGE_KEY, {
+      force: true,
+      onApplied: () => renderBranchContactsPanel(),
+    }).catch(() => {});
+  }
+});
 
 document.getElementById('addPreOrderBtn')?.addEventListener('click', () => openPreOrderModal(null));
 document.getElementById('closePreOrderModalBtn')?.addEventListener('click', () => document.getElementById('preOrderModal')?.classList.add('hidden'));
@@ -10751,6 +12920,14 @@ async function loadActivity() {
   if (globalBranch) state.actBranchFilter = globalBranch;
   const seq = ++activeActivityReqSeq;
 
+  if (IS_STATIC_GH && typeof ensureGhChunk === 'function') {
+    ensureGhChunk('movements').then(() => {
+      if (state.activeTab === 'activity') renderStockDeductionAudit();
+      renderAdminActionAlerts();
+    }).catch(() => {});
+  }
+  loadRemoteStockDeductionAudits().catch(() => {});
+
   // 1. Load and render Activity Log IMMEDIATELY without waiting on external view counters
   const activity = await api(`/api/activity?start=${start}&end=${end}`);
   if (seq !== activeActivityReqSeq) return;
@@ -10933,7 +13110,210 @@ function renderActivity() {
           .join('')
       : '<tr><td colspan="6" class="muted">No activity recorded for this filter.</td></tr>';
   }
+  renderStockDeductionAudit();
 }
+
+const STOCK_DEDUCTION_AUDITS_KEY = 'ab_deduction_audits_v1';
+let deductionAuditsRemoteLoaded = false;
+
+function getStockDeductionAuditsMap() {
+  const raw = readLocalJson(STOCK_DEDUCTION_AUDITS_KEY, {});
+  return raw && typeof raw === 'object' ? raw : {};
+}
+
+async function loadRemoteStockDeductionAudits() {
+  if (deductionAuditsRemoteLoaded) return;
+  deductionAuditsRemoteLoaded = true;
+  try {
+    const remote = await getWorkerState('stock_deduction_audits');
+    const rMap = remote?.entries && typeof remote.entries === 'object' ? remote.entries : {};
+    const lMap = getStockDeductionAuditsMap();
+    const merged = { ...rMap, ...lMap };
+    if (Object.keys(merged).length) {
+      writeLocalJson(STOCK_DEDUCTION_AUDITS_KEY, merged);
+      if (state.activeTab === 'activity') renderStockDeductionAudit();
+      renderAdminActionAlerts();
+    }
+  } catch {}
+}
+
+async function saveStockDeductionAudit(key, status, note = '') {
+  const map = getStockDeductionAuditsMap();
+  const nowIso = new Date().toISOString();
+  map[key] = { status, note: String(note || '').trim(), updatedAt: nowIso };
+  writeLocalJson(STOCK_DEDUCTION_AUDITS_KEY, map);
+  putWorkerState('stock_deduction_audits', { updatedAt: nowIso, entries: map }).catch(() => {});
+  renderStockDeductionAudit();
+  renderAdminActionAlerts();
+}
+
+function getStockDeductionAuditRows(movements, opts = {}) {
+  const audits = getStockDeductionAuditsMap();
+  const risk = opts.risk || 'HIGH_VALUE';
+  const typeFilter = opts.type || 'ALL';
+  const statusFilter = opts.status || 'ALL';
+  const branchFilter = opts.branch || 'ALL';
+  const allDates = opts.allDates !== false;
+  const start = document.getElementById('actStart')?.value || '';
+  const end = document.getElementById('actEnd')?.value || '';
+
+  const rows = [];
+  for (const m of movements || []) {
+    const dq = Number(m?.delta_qty) || 0;
+    if (dq >= 0) continue;
+    const mt = String(m?.movement_type || '').toUpperCase();
+    let kind = '';
+    if (mt.includes('DAMAGE')) kind = 'DAMAGE';
+    else if (mt.includes('REPLACEMENT')) kind = 'REPLACEMENT';
+    else if (mt.includes('FREE')) kind = 'FREE';
+    else if (mt.includes('STOCK UPDATE')) kind = 'STOCK UPDATE';
+    if (!kind) continue;
+
+    const pType = m.product_type || 'Cellphones';
+    const srp = Number(m.base_price) || 0;
+    const isHighVal = pType === 'Cellphones' || srp >= 300;
+    if (risk === 'HIGH_VALUE' && !isHighVal) continue;
+    if (risk === 'CELLPHONES' && pType !== 'Cellphones') continue;
+    if (typeFilter !== 'ALL' && kind !== typeFilter) continue;
+    if (branchFilter !== 'ALL' && m.branch_id !== branchFilter) continue;
+
+    const dt = String(m.recorded_at || '').slice(0, 10);
+    if (!allDates && ((start && dt < start) || (end && dt > end))) continue;
+
+    const key = String(m.id || `${m.branch_id}::${m.product_id}::${dt}::${kind}::${Math.abs(dq)}`);
+    const audit = audits[key] || null;
+    const reviewStatus = audit?.status || 'PENDING';
+    if (statusFilter !== 'ALL' && reviewStatus !== statusFilter) continue;
+
+    const qtyOut = Math.abs(dq);
+    rows.push({
+      key,
+      date: dt,
+      branchId: m.branch_id || '',
+      branchName: m.branch_name || m.branch_id || '',
+      kind,
+      productName: m.product_name || m.model || '',
+      sku: m.sku || '',
+      productType: pType,
+      srp,
+      qtyOut,
+      totalValue: srp * qtyOut,
+      isHighVal,
+      refNo: m.ref_no || '',
+      remarks: m.remarks || '',
+      reviewStatus,
+      ownerNote: audit?.note || '',
+    });
+  }
+  return rows.sort((a, b) => b.date.localeCompare(a.date) || b.totalValue - a.totalValue);
+}
+
+function renderStockDeductionAudit() {
+  const panel = document.getElementById('stockDeductionAuditPanel');
+  const tbody = document.querySelector('#deductionAuditTable tbody');
+  const kpiGrid = document.getElementById('deductionAuditKpiGrid');
+  if (!panel || !tbody || state.userRole !== 'ADMIN') return;
+
+  const srcMovements = ghBundleCache?.allMovements?.length ? ghBundleCache.allMovements : (state.activity?.allMovements || []);
+  const risk = document.getElementById('dedAuditRiskFilter')?.value || 'HIGH_VALUE';
+  const type = document.getElementById('dedAuditTypeFilter')?.value || 'ALL';
+  const status = document.getElementById('dedAuditStatusFilter')?.value || 'ALL';
+  const branch = document.getElementById('dedAuditBranchFilter')?.value || 'ALL';
+  const allDates = document.getElementById('dedAuditAllDatesChk')?.checked !== false;
+
+  const allInScope = getStockDeductionAuditRows(srcMovements, { risk, type, status: 'ALL', branch, allDates });
+  const pendingRows = allInScope.filter((r) => r.reviewStatus === 'PENDING');
+  const approvedRows = allInScope.filter((r) => r.reviewStatus === 'APPROVED');
+  const flaggedRows = allInScope.filter((r) => r.reviewStatus === 'FLAGGED');
+  const sumVal = (arr) => arr.reduce((s, r) => s + r.totalValue, 0);
+
+  if (kpiGrid) {
+    kpiGrid.innerHTML = `
+      <div class="summary-box" style="border-color:rgba(239,68,68,0.5);">
+        ⏳ PENDING APPROVAL
+        <strong style="color:#fca5a5;">${fmtNum(pendingRows.length)}</strong>
+        <span class="summary-note">${fmtCurrency(sumVal(pendingRows))} unreviewed</span>
+      </div>
+      <div class="summary-box">
+        📱 TOTAL IN FILTER
+        <strong>${fmtNum(allInScope.length)}</strong>
+        <span class="summary-note">${fmtCurrency(sumVal(allInScope))} SRP value</span>
+      </div>
+      <div class="summary-box">
+        ✓ APPROVED
+        <strong style="color:var(--green);">${fmtNum(approvedRows.length)}</strong>
+        <span class="summary-note">${fmtCurrency(sumVal(approvedRows))}</span>
+      </div>
+      <div class="summary-box" style="border-color:rgba(245,158,11,0.5);">
+        🚨 FLAGGED / CHARGE
+        <strong style="color:#fbbf24;">${fmtNum(flaggedRows.length)}</strong>
+        <span class="summary-note">${fmtCurrency(sumVal(flaggedRows))}</span>
+      </div>
+    `;
+  }
+
+  const visible = status === 'ALL' ? allInScope : allInScope.filter((r) => r.reviewStatus === status);
+  tbody.innerHTML = visible.length
+    ? visible.slice(0, 150).map((r) => {
+        const escKey = r.key.replace(/"/g, '&quot;');
+        const kindBadge = r.kind === 'DAMAGE'
+          ? '<span class="badge badge-danger">DAMAGE</span>'
+          : r.kind === 'REPLACEMENT'
+            ? '<span class="badge badge-warn">REPLACEMENT</span>'
+            : `<span class="badge" style="background:rgba(239,68,68,0.18);color:#fca5a5;border:1px solid rgba(239,68,68,0.45);">${r.kind}</span>`;
+        const stBadge = r.reviewStatus === 'APPROVED'
+          ? '<span class="badge badge-ok">✓ Approved</span>'
+          : r.reviewStatus === 'FLAGGED'
+            ? '<span class="badge badge-danger">🚨 Flagged / Charge</span>'
+            : '<span class="badge badge-warn">⏳ Pending Review</span>';
+        return `
+          <tr>
+            <td style="white-space:nowrap;">${r.date}</td>
+            <td>${r.branchName}</td>
+            <td>${kindBadge}</td>
+            <td>
+              <strong>${r.productName}</strong>
+              ${r.isHighVal ? '<span class="badge badge-danger" style="font-size:9px;margin-left:4px;">HIGH VALUE</span>' : ''}
+              <div class="small muted">${r.sku}${r.srp > 0 ? ` • SRP ${fmtCurrency(r.srp)} (Total ${fmtCurrency(r.totalValue)})` : ''}</div>
+            </td>
+            <td><strong>-${fmtNum(r.qtyOut)}</strong></td>
+            <td style="min-width:170px;max-width:280px;white-space:normal;line-height:1.35;">
+              ${r.remarks ? `<span style="color:#bfdbfe;font-weight:600;">${r.remarks}</span>` : '<span class="muted small">—</span>'}
+              ${r.refNo && r.refNo !== 'n/a' ? `<div class="small muted">Ref: ${r.refNo}</div>` : ''}
+            </td>
+            <td>
+              ${stBadge}
+              ${r.ownerNote ? `<div class="small muted" style="margin-top:2px;">Owner: ${r.ownerNote}</div>` : ''}
+            </td>
+            <td style="white-space:nowrap;">
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                <button type="button" class="secondary ded-audit-act-btn" data-key="${escKey}" data-status="APPROVED" style="padding:3px 7px;font-size:11px;min-height:0;border-color:rgba(52,211,153,0.55);color:#86efac;">✓ Approve</button>
+                <button type="button" class="danger ded-audit-act-btn" data-key="${escKey}" data-status="FLAGGED" style="padding:3px 7px;font-size:11px;min-height:0;">🚨 Flag</button>
+              </div>
+            </td>
+          </tr>`;
+      }).join('')
+    : '<tr><td colspan="8" class="muted">No stock deductions match the selected filters.</td></tr>';
+
+  tbody.querySelectorAll('.ded-audit-act-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const k = btn.dataset.key;
+      const st = btn.dataset.status;
+      const row = visible.find((x) => x.key === k);
+      const defaultNote = st === 'FLAGGED' ? 'Unapproved deduction — verify / charge to branch' : 'Verified by Owner';
+      const note = prompt(
+        `${st === 'APPROVED' ? 'Approve' : 'Flag / Charge'} ${row?.productName || 'deduction'} (${row?.branchName || ''}):\nOptional note:`,
+        row?.ownerNote || defaultNote
+      );
+      if (note === null) return;
+      saveStockDeductionAudit(k, st, note);
+    });
+  });
+}
+
+['dedAuditRiskFilter', 'dedAuditTypeFilter', 'dedAuditStatusFilter', 'dedAuditBranchFilter', 'dedAuditAllDatesChk'].forEach((id) => {
+  document.getElementById(id)?.addEventListener('change', () => renderStockDeductionAudit());
+});
 
 document.querySelectorAll('.act-type-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -11015,7 +13395,8 @@ document.getElementById('globalBranch').addEventListener('change', () => {
     if (state.activeInvTool === 'restock') renderPlanning();
     if (state.activeInvTool === 'repo') renderRepoPricingTool();
   } else if (state.activeTab === 'cashflow') {
-    renderCashFlow();
+    if (state.salesFullCache) renderCashFlow();
+    else loadCashFlow(false);
   } else if (state.activeTab === 'sales') {
     loadSalesSummary(false);
   } else if (state.activeTab === 'activity') {
@@ -11068,6 +13449,11 @@ document.getElementById('bulkSetBrandBtn').addEventListener('click', () => {
     document.getElementById('bulkBrandInput').value = '';
   }
 });
+document.getElementById('bulkPhaseoutBtn')?.addEventListener('click', async () => {
+  const ids = [...(state.selectedProducts || [])];
+  if (!ids.length) return;
+  await markProductsPhaseout(ids, 'Phaseout / Do Not Reorder');
+});
 document.getElementById('bulkClearBtn').addEventListener('click', () => {
   state.selectedProducts.clear();
   renderInventory();
@@ -11084,9 +13470,8 @@ document.getElementById('saveLifecycleBtn').addEventListener('click', async () =
   const status = document.getElementById('lifecycleStatus').value;
   const msg = document.getElementById('lifecycleMsg');
   try {
-    await api('/api/products/lifecycle', { method: 'PATCH', body: JSON.stringify({ productIds: [productId], status }) });
+    await markProductsPhaseout([productId], status);
     msg.textContent = `Updated lifecycle to ${status}.`;
-    await Promise.all([loadInventory(), loadPlanning()]);
   } catch (err) { msg.textContent = err.message; }
 });
 
@@ -11703,6 +14088,7 @@ async function loadFinance(forceRefresh = false) {
     await Promise.all([
       loadSalesSummary(true),
       syncFinancialCloudStores(true).catch(() => {}),
+      ensureBirBooksLoadedForRange(branchId, start, end, true).catch(() => {}),
       (!state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve()),
       (!state.receivables ? loadReceivables().catch(() => {}) : Promise.resolve()),
     ]);
@@ -11710,6 +14096,7 @@ async function loadFinance(forceRefresh = false) {
     syncFinancialCloudStores(false).catch(() => {});
     await Promise.all([
       loadSalesSummary(false),
+      ensureBirBooksLoadedForRange(branchId, start, end, false).catch(() => {}),
       (!state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve()),
       (!state.receivables ? loadReceivables().catch(() => {}) : Promise.resolve()),
     ]);
@@ -11846,59 +14233,20 @@ async function loadFinance(forceRefresh = false) {
     })
     .join('');
 
-  // Upgraded Expenses by Category × Branch + Prior Period MoM Variance
-  const expCatMap = new Map();
-  const ensureCat = (cat) => {
-    const k = String(cat || 'General').trim() || 'General';
-    if (!expCatMap.has(k)) {
-      expCatMap.set(k, { expenseType: k, 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, total: 0, prev: 0 });
-    }
-    return expCatMap.get(k);
-  };
-  for (const e of expRowsCur) {
-    const row = ensureCat(e.expense_type);
-    const amt = Number(e.amount) || 0;
-    if (row[e.branch_id] != null) row[e.branch_id] += amt;
-    row.total += amt;
-  }
-  for (const e of expRowsPrev) {
-    const row = ensureCat(e.expense_type);
-    row.prev += Number(e.amount) || 0;
-  }
-  const expMatrix = Array.from(expCatMap.values())
-    .filter((r) => r.total > 0 || r.prev > 0)
-    .sort((a, b) => b.total - a.total);
-  state.finExpenseMatrix = { rows: expMatrix, prevRange };
+  // Smart Expense Category Aggregation + Receipt Coverage
+  const groupMode = state.finExpGroupMode || 'smart';
+  const receiptLookup = getBirExpenseReceiptLookupForRange(branchId, start, end);
+  state.finReceiptLookup = receiptLookup;
+  state.finExpRowsCur = expRowsCur;
+  state.finExpRowsPrev = expRowsPrev;
+  state.finLastGpBase = Math.max(1, Number(activeCol.totalGrossContrib) || 0);
+  state.finLastBranchId = branchId;
 
-  const gpBase = Math.max(1, Number(activeCol.totalGrossContrib) || 0);
-  const expTbody = document.querySelector('#financeExpenseTypeTable tbody');
-  if (expTbody) {
-    expTbody.innerHTML = expMatrix.length
-      ? expMatrix
-          .map((e) => {
-            const diff = e.total - e.prev;
-            const pctChange = e.prev > 0 ? (diff / e.prev) * 100 : (e.total > 0 ? 100 : 0);
-            const isSpike = (e.prev > 0 && diff / e.prev >= 0.25 && diff >= 500) || (e.prev === 0 && e.total >= 1500);
-            const gpPct = activeCol.totalGrossContrib > 0 ? `${((e.total / gpBase) * 100).toFixed(1)}% GP` : '';
-            const varHtml = isSpike
-              ? `<span style="color:#fca5a5;font-weight:700;">▲ +${e.prev > 0 ? `${pctChange.toFixed(0)}%` : fmtCurrency(diff)} Spike</span>`
-              : e.prev > 0
-                ? `<span style="color:${diff <= 0 ? 'var(--green)' : '#cbd5e1'};">${diff >= 0 ? '+' : '−'}${Math.abs(pctChange).toFixed(0)}%</span>`
-                : '<span class="muted">New</span>';
-            return `
-              <tr class="sales-drill-cell" data-drill-kind="expense_category" data-drill-branch="${branchId || 'ALL'}" data-drill-label="Expense: ${e.expenseType.replace(/"/g, '&quot;')}" data-drill-mode="${e.expenseType.replace(/"/g, '&quot;')}" style="cursor:pointer;" title="Click to view itemized ${e.expenseType} vouchers">
-                <td><strong style="text-decoration:underline dotted;">${e.expenseType}</strong></td>
-                <td>${fmtCurrency(e['br-molave'])}</td>
-                <td>${fmtCurrency(e['br-tambulig'])}</td>
-                <td>${fmtCurrency(e['br-bonifacio'])}</td>
-                <td style="color:var(--danger);"><strong>${fmtCurrency(e.total)}</strong></td>
-                <td class="muted">${fmtCurrency(e.prev)}</td>
-                <td>${varHtml}${gpPct ? `<div class="small muted">${gpPct}</div>` : ''}</td>
-              </tr>`;
-          })
-          .join('')
-      : '<tr><td colspan="7" class="muted">No expenses synced for this date range yet.</td></tr>';
-  }
+  const expMatrix = window.ABMathCore?.aggregateSmartExpenses
+    ? window.ABMathCore.aggregateSmartExpenses(expRowsCur, expRowsPrev, { groupMode, receiptLookup })
+    : [];
+  state.finExpenseMatrix = { rows: expMatrix, prevRange, groupMode };
+  renderFinanceExpensePanels();
 
   document.querySelector('#financePaymentsTable tbody').innerHTML = payRowsCur.length
     ? payRowsCur
@@ -11914,26 +14262,149 @@ async function loadFinance(forceRefresh = false) {
           </tr>`)
         .join('')
     : '<tr><td colspan="6" class="muted">No payments synced yet (click Sync Now).</td></tr>';
+}
 
-  document.querySelector('#financeExpensesTable tbody').innerHTML = expRowsCur.length
-    ? expRowsCur
-        .slice(0, 80)
-        .map((e) => `
-          <tr>
-            <td>${e.expense_date}</td>
-            <td>${e.branch_name || ''}</td>
-            <td>${e.expense_type || ''}</td>
-            <td>${e.particular || ''}</td>
-            <td style="color:var(--danger);"><strong>${fmtCurrency(e.amount)}</strong></td>
-          </tr>`)
-        .join('')
-    : '<tr><td colspan="5" class="muted">No expenses synced yet (click Sync Now).</td></tr>';
+function renderExpenseReceiptActionHtml(expense, lookup) {
+  const rec = window.ABMathCore?.matchExpenseReceipt ? window.ABMathCore.matchExpenseReceipt(expense, lookup) : null;
+  const smartCat = window.ABMathCore?.classifySmartExpenseCategory
+    ? window.ABMathCore.classifySmartExpenseCategory(expense)
+    : (expense.expense_type || 'General');
+  const expKey = window.ABMathCore?.makeExpenseReceiptKey
+    ? window.ABMathCore.makeExpenseReceiptKey(expense)
+    : `exp::${expense.branch_id}::${expense.expense_date}::${expense.expense_type}::${expense.amount}`;
+
+  if (rec) {
+    const hasPhoto = Boolean(rec.photoImgId || rec.photoRef);
+    const hasTin = Boolean(String(rec.supplierTin || '').trim());
+    const viewBtn = hasPhoto
+      ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(rec.photoRef)}" data-img-id="${escBirHtml(rec.photoImgId)}" data-title="${escBirHtml(smartCat)} (${escBirHtml(rec.docNo || expense.expense_date)})">🖼️ Receipt</button>`
+      : `<span class="bir-badge-warn">No Photo</span>`;
+    const tinTag = hasTin ? `<span class="bir-badge-ok">TIN✓</span>` : `<span class="bir-badge-warn">No TIN</span>`;
+    const editBtn = `<button type="button" class="secondary" style="padding:2px 6px;min-height:0;font-size:10.5px;" data-bir-edit-disb="${escBirHtml(rec.id)}" data-branch="${escBirHtml(rec.branchId)}" data-month="${escBirHtml(rec.month)}" title="Edit / Replace Receipt">✏️</button>`;
+    return `<div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">${viewBtn}${tinTag}${editBtn}</div>`;
+  }
+
+  return `<button type="button" class="gold-btn" style="padding:3px 8px;min-height:0;font-size:11px;white-space:nowrap;"
+    data-bir-attach-exp="1"
+    data-exp-key="${escBirHtml(expKey)}"
+    data-date="${escBirHtml(expense.expense_date)}"
+    data-branch="${escBirHtml(expense.branch_id)}"
+    data-category="${escBirHtml(smartCat)}"
+    data-party="${escBirHtml(expense.particular || expense.expense_type || '')}"
+    data-amount="${escBirHtml(expense.amount)}">📸 Upload</button>`;
+}
+
+function renderFinanceExpensePanels() {
+  const expRowsCur = state.finExpRowsCur || [];
+  const expRowsPrev = state.finExpRowsPrev || [];
+  const groupMode = state.finExpGroupMode || 'smart';
+  const lookup = state.finReceiptLookup || { byKey: new Map(), byFallback: new Map(), all: [] };
+  const branchId = state.finLastBranchId || '';
+  const gpBase = Math.max(1, Number(state.finLastGpBase) || 1);
+
+  const expMatrix = window.ABMathCore?.aggregateSmartExpenses
+    ? window.ABMathCore.aggregateSmartExpenses(expRowsCur, expRowsPrev, { groupMode, receiptLookup: lookup })
+    : [];
+  if (state.finExpenseMatrix) {
+    state.finExpenseMatrix.rows = expMatrix;
+    state.finExpenseMatrix.groupMode = groupMode;
+  }
+
+  const totalVouchers = expRowsCur.length;
+  const totalReceipted = expMatrix.reduce((s, r) => s + (r.receiptedCount || 0), 0);
+  const totalRecAmt = expMatrix.reduce((s, r) => s + (r.receiptedAmount || 0), 0);
+  const badgeEl = document.getElementById('finExpReceiptBadge');
+  if (badgeEl) {
+    badgeEl.innerHTML = `Click any row to inspect &amp; upload receipts • <strong>${totalReceipted}/${totalVouchers}</strong> receipts attached (${fmtCurrency(totalRecAmt)})`;
+  }
+
+  const expTbody = document.querySelector('#financeExpenseTypeTable tbody');
+  if (expTbody) {
+    expTbody.innerHTML = expMatrix.length
+      ? expMatrix
+          .map((e) => {
+            const diff = e.total - e.prev;
+            const pctChange = e.prev > 0 ? (diff / e.prev) * 100 : (e.total > 0 ? 100 : 0);
+            const isSpike = (e.prev > 0 && diff / e.prev >= 0.25 && diff >= 500) || (e.prev === 0 && e.total >= 1500);
+            const gpPct = gpBase > 1 ? `${((e.total / gpBase) * 100).toFixed(1)}% GP` : '';
+            const varHtml = isSpike
+              ? `<span style="color:#fca5a5;font-weight:700;">▲ +${e.prev > 0 ? `${pctChange.toFixed(0)}%` : fmtCurrency(diff)} Spike</span>`
+              : e.prev > 0
+                ? `<span style="color:${diff <= 0 ? 'var(--green)' : '#cbd5e1'};">${diff >= 0 ? '+' : '−'}${Math.abs(pctChange).toFixed(0)}%</span>`
+                : '<span class="muted">New</span>';
+            const recBadge = e.count > 0
+              ? (e.receiptedCount === e.count
+                  ? `<span class="bir-badge-ok">${e.receiptedCount}/${e.count} ✓</span>`
+                  : `<span class="${e.receiptedCount > 0 ? 'bir-badge-info' : 'bir-badge-warn'}">${e.receiptedCount}/${e.count}</span>`)
+              : '<span class="muted small">—</span>';
+            const subRaw = groupMode === 'smart' && e.topRawTypes?.length
+              ? `<div class="small muted">${e.count} items · ${escBirHtml(e.topRawTypes.join(', '))}</div>`
+              : `<div class="small muted">${e.count} voucher(s)</div>`;
+            return `
+              <tr class="sales-drill-cell" data-drill-kind="expense_category" data-drill-branch="${branchId || 'ALL'}" data-drill-label="Expense: ${escBirHtml(e.expenseType)}" data-drill-mode="${escBirHtml(e.expenseType)}" style="cursor:pointer;" title="Click to view itemized ${escBirHtml(e.expenseType)} vouchers & upload receipts">
+                <td><strong style="text-decoration:underline dotted;">${escBirHtml(e.expenseType)}</strong>${subRaw}</td>
+                <td>${fmtCurrency(e['br-molave'])}</td>
+                <td>${fmtCurrency(e['br-tambulig'])}</td>
+                <td>${fmtCurrency(e['br-bonifacio'])}</td>
+                <td style="color:var(--danger);"><strong>${fmtCurrency(e.total)}</strong></td>
+                <td>${recBadge}</td>
+                <td class="muted">${fmtCurrency(e.prev)}</td>
+                <td>${varHtml}${gpPct ? `<div class="small muted">${gpPct}</div>` : ''}</td>
+              </tr>`;
+          })
+          .join('')
+      : '<tr><td colspan="8" class="muted">No expenses synced for this date range yet.</td></tr>';
+  }
+
+  const filterMode = document.getElementById('finExpFilterSelect')?.value || 'all';
+  const searchQ = String(document.getElementById('finExpSearchInput')?.value || '').trim().toLowerCase();
+  const filteredExps = expRowsCur.filter((e) => {
+    const smartCat = window.ABMathCore?.classifySmartExpenseCategory ? window.ABMathCore.classifySmartExpenseCategory(e) : (e.expense_type || '');
+    if (searchQ) {
+      const hay = `${e.expense_type || ''} ${smartCat} ${e.particular || ''} ${e.branch_name || ''}`.toLowerCase();
+      if (!hay.includes(searchQ)) return false;
+    }
+    if (filterMode === 'missing_receipt' || filterMode === 'has_receipt') {
+      const rec = window.ABMathCore?.matchExpenseReceipt ? window.ABMathCore.matchExpenseReceipt(e, lookup) : null;
+      const hasPhoto = Boolean(rec && (rec.photoImgId || rec.photoRef));
+      if (filterMode === 'missing_receipt' && hasPhoto) return false;
+      if (filterMode === 'has_receipt' && !hasPhoto) return false;
+    }
+    return true;
+  });
+
+  const recExpTbody = document.querySelector('#financeExpensesTable tbody');
+  if (recExpTbody) {
+    recExpTbody.innerHTML = filteredExps.length
+      ? filteredExps
+          .slice(0, 100)
+          .map((e) => {
+            const smartCat = window.ABMathCore?.classifySmartExpenseCategory ? window.ABMathCore.classifySmartExpenseCategory(e) : (e.expense_type || '');
+            const catHtml = smartCat !== (e.expense_type || '')
+              ? `<span class="bir-badge-info">${escBirHtml(smartCat)}</span><div class="small muted">${escBirHtml(e.expense_type || '')}</div>`
+              : `<strong>${escBirHtml(smartCat)}</strong>`;
+            return `
+              <tr>
+                <td>${escBirHtml(e.expense_date)}</td>
+                <td>${escBirHtml(e.branch_name || '')}</td>
+                <td>${catHtml}</td>
+                <td>${escBirHtml(e.particular || '')}</td>
+                <td style="color:var(--danger);"><strong>${fmtCurrency(e.amount)}</strong></td>
+                <td>${renderExpenseReceiptActionHtml(e, lookup)}</td>
+              </tr>`;
+          })
+          .join('')
+      : '<tr><td colspan="6" class="muted">No expenses match the selected filter/search.</td></tr>';
+  }
 }
 
 async function loadReceivables(forceRefresh = false) {
   const branchId = document.getElementById('globalBranch').value;
   if (!forceRefresh && state.receivables && state._recLoadedBranch === branchId && Date.now() - (state._recLoadedAt || 0) < 120000) {
     return;
+  }
+  if (IS_STATIC_GH && typeof ensureGhChunk === 'function') {
+    await ensureGhChunk('history-installments', forceRefresh);
   }
   state.receivables = await api(`/api/receivables/summary?branchId=${branchId}${forceRefresh ? '&refresh=1' : ''}`);
   state._recLoadedBranch = branchId;
@@ -12713,6 +15184,16 @@ function renderQuotas() {
     const { ciAmort } = resolveRepoCiAmortization(r, pdByAcct, quotaInstByAcct, quotaAmortOverrides);
     a.repoMonthlyDed += ciAmort;
   }
+  const depDatesMap = typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {};
+  if (typeof buildDepositedRepoRows === 'function' && Array.isArray(data.deposits)) {
+    const depRows = buildDepositedRepoRows(data.deposits, 'ALL', '', depDatesMap, pdByAcct, quotaInstByAcct, quotaAmortOverrides);
+    for (const dr of depRows) {
+      if (!dr || !dr.isSubjectForRepo || !actuals[dr.branch_id]) continue;
+      const a = actuals[dr.branch_id];
+      a.pendingRepoCount = (a.pendingRepoCount || 0) + 1;
+      a.pendingRepoDed = (a.pendingRepoDed || 0) + Math.round(Number(dr.ciAmort || 0));
+    }
+  }
 
   let totMinRel = 0, totMaxRel = 0, totActRel = 0, totRelPrincipal = 0;
   let totBomQuota = 0, totActColl = 0, totLiveQuota = 0, totCommission = 0;
@@ -12731,7 +15212,18 @@ function renderQuotas() {
         if (c > 0) { prevCiCount = c; break; }
       }
     }
-    const ciCount = Math.max(1, savedCiCount || prevCiCount || 1);
+    const ciCount = Math.max(1, savedCiCount || prevCiCount || (b.id === 'br-bonifacio' ? 1 : 2));
+    const soloOrNoManager = t.soloOrNoManager != null
+      ? Boolean(t.soloOrNoManager)
+      : (() => {
+        const prevM = Object.keys(data.quotas?.months || {}).filter((m) => m < ym).sort().reverse();
+        for (const pm of prevM) {
+          if (data.quotas?.months?.[pm]?.[b.id]?.soloOrNoManager != null) {
+            return Boolean(data.quotas.months[pm][b.id].soloOrNoManager);
+          }
+        }
+        return false;
+      })();
     const savedMinRel = Number(t.minRelease) || 0;
     const savedMaxRel = Number(t.maxRelease) || 0;
     const autoRel = (savedMinRel <= 0 || savedMaxRel <= 0) ? computeAutoSuggestReleases(b.id, ym, ciCount, data) : null;
@@ -12774,7 +15266,7 @@ function renderQuotas() {
     totActColl += a.collAmount;
     totLiveQuota += Number(ws.liveQuota) || 0;
     totCommission += branchCommission;
-    return { b, t, a, ws, minRel, maxRel, isEstRel, ciCount, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, realSchedQuota, webAbBomQ, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission };
+    return { b, t, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, realSchedQuota, webAbBomQ, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission };
   });
 
   const relPctMin = totMinRel > 0 ? Math.min(999, (totActRel / totMinRel) * 100) : 0;
@@ -12934,7 +15426,7 @@ function renderQuotas() {
     </div>
   `;
 
-  cardsEl.innerHTML = branchRows.map(({ b, a, ws, minRel, maxRel, isEstRel, ciCount, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission }) => {
+  cardsEl.innerHTML = branchRows.map(({ b, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission }) => {
     const repoVerifiedMap = state.followupsData?.repoVerified || {};
     const verifiedRepoCount = (data.repos || []).filter((r) => {
       if (r.branch_id !== b.id || String(r.repo_date || '').slice(0, 7) !== ym) return false;
@@ -13109,6 +15601,10 @@ function renderQuotas() {
               <button type="button" class="secondary q-suggest-rel-btn" data-branch="${b.id}" style="padding:6px 8px;font-size:11px;" title="Auto-suggest practical Min/Max Release from trailing avg, CI count &amp; phone stock">✨ Auto-Suggest</button>
               <button type="button" class="q-save-btn" style="padding:6px 12px;font-size:11.5px;">SAVE</button>
             </div>
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:#cbd5e1;margin-top:6px;cursor:pointer;">
+              <input type="checkbox" class="q-no-mgr-chk" ${soloOrNoManager ? 'checked' : ''} style="margin:0;cursor:pointer;" />
+              No Branch Mgr / Solo Cashier (retain &amp; reallocate combined 20% Mgr+Cashier share)
+            </label>
             <div class="q-save-msg small" style="margin-top:4px;color:var(--gold-bright);"></div>
           </div>
         ` : ''}
@@ -13123,6 +15619,7 @@ function renderQuotas() {
     const minRel = card?.querySelector('.q-min-rel') ? (Number(card.querySelector('.q-min-rel').value) || row.minRel) : row.minRel;
     const maxRel = card?.querySelector('.q-max-rel') ? (Number(card.querySelector('.q-max-rel').value) || row.maxRel) : row.maxRel;
     const ciCount = card?.querySelector('.q-ci-count') ? (Math.max(1, parseInt(card.querySelector('.q-ci-count').value || '1', 10) || 1)) : row.ciCount;
+    const soloOrNoManager = card?.querySelector('.q-no-mgr-chk') ? Boolean(card.querySelector('.q-no-mgr-chk').checked) : Boolean(row.soloOrNoManager);
     const bomQuota = card?.querySelector('.q-bom-quota') ? (Number(card.querySelector('.q-bom-quota').value) || row.effectiveBomQuota) : row.effectiveBomQuota;
     return {
       branchName: row.b.name,
@@ -13131,6 +15628,7 @@ function renderQuotas() {
       maxRel,
       isEstRel,
       ciCount,
+      soloOrNoManager,
       bomQuota,
       actRel: row.a.relCount,
       actColl: row.a.collAmount,
@@ -13218,8 +15716,9 @@ function renderQuotas() {
       return Boolean(repoVerifiedMap[rk]?.verified);
     }).length;
     return {
-      branchId: r.b.id, branchName: r.b.name, ym, minRel: r.minRel, maxRel: r.maxRel, ciCount: r.ciCount,
+      branchId: r.b.id, branchName: r.b.name, ym, minRel: r.minRel, maxRel: r.maxRel, ciCount: r.ciCount, soloOrNoManager: r.soloOrNoManager,
       bomQuota: r.effectiveBomQuota, rawBomQuota: r.rawBomQuota, repoDed: r.repoDed, rebateCredit: r.rebateCredit,
+      pendingRepoCount: r.a.pendingRepoCount || 0, pendingRepoDed: Math.round(r.a.pendingRepoDed || 0),
       collForQuota: r.collForQuota, actRel: r.a.relCount, actColl: r.a.collAmount, actPenalties: r.a.penaltiesAmount,
       repoCount: r.a.repoCount, verifiedRepoCount, repoAmount: r.a.repoAmount, liveQuota: r.ws.liveQuota || 0, isEstBom: r.isEstBom,
     };
@@ -13297,6 +15796,7 @@ function renderQuotas() {
             minRelease: Number(card.querySelector('.q-min-rel')?.value) || 0,
             maxRelease: Number(card.querySelector('.q-max-rel')?.value) || 0,
             ciCount: Math.max(1, parseInt(card.querySelector('.q-ci-count')?.value || '1', 10) || 1),
+            soloOrNoManager: Boolean(card.querySelector('.q-no-mgr-chk')?.checked),
             bomBal4to6: Number(b46El?.value) || 0,
             bomBal7to12: Number(b712El?.value) || 0,
             bomQuota: Number(bqEl?.value) || 0,
@@ -13320,6 +15820,10 @@ function renderQuotas() {
   if (activeQuotaSubTab === 'summary') renderQuotaCiSummary();
   if (activeQuotaSubTab === 'calls') renderAdminCallSummary(ym);
   if (activeQuotaSubTab === 'audit') renderQuotaAuditCommand();
+  if (isAdmin && Date.now() - _lastPartialSyncAt > 30000) {
+    _lastPartialSyncAt = Date.now();
+    try { publishPartialIncentivesToCloud(ym); } catch {}
+  }
 }
 
 let activeQuotaSubTab = 'quotas';
@@ -13514,7 +16018,7 @@ function renderQuotaAuditCommand() {
 
     <div class="sub-panel" style="padding:10px 12px;margin-bottom:12px;">
       <strong style="font-size:12.5px;color:#e2e8f0;display:block;margin-bottom:8px;">1. Daily Collector Performance &amp; Verification Scorecard</strong>
-      <div style="overflow-x:auto;">
+      <div class="table-wrap">
         <table class="data-table" style="font-size:11.5px;width:100%;">
           <thead>
             <tr>
@@ -13846,7 +16350,7 @@ function renderQuotaCiSummary() {
           <strong style="font-size:13.5px;color:var(--gold-bright);">${b.name} Branch</strong>
           <span class="small muted">${tot.done}/${tot.total} done • <strong style="color:#8ecfb0;">${tot.ver} verified</strong>${keepPct !== null ? ` • Promise-Keep: <strong style="color:${keepPct >= 60 ? '#8ecfb0' : '#dfd09b'};">${tot.keptPromises}/${tot.duePromises} (${keepPct}%)</strong>` : ''}</span>
         </div>
-        <div style="overflow-x:auto;">
+        <div class="table-wrap">
           <table class="data-table" style="font-size:11.5px;width:100%;">
             <thead><tr><th>Aged Group</th><th style="text-align:right;">Accts</th><th style="text-align:right;">Amount Due</th><th style="text-align:right;">Done</th><th style="text-align:right;">Promises</th><th style="text-align:right;">Verified</th></tr></thead>
             <tbody>
@@ -14026,8 +16530,14 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
     : ctx.ym;
   const maxTotal = Math.max(ctx.bomQuota, ctx.actColl) * 0.005;
   const minTotal = Math.max(ctx.bomQuota, ctx.actColl) * 0.0035;
-  const maxEach = maxTotal / ctx.ciCount;
-  const minEach = minTotal / ctx.ciCount;
+  const shareMax = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
+    ? ABMathCore.computeIncentiveSharing(maxTotal, { scheme: 'collection', ciCount: ctx.ciCount, soloOrNoManager: ctx.soloOrNoManager })
+    : { collectorPool: maxTotal * 0.70, perCollector: (maxTotal * 0.70) / ctx.ciCount, manager: maxTotal * 0.15, supervisor: maxTotal * 0.10, cashier: maxTotal * 0.05, combinedMgrCashier: maxTotal * 0.20 };
+  const shareMin = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
+    ? ABMathCore.computeIncentiveSharing(minTotal, { scheme: 'collection', ciCount: ctx.ciCount, soloOrNoManager: ctx.soloOrNoManager })
+    : { collectorPool: minTotal * 0.70, perCollector: (minTotal * 0.70) / ctx.ciCount, manager: minTotal * 0.15, supervisor: minTotal * 0.10, cashier: minTotal * 0.05, combinedMgrCashier: minTotal * 0.20 };
+  const maxEach = shareMax.perCollector;
+  const minEach = shareMin.perCollector;
   const fmtWhole = (n) => `₱${Math.round(Number(n) || 0).toLocaleString('en-PH')}`;
   const collBase = ctx.collForQuota ?? ctx.actColl;
   const collPct = ctx.bomQuota > 0 ? Math.min(999, (collBase / ctx.bomQuota) * 100) : 0;
@@ -14162,6 +16672,14 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
               <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Daily Target • Collection Amount</div>
               <div style="font-size:13px;font-weight:700;color:${hitQuota ? '#8ecfb0' : daysLeft <= 3 ? '#fca5a5' : '#dfd09b'};margin-top:2px;">${hitQuota ? '✓ Quota Met' : `${fmtCurrency(dailyReqColl)}/day`}</div>
               <div style="font-size:9.5px;color:#94a3b8;margin-top:1px;">${hitQuota ? '100% monthly collection hit' : `Need ${fmtWhole(collRem)} in ${daysLeft}d • Click for schedule`}</div>
+              ${(() => {
+                const pCnt = Number(ctx.pendingRepoCount || 0);
+                const pDed = Math.round(Number(ctx.pendingRepoDed || 0));
+                if (hitQuota || pCnt <= 0 || pDed <= 0) return '';
+                const possRem = Math.max(0, collRem - pDed);
+                const possDaily = daysLeft > 0 ? possRem / daysLeft : possRem;
+                return `<div style="font-size:9.5px;color:#8ecfb0;font-weight:700;margin-top:2px;">With ${pCnt} Deposited Repo (−${fmtWhole(pDed)}): ${possRem === 0 ? '✓ Possible Quota Met!' : `Need ${fmtWhole(possRem)} (${fmtCurrency(possDaily)}/day)`}</div>`;
+              })()}
             </div>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;">
@@ -14211,7 +16729,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
               <span style="font-size:9px;font-weight:700;background:rgba(184,148,70,0.18);color:#ecd899;padding:1px 5px;border-radius:999px;">− TARGET</span>
             </div>
             <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-top:2px;">−${fmtCurrency(ctx.repoDed || 0)}</div>
-            <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">1-month due of repo'd units (${fmtWhole(ctx.repoAmount || 0)} unit val.) deducted from Initial Quota.${ctx.repoCount > 0 ? ` <strong style="color:${(ctx.verifiedRepoCount || 0) >= ctx.repoCount ? '#8ecfb0' : '#dfd09b'};">Verified: ${ctx.verifiedRepoCount || 0}/${ctx.repoCount}</strong>` : ''}</div>
+            <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">1-month due of repo'd units (${fmtWhole(ctx.repoAmount || 0)} unit val.) deducted from Initial Quota.${ctx.repoCount > 0 ? ` <strong style="color:${(ctx.verifiedRepoCount || 0) >= ctx.repoCount ? '#8ecfb0' : '#dfd09b'};">Verified: ${ctx.verifiedRepoCount || 0}/${ctx.repoCount}</strong>` : ''}${Number(ctx.pendingRepoCount || 0) > 0 ? `<div style="color:#8ecfb0;margin-top:3px;"><b>+${ctx.pendingRepoCount} Deposited (For Repo):</b> −${fmtWhole(ctx.pendingRepoDed || 0)} possible deduction</div>` : ''}</div>
           </div>
         </div>
       </div>
@@ -14225,7 +16743,9 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
             ? `<span style="font-size:9.5px;font-weight:700;color:#8ecfb0;">✓ ${fmtWhole(maxTotal)} (0.50%${ctx.ciCount > 1 ? ` • ${fmtWhole(maxEach)}/CI` : ''})</span>`
             : achievedMin
               ? `<span style="font-size:9.5px;font-weight:700;color:#ecd899;">✓ ${fmtWhole(minTotal)} (0.35%${ctx.ciCount > 1 ? ` • ${fmtWhole(minEach)}/CI` : ''})</span>`
-              : `<span style="font-size:9.5px;font-weight:700;color:#fca5a5;">No Incentive (₱0) • Need ${!hitMin && !hitQuota ? 'Both Targets' : !hitQuota ? 'Collection Quota' : 'Min Release'}</span>`)
+              : (hitMin && !hitQuota
+                ? `<span style="font-size:9.5px;font-weight:700;color:#fde68a;">⏳ ${hitMax ? 'Max 0.50%' : 'Min 0.35%'} Orders Hit (Partial ${fmtWhole(ctx.actColl * (hitMax ? 0.005 : 0.0035))}) • Need Collection</span>`
+                : `<span style="font-size:9.5px;font-weight:700;color:#fca5a5;">No Incentive (₱0) • Need ${!hitMin && !hitQuota ? 'Both Targets' : !hitQuota ? 'Collection Quota' : 'Min Release'}</span>`))
           : `<span style="font-size:9.5px;font-weight:600;color:#8ecfb0;">Max ${fmtWhole(maxTotal)} • Min ${fmtWhole(minTotal)}</span>`}
       </button>
       <div class="q-inc-body hidden" style="margin-top:7px;">
@@ -14243,7 +16763,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
         </div>
         <div style="text-align:right;">
           <div style="font-size:15px;font-weight:700;color:#8ecfb0;">${fmtWhole(maxTotal)}</div>
-          ${ctx.ciCount > 1 ? `<div style="font-size:10.5px;font-weight:600;color:#94a3b8;">${fmtWhole(maxEach)} each CI</div>` : ''}
+          <div style="font-size:10px;font-weight:600;color:#94a3b8;">CI (70%): ${fmtWhole(shareMax.collectorPool)}${ctx.ciCount > 1 ? ` (${fmtWhole(maxEach)} ea)` : ''}</div>
         </div>
       </div>
 
@@ -14257,7 +16777,19 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
         </div>
         <div style="text-align:right;">
           <div style="font-size:15px;font-weight:700;color:#dfd09b;">${fmtWhole(minTotal)}</div>
-          ${ctx.ciCount > 1 ? `<div style="font-size:10.5px;font-weight:600;color:#94a3b8;">${fmtWhole(minEach)} each CI</div>` : ''}
+          <div style="font-size:10px;font-weight:600;color:#94a3b8;">CI (70%): ${fmtWhole(shareMin.collectorPool)}${ctx.ciCount > 1 ? ` (${fmtWhole(minEach)} ea)` : ''}</div>
+        </div>
+      </div>
+
+      <div style="background:#151b23;border:1px solid #262f3b;border-radius:8px;padding:8px 10px;font-size:10.5px;color:#cbd5e1;">
+        <div style="font-weight:700;color:#d6be7a;margin-bottom:4px;text-transform:uppercase;letter-spacing:0.4px;">Incentive Sharing (Memo 0125-110926 • Max / Min)</div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 10px;">
+          <div>• Collector (70%): <strong>${fmtWhole(shareMax.collectorPool)}</strong> / ${fmtWhole(shareMin.collectorPool)}${ctx.ciCount > 1 ? ` <span class="muted">(${fmtWhole(maxEach)} / ${fmtWhole(minEach)} ea)</span>` : ''}</div>
+          <div>• Supervisor (10%): <strong>${fmtWhole(shareMax.supervisor)}</strong> / ${fmtWhole(shareMin.supervisor)}</div>
+          ${ctx.soloOrNoManager
+            ? `<div style="grid-column:1/-1;color:#fde68a;">• Mgr+Cashier Combined (20% Retained/Reallocated): <strong>${fmtWhole(shareMax.combinedMgrCashier)}</strong> / ${fmtWhole(shareMin.combinedMgrCashier)}</div>`
+            : `<div>• Manager (15%): <strong>${fmtWhole(shareMax.manager)}</strong> / ${fmtWhole(shareMin.manager)}</div>
+               <div>• Cashier (5%): <strong>${fmtWhole(shareMax.cashier)}</strong> / ${fmtWhole(shareMin.cashier)}</div>`}
         </div>
       </div>
 
@@ -14307,6 +16839,15 @@ async function copyQuotaText(ctx, btn) {
   const fmtWhole = (n) => `₱${Math.round(Number(n) || 0).toLocaleString('en-PH')}`;
   const maxTot = ctx.bomQuota * 0.005;
   const minTot = ctx.bomQuota * 0.0035;
+  const shMax = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
+    ? ABMathCore.computeIncentiveSharing(maxTot, { scheme: 'collection', ciCount: ctx.ciCount, soloOrNoManager: ctx.soloOrNoManager })
+    : { collectorPool: maxTot * 0.70, perCollector: (maxTot * 0.70) / ctx.ciCount, manager: maxTot * 0.15, supervisor: maxTot * 0.10, cashier: maxTot * 0.05, combinedMgrCashier: maxTot * 0.20 };
+  const shMin = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
+    ? ABMathCore.computeIncentiveSharing(minTot, { scheme: 'collection', ciCount: ctx.ciCount, soloOrNoManager: ctx.soloOrNoManager })
+    : { collectorPool: minTot * 0.70, perCollector: (minTot * 0.70) / ctx.ciCount, manager: minTot * 0.15, supervisor: minTot * 0.10, cashier: minTot * 0.05, combinedMgrCashier: minTot * 0.20 };
+  const mgrCashierLine = ctx.soloOrNoManager
+    ? `  Mgr+Cashier (20% Combined): ${fmtWhole(shMax.combinedMgrCashier)} (Max) / ${fmtWhole(shMin.combinedMgrCashier)} (Min)`
+    : `  Manager (15%): ${fmtWhole(shMax.manager)} / ${fmtWhole(shMin.manager)} • Cashier (5%): ${fmtWhole(shMax.cashier)} / ${fmtWhole(shMin.cashier)}`;
   const txt = [
     `${ctx.branchName} Branch — ${monthLabel} Targets & Incentives`,
     ``,
@@ -14314,8 +16855,12 @@ async function copyQuotaText(ctx, btn) {
     `2. Maximum Target Releases: ${ctx.maxRel} orders`,
     `3. Minimum Target Releases: ${ctx.minRel} orders`,
     ``,
-    `• Hit Max Release + Collection Quota (0.50%): ${fmtWhole(maxTot)}${ctx.ciCount > 1 ? ` (${fmtWhole(maxTot / ctx.ciCount)} each CI)` : ''}`,
-    `• Hit Min Release + Collection Quota (0.35%): ${fmtWhole(minTot)}${ctx.ciCount > 1 ? ` (${fmtWhole(minTot / ctx.ciCount)} each CI)` : ''}`,
+    `• Hit Max Release + Collection Quota (0.50%): ${fmtWhole(maxTot)}`,
+    `• Hit Min Release + Collection Quota (0.35%): ${fmtWhole(minTot)}`,
+    `• Sharing (Memo 0125-110926):`,
+    `  Collector (70%): ${fmtWhole(shMax.collectorPool)} (Max)${ctx.ciCount > 1 ? ` [${fmtWhole(shMax.perCollector)} ea]` : ''} / ${fmtWhole(shMin.collectorPool)} (Min)${ctx.ciCount > 1 ? ` [${fmtWhole(shMin.perCollector)} ea]` : ''}`,
+    `  Supervisor (10%): ${fmtWhole(shMax.supervisor)} (Max) / ${fmtWhole(shMin.supervisor)} (Min)`,
+    mgrCashierLine,
     `• Collection Not Hit or Release Not Hit = No Incentives`,
   ].join('\n');
   try {
@@ -16131,6 +18676,13 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
     const { ciAmort } = resolveRepoCiAmortization(r, pdByAcct, instByAcct, amortOverrides);
     a.repoMonthlyDed += ciAmort;
   }
+  let pendingRepoCount = 0;
+  let pendingRepoDed = 0;
+  if (typeof buildDepositedRepoRows === 'function' && Array.isArray(data?.deposits)) {
+    const depRows = buildDepositedRepoRows(data.deposits, branchId, '', typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {}, pdByAcct, instByAcct, amortOverrides).filter((r) => r.isSubjectForRepo);
+    pendingRepoCount = depRows.length;
+    pendingRepoDed = depRows.reduce((s, r) => s + Math.round(Number(r.ciAmort || 0)), 0);
+  }
 
   const allMonthKeysDesc = Object.keys(data?.quotas?.months || {}).filter((m) => m < ym).sort((x, y) => y.localeCompare(x));
   const savedCiCount = Number(t.ciCount) > 0 ? parseInt(t.ciCount, 10) : 0;
@@ -16238,9 +18790,10 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
     : ym;
 
   return {
-    ym, monthLabel, branchId, branchName, ciCount,
+    ym, monthLabel, branchId, branchName, ciCount, soloOrNoManager: Boolean(t.soloOrNoManager),
     isPastMonth, isCurMonth, isFutureMonth, fromArchivedSnapshot,
     minRel, maxRel, isEstRel, rawBomQuota, repoDed, effectiveBomQuota, isEstBom,
+    pendingRepoCount, pendingRepoDed, possibleTargetQuota: effectiveBomQuota > 0 ? Math.max(0, effectiveBomQuota - pendingRepoDed) : 0,
     actRel, relPrincipal, relFinanced,
     actColl, collCount, rebateCredit, collForQuota, penaltiesAmount, repoCount,
     hitQuota, hitMin, hitMax, collPct, collDiff,
@@ -16444,22 +18997,96 @@ function renderQuotaFinalReportModal() {
 
     <div class="qfr-incentive-box">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
-        <span style="font-size:10.5px;font-weight:800;letter-spacing:0.6px;color:#f3e2a2;text-transform:uppercase;">3. Final Incentive Qualification</span>
+        <span style="font-size:10.5px;font-weight:800;letter-spacing:0.6px;color:#f3e2a2;text-transform:uppercase;">3. Final Incentive Qualification &amp; Sharing</span>
         <span style="font-size:11px;font-weight:800;color:${r.commRate > 0 ? '#6ee7b7' : '#fca5a5'};">${ratePctLabel}</span>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11px;margin-bottom:7px;padding-bottom:7px;border-bottom:1px dashed rgba(214,190,122,0.28);">
         <span style="font-weight:700;color:${r.hitQuota ? '#86efac' : '#fca5a5'};">${r.hitQuota ? '✓' : '✕'} Collection Quota</span>
         <span style="font-weight:700;color:${r.hitMin ? '#86efac' : '#fca5a5'};">${r.hitMax ? '✓ Max Release' : r.hitMin ? '✓ Min Release' : '✕ Min Release'}</span>
       </div>
-      <div class="qfr-kv-row">
-        <span style="color:#cbd5e1;">Branch Incentive (on Cash Collected)</span>
-        <span style="font-size:14px;font-weight:900;color:${r.branchCommission > 0 ? '#6ee7b7' : '#94a3b8'};">${fmtCurrency(r.branchCommission)}</span>
+      <div class="qfr-kv-row" style="margin-bottom:6px;">
+        <span style="color:#cbd5e1;font-weight:700;">Total Branch Incentive Pool (on Cash Collected)</span>
+        <span style="font-size:15px;font-weight:900;color:${r.branchCommission > 0 ? '#6ee7b7' : '#94a3b8'};">${fmtCurrency(r.branchCommission)}</span>
       </div>
-      <div class="qfr-kv-row">
-        <span style="color:#cbd5e1;">Per Collector Share (÷ ${r.ciCount} CI${r.ciCount > 1 ? 's' : ''})</span>
-        <span style="font-size:15px;font-weight:900;color:${r.perCiCommission > 0 ? '#f3e2a2' : '#94a3b8'};">${fmtCurrency(r.perCiCommission)}</span>
-      </div>
+      ${(() => {
+        const sh = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
+          ? ABMathCore.computeIncentiveSharing(r.branchCommission, { scheme: 'collection', ciCount: r.ciCount, soloOrNoManager: r.soloOrNoManager })
+          : { collectorPct: 0.70, collectorPool: r.branchCommission * 0.70, perCollector: (r.branchCommission * 0.70) / r.ciCount, supervisorPct: 0.10, supervisor: r.branchCommission * 0.10, managerPct: 0.15, manager: r.branchCommission * 0.15, cashierPct: 0.05, cashier: r.branchCommission * 0.05, combinedMgrCashier: r.branchCommission * 0.20, soloOrNoManager: r.soloOrNoManager };
+        const valColor = r.branchCommission > 0 ? '#f3e2a2' : '#94a3b8';
+        return `
+          <div style="padding-top:6px;border-top:1px dashed rgba(214,190,122,0.28);display:grid;gap:3px;">
+            <div class="qfr-kv-row">
+              <span style="color:#cbd5e1;">Collector (70%)${r.ciCount > 1 ? ` • ÷ ${r.ciCount} CIs = <strong style="color:${valColor};">${fmtCurrency(sh.perCollector)}</strong> ea` : ''}</span>
+              <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.collectorPool)}</span>
+            </div>
+            ${sh.soloOrNoManager ? `
+              <div class="qfr-kv-row">
+                <span style="color:#fde68a;">Mgr + Cashier Combined (20% Retained / Reallocated)</span>
+                <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.combinedMgrCashier)}</span>
+              </div>
+            ` : `
+              <div class="qfr-kv-row">
+                <span style="color:#cbd5e1;">Manager (15%)</span>
+                <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.manager)}</span>
+              </div>
+              <div class="qfr-kv-row">
+                <span style="color:#cbd5e1;">Cashier (5%)</span>
+                <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.cashier)}</span>
+              </div>
+            `}
+            <div class="qfr-kv-row">
+              <span style="color:#cbd5e1;">Supervisor (10%)</span>
+              <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.supervisor)}</span>
+            </div>
+          </div>`;
+      })()}
     </div>
+
+    ${(() => {
+      const b30kCfg = getBelow30kConfig();
+      const b30kInst = getAllInstallmentsForAccountGroups();
+      const b30kWeb = getWebAccountGroupsMap();
+      const b30kRes = (typeof ABMathCore !== 'undefined' && ABMathCore.summarize100AccountGroups)
+        ? ABMathCore.summarize100AccountGroups(b30kInst, { branchId: qfrState.branchId, claimedMap: b30kCfg.claimed, webAccountGroups: b30kWeb })
+        : null;
+      const bs = b30kRes?.branchSummary?.[qfrState.branchId] || { toClaimCount: 0, totalToPay: 0 };
+      const claimGroups = (b30kRes?.groups || []).filter((g) => g.branchId === qfrState.branchId && g.toClaimCount > 0);
+      const b30kSh = (typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing)
+        ? ABMathCore.computeIncentiveSharing(bs.totalToPay, { scheme: 'below30k', ciCount: r.ciCount, soloOrNoManager: r.soloOrNoManager })
+        : { collectorPool: bs.totalToPay * 0.75, perCollector: (bs.totalToPay * 0.75) / r.ciCount, manager: bs.totalToPay * 0.15, cashier: bs.totalToPay * 0.05, supervisor: bs.totalToPay * 0.05, combinedMgrCashier: bs.totalToPay * 0.20, soloOrNoManager: r.soloOrNoManager };
+      const collMonthlyEach = r.ciCount > 0 ? (r.branchCommission * 0.70) / r.ciCount : 0;
+      const totalCiEach = roundPeso(collMonthlyEach + b30kSh.perCollector);
+      const claimLines = claimGroups.length
+        ? claimGroups.map((g) => {
+            const brks = g.brackets.filter((b) => b.status === 'to_claim').map((b) => `${b.label} (${fmtPeso(b.reward)})`).join(', ');
+            return `<div class="qfr-kv-row"><span style="color:#cbd5e1;">${escHtml(g.groupLabel)}</span><span style="font-weight:700;color:#fde68a;">${escHtml(brks)}</span></div>`;
+          }).join('')
+        : `<div class="small muted">No claimable Per-100 Account brackets (&lt; ₱30,000) right now.</div>`;
+      return `
+        <div class="qfr-incentive-box" style="margin-top:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+            <span style="font-size:10.5px;font-weight:800;letter-spacing:0.6px;color:#f3e2a2;text-transform:uppercase;">4. Per-100 Accounts (&lt; ₱30,000) To Claim</span>
+            <span style="font-size:11px;font-weight:800;color:${bs.totalToPay > 0 ? '#6ee7b7' : '#94a3b8'};">${bs.toClaimCount} bracket${bs.toClaimCount === 1 ? '' : 's'} • ${fmtPeso(bs.totalToPay)}</span>
+          </div>
+          <div style="display:grid;gap:3px;margin-bottom:6px;">${claimLines}</div>
+          <div style="padding-top:6px;border-top:1px dashed rgba(214,190,122,0.28);display:grid;gap:3px;">
+            <div class="qfr-kv-row">
+              <span style="color:#cbd5e1;">Collector (75%)${r.ciCount > 1 ? ` • ÷ ${r.ciCount} CIs = <strong style="color:#86efac;">${fmtPeso(b30kSh.perCollector)}</strong> ea` : ''}</span>
+              <span style="font-weight:800;color:#86efac;">${fmtPeso(b30kSh.collectorPool)}</span>
+            </div>
+            ${b30kSh.soloOrNoManager ? `
+              <div class="qfr-kv-row"><span style="color:#fde68a;">Mgr + Cashier Combined (20%)</span><span style="font-weight:800;color:#fde68a;">${fmtPeso(b30kSh.combinedMgrCashier)}</span></div>
+            ` : `
+              <div class="qfr-kv-row"><span style="color:#cbd5e1;">Manager (15%) / Cashier (5%)</span><span style="font-weight:800;color:#f3e2a2;">${fmtPeso(b30kSh.manager)} / ${fmtPeso(b30kSh.cashier)}</span></div>
+            `}
+            <div class="qfr-kv-row"><span style="color:#cbd5e1;">Supervisor (5%)</span><span style="font-weight:800;color:#cbd5e1;">${fmtPeso(b30kSh.supervisor)}</span></div>
+            <div class="qfr-kv-row" style="margin-top:4px;padding-top:5px;border-top:1px solid rgba(214,190,122,0.25);">
+              <span style="color:#f8fafc;font-weight:800;">Total Collector Incentive (Monthly + Per-100)</span>
+              <span style="font-size:14px;font-weight:900;color:#6ee7b7;">${fmtPeso(totalCiEach)}${r.ciCount > 1 ? ' ea' : ''}</span>
+            </div>
+          </div>
+        </div>`;
+    })()}
 
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid #1f2835;font-size:9.5px;color:#64748b;">
       <span>AB-Gadgetz Official Branch Scorecard</span>
@@ -16467,6 +19094,1130 @@ function renderQuotaFinalReportModal() {
     </div>
   `;
 }
+
+const escHtml = (v) => String(v == null ? '' : v)
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+
+const B30K_STORAGE_KEY = 'ab_below30k_config_v1';
+const IPS_LEDGER_KEY = 'ab_incentive_payout_ledger_v1';
+const IPS_ROSTER_KEY = 'ab_branch_staff_roster_v1';
+const ACTING_MGR_KEY = 'ab_acting_mgr_checklist_v1';
+const ACTING_MGR_CHECKLIST_ITEMS = [
+  { id: 'eod_recon', pillar: 'Cash & Sales', label: 'EOD Cash & GCash Reconciled (0 Shortage)' },
+  { id: 'expense_gate', pillar: 'Cash & Sales', label: 'Expense Receipts Verified & Flagged' },
+  { id: 'bir_or', pillar: 'Cash & Sales', label: 'BIR OR/SI & Receipt Photos Up-to-Date' },
+  { id: 'inv_count', pillar: 'Inventory', label: 'Daily Physical Stock & QR/IMEI Verified' },
+  { id: 'stock_out', pillar: 'Inventory', label: 'Zero Unapproved Damaged / Free Stock-Outs' },
+  { id: 'stockswap', pillar: 'Inventory', label: 'Monday Stockswap & Low-Stock Flagged' },
+  { id: 'ci_track', pillar: 'Receivables', label: 'CI Daily Follow-Ups & Promises Monitored' },
+  { id: 'repo_log', pillar: 'Receivables', label: 'Deposit Dates & Repo Units Properly Logged' },
+  { id: 'quota_pace', pillar: 'Leadership', label: 'Mid-Month Quota & Release Pacing Led' },
+  { id: 'attendance', pillar: 'Discipline', label: 'Zero Audit Flags & Branch Punctuality' },
+];
+const DEFAULT_CI_BY_BRANCH = { 'br-molave': 2, 'br-tambulig': 2, 'br-bonifacio': 1 };
+let below30kConfigCache = null;
+let payoutLedgerCache = null;
+let staffRosterCache = null;
+let actingMgrCache = null;
+let ipsCleanMode = false;
+
+function getBranchDtiInfo(branchId) {
+  if (branchId === 'br-bonifacio') {
+    return { dtiName: 'AFFORDABLY BUYING GADGETS AND ACCESSORIES SHOP', location: 'BONIFACIO, MISAMIS OCCIDENTAL' };
+  }
+  if (branchId === 'br-tambulig') {
+    return { dtiName: 'AB-GADGETZ DIGITALS CELLPHONE AND ACCESSORIES TRADING', location: 'TAMBULIG, ZAMBOANGA DEL SUR' };
+  }
+  return { dtiName: 'AB-GADGETZ DIGITALS CELLPHONE AND ACCESSORIES TRADING', location: 'MOLAVE, ZAMBOANGA DEL SUR' };
+}
+
+const AB_PAYROLL_ROSTER = {
+  'br-molave': [
+    { empId: 'M02', name: 'Arriel Asignar', position: 'Credit Investigator', role: 'collector' },
+    { empId: 'M03', name: 'Richard Bacalso', position: 'Credit Investigator Head', role: 'collector' },
+    { empId: 'M01', name: 'Syra Mae Repoldo', position: 'Cashier Head', role: 'cashier' },
+  ],
+  'br-tambulig': [
+    { empId: 'T02', name: 'Madjid C. Said Jr.', position: 'Credit Investigator', role: 'collector' },
+    { empId: 'T03', name: 'John Michael D. Palugod', position: 'Credit Investigator', role: 'collector' },
+    { empId: 'T01', name: 'Jean Maila P. Cabasag', position: 'Cashier', role: 'cashier' },
+  ],
+  'br-bonifacio': [
+    { empId: 'B02', name: 'Mark Fiel N. Erang', position: 'Credit Investigator', role: 'collector' },
+    { empId: 'B01', name: 'Jeanilyn B. Bernaldo', position: 'Cashier', role: 'cashier' },
+  ],
+};
+
+function populateIpsEmployeeDropdown(branchId) {
+  const sel = document.getElementById('ipsEmployeeSel');
+  if (!sel) return;
+  const list = AB_PAYROLL_ROSTER[branchId] || [];
+  const prev = sel.value;
+  sel.innerHTML = [
+    `<option value="__ALL_BRANCH__">All Employees (Branch Sheet)</option>`,
+    ...list.map((e) => `<option value="${escHtml(e.empId)}">${escHtml(e.empId)} — ${escHtml(e.name)} (${escHtml(e.position)})</option>`),
+    `<option value="__SUPERVISOR__">Supervisor (10% / 5%)</option>`,
+    `<option value="__MANAGER__">Manager (15%)</option>`,
+    `<option value="__MGR_CASHIER__">Mgr + Cashier Combined (20%)</option>`,
+    `<option value="__CUSTOM__">Custom / Other Name...</option>`,
+  ].join('');
+  if (prev && [...sel.options].some((o) => o.value === prev)) {
+    sel.value = prev;
+  } else {
+    sel.value = '__ALL_BRANCH__';
+  }
+  syncIpsSelectionFields();
+}
+
+function syncIpsSelectionFields() {
+  const branchId = document.getElementById('ipsBranchSel')?.value || 'br-molave';
+  const empVal = document.getElementById('ipsEmployeeSel')?.value || '';
+  const roleSel = document.getElementById('ipsRoleSel');
+  const nameInp = document.getElementById('ipsNameInp');
+  const roleWrap = document.getElementById('ipsCustomRoleWrap');
+  const nameWrap = document.getElementById('ipsCustomNameWrap');
+  const emp = (AB_PAYROLL_ROSTER[branchId] || []).find((e) => e.empId === empVal);
+  const isCustom = empVal === '__CUSTOM__';
+  if (roleWrap) roleWrap.classList.toggle('hidden', !isCustom);
+  if (nameWrap) nameWrap.classList.toggle('hidden', !isCustom);
+  if (emp) {
+    if (roleSel) roleSel.value = emp.role;
+    if (nameInp) nameInp.value = emp.name;
+  } else if (empVal === '__SUPERVISOR__') {
+    if (roleSel) roleSel.value = 'supervisor';
+    if (nameInp) nameInp.value = 'Branch Supervisor';
+  } else if (empVal === '__MANAGER__') {
+    if (roleSel) roleSel.value = 'manager';
+    if (nameInp) nameInp.value = 'Branch Manager';
+  } else if (empVal === '__MGR_CASHIER__') {
+    if (roleSel) roleSel.value = 'mgr_cashier';
+    if (nameInp) nameInp.value = 'Manager + Cashier (20%)';
+  }
+}
+
+function getStaffRoster() {
+  if (staffRosterCache) return staffRosterCache;
+  let local = null;
+  try { local = JSON.parse(localStorage.getItem(IPS_ROSTER_KEY) || 'null'); } catch {}
+  staffRosterCache = { entries: (local && typeof local.entries === 'object' && local.entries) ? local.entries : {} };
+  return staffRosterCache;
+}
+
+function saveStaffRosterEntry(branchId, role, name) {
+  const clean = String(name || '').trim();
+  if (!branchId || !role || !clean) return;
+  const cur = getStaffRoster();
+  const key = `${branchId}::${role}`;
+  const prev = Array.isArray(cur.entries[key]) ? cur.entries[key] : [];
+  const nextList = [clean, ...prev.filter((n) => n.toLowerCase() !== clean.toLowerCase())].slice(0, 10);
+  staffRosterCache = { entries: { ...cur.entries, [key]: nextList } };
+  try { localStorage.setItem(IPS_ROSTER_KEY, JSON.stringify(staffRosterCache)); } catch {}
+  if (typeof putWorkerState === 'function') {
+    putWorkerState('branch_staff_roster', staffRosterCache).catch(() => {});
+  }
+}
+
+function refreshIpsRosterDatalist(branchId, role) {
+  const dl = document.getElementById('ipsRosterDatalist');
+  const inp = document.getElementById('ipsNameInp');
+  const key = `${branchId}::${role}`;
+  const list = getStaffRoster().entries[key] || [];
+  if (dl) dl.innerHTML = list.map((n) => `<option value="${escHtml(n)}"></option>`).join('');
+  if (inp && document.activeElement !== inp && !inp.value.trim() && list.length > 0) {
+    inp.value = list[0];
+  }
+}
+
+function getBranchDefaultCi(branchId) {
+  return DEFAULT_CI_BY_BRANCH[branchId] || 1;
+}
+
+function getBelow30kConfig() {
+  if (below30kConfigCache) return below30kConfigCache;
+  let local = null;
+  try { local = JSON.parse(localStorage.getItem(B30K_STORAGE_KEY) || 'null'); } catch {}
+  const defRewards = typeof ABMathCore !== 'undefined' && ABMathCore.DEFAULT_B30K_BRACKET_REWARDS
+    ? { ...ABMathCore.DEFAULT_B30K_BRACKET_REWARDS }
+    : { 30000: 1000, 20000: 1500, 10000: 2000, 5000: 1000, 1: 0 };
+  const preClaimed = typeof ABMathCore !== 'undefined' && ABMathCore.PRE_SEEDED_B30K_CLAIMED
+    ? { ...ABMathCore.PRE_SEEDED_B30K_CLAIMED }
+    : {};
+  below30kConfigCache = {
+    rewardsVersion: 2,
+    rewards: defRewards,
+    claimed: { ...preClaimed, ...((local && local.claimed) || {}) },
+  };
+  return below30kConfigCache;
+}
+
+function getPayoutLedger() {
+  if (payoutLedgerCache) return payoutLedgerCache;
+  let local = null;
+  try { local = JSON.parse(localStorage.getItem(IPS_LEDGER_KEY) || 'null'); } catch {}
+  payoutLedgerCache = { records: Array.isArray(local?.records) ? local.records : [] };
+  return payoutLedgerCache;
+}
+
+async function syncBelow30kConfig(force = false) {
+  const cur = getBelow30kConfig();
+  const curLed = getPayoutLedger();
+  const curRos = getStaffRoster();
+  try {
+    if (typeof fetchWorkerState === 'function') {
+      const [remote, remoteLed, remoteRos] = await Promise.all([
+        fetchWorkerState('below30k_config', force).catch(() => null),
+        fetchWorkerState('incentive_payout_ledger', force).catch(() => null),
+        fetchWorkerState('branch_staff_roster', force).catch(() => null),
+      ]);
+      if (remote && typeof remote === 'object') {
+        below30kConfigCache = {
+          rewardsVersion: 2,
+          rewards: cur.rewards,
+          claimed: { ...cur.claimed, ...(remote.claimed || {}) },
+        };
+        try { localStorage.setItem(B30K_STORAGE_KEY, JSON.stringify(below30kConfigCache)); } catch {}
+      }
+      if (remoteLed && Array.isArray(remoteLed.records)) {
+        const byId = new Map();
+        for (const r of [...curLed.records, ...remoteLed.records]) {
+          if (r?.id) byId.set(r.id, r);
+        }
+        payoutLedgerCache = { records: [...byId.values()].sort((a, b) => String(b.finalizedAt || '').localeCompare(String(a.finalizedAt || ''))) };
+        try { localStorage.setItem(IPS_LEDGER_KEY, JSON.stringify(payoutLedgerCache)); } catch {}
+      }
+      if (remoteRos && typeof remoteRos.entries === 'object' && remoteRos.entries) {
+        staffRosterCache = { entries: { ...curRos.entries, ...remoteRos.entries } };
+        try { localStorage.setItem(IPS_ROSTER_KEY, JSON.stringify(staffRosterCache)); } catch {}
+      }
+    }
+  } catch {}
+  return below30kConfigCache;
+}
+
+function saveBelow30kConfig(next) {
+  below30kConfigCache = { ...next, rewardsVersion: 2 };
+  try { localStorage.setItem(B30K_STORAGE_KEY, JSON.stringify(below30kConfigCache)); } catch {}
+  if (typeof putWorkerState === 'function') {
+    putWorkerState('below30k_config', below30kConfigCache).catch(() => {});
+  }
+}
+
+function savePayoutLedger(next) {
+  payoutLedgerCache = next;
+  try { localStorage.setItem(IPS_LEDGER_KEY, JSON.stringify(next)); } catch {}
+  if (typeof putWorkerState === 'function') {
+    putWorkerState('incentive_payout_ledger', next).catch(() => {});
+  }
+}
+
+function getAllInstallmentsForAccountGroups() {
+  if (Array.isArray(ghBundleCache?.allInstallments) && ghBundleCache.allInstallments.length > 0) {
+    return ghBundleCache.allInstallments;
+  }
+  return Array.isArray(state.quotasData?.installments) ? state.quotasData.installments : [];
+}
+
+function getWebAccountGroupsMap() {
+  return state.quotasData?.webAccountGroups || ghBundleCache?.webAccountGroups || {};
+}
+
+function getActingMgrChecklistMap() {
+  if (actingMgrCache) return actingMgrCache;
+  let local = null;
+  try { local = JSON.parse(localStorage.getItem(ACTING_MGR_KEY) || 'null'); } catch {}
+  actingMgrCache = local && typeof local === 'object' ? local : {};
+  return actingMgrCache;
+}
+
+async function syncActingMgrChecklist(force = false) {
+  const cur = getActingMgrChecklistMap();
+  if (typeof fetchWorkerState !== 'function') return cur;
+  try {
+    const cloud = await fetchWorkerState('acting_manager_checklist', force);
+    if (cloud && typeof cloud === 'object') {
+      actingMgrCache = { ...cur, ...cloud };
+      try { localStorage.setItem(ACTING_MGR_KEY, JSON.stringify(actingMgrCache)); } catch {}
+    }
+  } catch {}
+  return actingMgrCache;
+}
+
+function saveActingMgrChecklistEntry(branchId, ym, entry) {
+  const cur = getActingMgrChecklistMap();
+  const key = `${branchId}::${ym}`;
+  actingMgrCache = { ...cur, [key]: { ...entry, updatedAt: new Date().toISOString() } };
+  try { localStorage.setItem(ACTING_MGR_KEY, JSON.stringify(actingMgrCache)); } catch {}
+  if (typeof putWorkerState === 'function') {
+    putWorkerState('acting_manager_checklist', actingMgrCache).catch(() => {});
+  }
+}
+
+function resolveCashierActingMgrShare(branchId, ym) {
+  const map = getActingMgrChecklistMap();
+  const ent = map[`${branchId}::${ym}`] || { checks: {}, mode: 'standard' };
+  const checks = ent.checks && typeof ent.checks === 'object' ? ent.checks : {};
+  const score = ACTING_MGR_CHECKLIST_ITEMS.filter((it) => Boolean(checks[it.id])).length;
+  const mode = ent.mode || 'standard';
+  let tier = 'standard';
+  let cashierPct = 0.05;
+  let label = 'Standard (5% Cashier / 15% Mgr)';
+  if (mode === 'full20' || (mode === 'auto' && score >= 10)) {
+    tier = 'full20';
+    cashierPct = 0.20;
+    label = `Full 20% (${score}/10 ✓ Acting Mgr)`;
+  } else if (mode === 'partial125' || (mode === 'auto' && score >= 8)) {
+    tier = 'partial125';
+    cashierPct = 0.125;
+    label = `Partial 12.5% (${score}/10 Acting Mgr)`;
+  } else if (mode === 'base5' || mode === 'auto') {
+    tier = 'base5';
+    cashierPct = 0.05;
+    label = `Base 5% (${score}/10 • 0% Mgr)`;
+  }
+  return { mode, tier, score, totalItems: ACTING_MGR_CHECKLIST_ITEMS.length, cashierPct, checks, label };
+}
+
+function renderActingMgrChecklistPanel(branchId, ym) {
+  const body = document.getElementById('ipsMgrChecklistBody');
+  const badge = document.getElementById('ipsMgrChecklistBadge');
+  const r = resolveCashierActingMgrShare(branchId, ym);
+  if (badge) {
+    badge.textContent = r.label;
+    badge.style.color = r.tier === 'full20' ? '#86efac' : r.tier === 'partial125' ? '#fde68a' : '#94a3b8';
+  }
+  if (!body) return;
+  body.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <label class="small muted" for="ipsMgrModeSel">PAYOUT RULE</label>
+        <select id="ipsMgrModeSel" style="padding:4px 8px;font-size:11.5px;">
+          <option value="standard" ${r.mode === 'standard' ? 'selected' : ''}>Standard (5% Cashier / 15% Mgr)</option>
+          <option value="auto" ${r.mode === 'auto' ? 'selected' : ''}>Auto from Checklist (10/10=20%, 8-9=12.5%, &lt;8=5%)</option>
+          <option value="full20" ${r.mode === 'full20' ? 'selected' : ''}>Override: Full 20% (5% + 15% Acting Mgr)</option>
+          <option value="partial125" ${r.mode === 'partial125' ? 'selected' : ''}>Override: Partial 12.5% (5% + 7.5% Acting Mgr)</option>
+          <option value="base5" ${r.mode === 'base5' ? 'selected' : ''}>Override: Base 5% Only (0% Mgr)</option>
+        </select>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <span class="small" style="font-weight:700;color:#e2e8f0;">Score: ${r.score}/${r.totalItems}</span>
+        <button type="button" id="ipsMgrCheckAllBtn" class="secondary" style="padding:3px 8px;font-size:11px;min-height:0;">✓ Check All</button>
+        <button type="button" id="ipsMgrClearAllBtn" class="secondary" style="padding:3px 8px;font-size:11px;min-height:0;">✕ Clear</button>
+      </div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:5px 10px;">
+      ${ACTING_MGR_CHECKLIST_ITEMS.map((it) => `
+        <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:#cbd5e1;cursor:pointer;padding:3px 5px;border-radius:6px;background:rgba(255,255,255,0.02);">
+          <input type="checkbox" class="ips-mgr-chk" data-item="${it.id}" ${r.checks[it.id] ? 'checked' : ''} style="margin:0;cursor:pointer;" />
+          <span><strong style="color:#d6be7a;font-size:10px;">[${it.pillar}]</strong> ${escHtml(it.label)}</span>
+        </label>
+      `).join('')}
+    </div>
+  `;
+  body.querySelector('#ipsMgrModeSel')?.addEventListener('change', (e) => {
+    saveActingMgrChecklistEntry(branchId, ym, { checks: r.checks, mode: e.currentTarget.value });
+    renderIncentivePayslipModal();
+  });
+  body.querySelector('#ipsMgrCheckAllBtn')?.addEventListener('click', () => {
+    const next = {};
+    ACTING_MGR_CHECKLIST_ITEMS.forEach((it) => { next[it.id] = true; });
+    saveActingMgrChecklistEntry(branchId, ym, { checks: next, mode: r.mode === 'standard' ? 'auto' : r.mode });
+    renderIncentivePayslipModal();
+  });
+  body.querySelector('#ipsMgrClearAllBtn')?.addEventListener('click', () => {
+    saveActingMgrChecklistEntry(branchId, ym, { checks: {}, mode: r.mode === 'standard' ? 'auto' : r.mode });
+    renderIncentivePayslipModal();
+  });
+  body.querySelectorAll('.ips-mgr-chk').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      const next = { ...r.checks, [chk.dataset.item]: chk.checked };
+      saveActingMgrChecklistEntry(branchId, ym, { checks: next, mode: r.mode === 'standard' ? 'auto' : r.mode });
+      renderIncentivePayslipModal();
+    });
+  });
+}
+
+async function ensureBelow30kDataReady() {
+  if (IS_STATIC_GH && ghBundleCache && !ghBundleCache._historyInstLoaded) {
+    await ensureGhChunk(ghBundleCache, 'history-installments').catch(() => {});
+  }
+  await Promise.all([
+    syncBelow30kConfig(false),
+    syncActingMgrChecklist(false),
+  ]);
+}
+
+function renderBelow30kSharingPanel() {
+  const sumGrid = document.getElementById('b30kBranchSummaryGrid');
+  const resGrid = document.getElementById('b30kResultGrid');
+  const cardGrid = document.getElementById('b30kCardGrid');
+  const syncPill = document.getElementById('b30kSyncSourcePill');
+  if (!cardGrid || !sumGrid) return;
+  try {
+
+  const isAdmin = state.userRole === 'ADMIN';
+  const isBranchLocked = !isAdmin && state.userRole !== 'AUDITOR' && Boolean(state.userBranchId);
+  const cfg = getBelow30kConfig();
+  const b30kBrSel = document.getElementById('b30kBranchSel');
+  if (b30kBrSel && isBranchLocked) {
+    b30kBrSel.value = state.userBranchId;
+    b30kBrSel.disabled = true;
+  }
+  const branchId = isBranchLocked ? state.userBranchId : (b30kBrSel?.value || 'ALL');
+  const filterMode = document.getElementById('b30kFilterSel')?.value || 'TO_CLAIM';
+  const soloOrNoManager = isAdmin ? Boolean(document.getElementById('b30kNoMgrChk')?.checked) : false;
+  const installments = getAllInstallmentsForAccountGroups();
+  const webAccountGroups = getWebAccountGroupsMap();
+
+  if (typeof ABMathCore === 'undefined' || !ABMathCore.summarize100AccountGroups) return;
+  const summary = ABMathCore.summarize100AccountGroups(installments, {
+    branchId,
+    claimedMap: cfg.claimed,
+    webAccountGroups,
+  });
+
+  if (syncPill) {
+    const webBranches = Object.keys(webAccountGroups).filter((k) => Array.isArray(webAccountGroups[k]) && webAccountGroups[k].length > 0);
+    syncPill.innerHTML = webBranches.length
+      ? `<span style="color:#86efac;">● Synced with Web AB (${webBranches.length} branches)</span>`
+      : `<span style="color:#fde68a;">● Computed from Installments (run sync to pull Web AB status)</span>`;
+  }
+
+  const brNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const branchIds = branchId === 'ALL' ? ['br-molave', 'br-tambulig', 'br-bonifacio'] : [branchId];
+  sumGrid.innerHTML = branchIds.map((bid) => {
+    const bs = summary.branchSummary[bid] || { groupCount: 0, toClaimCount: 0, totalToPay: 0 };
+    const ci = getBranchDefaultCi(bid);
+    return `
+      <div class="kpi">
+        <div class="label">${brNames[bid] || bid} (${bs.groupCount} Groups • ${ci} CI${ci > 1 ? 's' : ''})</div>
+        <div class="val" style="color:${bs.totalToPay > 0 ? '#fde68a' : '#94a3b8'};">${fmtCurrency(bs.totalToPay)}</div>
+        <div class="small muted">${bs.toClaimCount} bracket${bs.toClaimCount === 1 ? '' : 's'} to claim</div>
+      </div>`;
+  }).join('') + (branchId === 'ALL' ? `
+    <div class="kpi" style="border-color:rgba(214,190,122,0.5);">
+      <div class="label">GRAND TOTAL TO PAY</div>
+      <div class="val" style="color:#86efac;">${fmtCurrency(summary.grandTotalToPay)}</div>
+      <div class="small muted">All Branches Combined</div>
+    </div>` : '');
+
+  if (resGrid) {
+    const ciSel = parseInt(document.getElementById('b30kCiSel')?.value || '0', 10);
+    const effCi = branchId !== 'ALL' ? (ciSel || getBranchDefaultCi(branchId)) : (ciSel || 2);
+    const sh = ABMathCore.computeIncentiveSharing(summary.grandTotalToPay, { scheme: 'below30k', ciCount: effCi, soloOrNoManager });
+    resGrid.innerHTML = `
+      <div class="kpi"><div class="label">COLLECTOR (75%)</div><div class="val" style="color:#86efac;">${fmtCurrency(sh.collectorPool)}</div>${effCi > 1 ? `<div class="small muted">${fmtCurrency(sh.perCollector)} each (${effCi} CIs)</div>` : ''}</div>
+      ${sh.soloOrNoManager
+        ? `<div class="kpi"><div class="label">MGR + CASHIER (20% COMBINED)</div><div class="val" style="color:#fde68a;">${fmtCurrency(sh.combinedMgrCashier)}</div><div class="small muted">Retained / Reallocated</div></div>`
+        : `<div class="kpi"><div class="label">MANAGER (15%)</div><div class="val" style="color:#f3e2a2;">${fmtCurrency(sh.manager)}</div></div>
+           <div class="kpi"><div class="label">CASHIER (5%)</div><div class="val" style="color:#93c5fd;">${fmtCurrency(sh.cashier)}</div></div>`}
+      <div class="kpi"><div class="label">SUPERVISOR (5%)</div><div class="val" style="color:#cbd5e1;">${fmtCurrency(sh.supervisor)}</div></div>
+    `;
+  }
+
+  const cardsHtml = branchIds.map((bid) => {
+    const bs = summary.branchSummary[bid] || { groupCount: 0, toClaimCount: 0, totalToPay: 0 };
+    const ci = getBranchDefaultCi(bid);
+    const shBr = ABMathCore.computeIncentiveSharing(bs.totalToPay, { scheme: 'below30k', ciCount: ci, soloOrNoManager });
+    const brGroups = summary.groups.filter((g) => g.branchId === bid && (filterMode !== 'TO_CLAIM' || g.toClaimCount > 0));
+    const grpBlocks = brGroups.length
+      ? brGroups.map((g) => {
+          const pills = g.brackets.map((b) => {
+            const style = b.status === 'claimed'
+              ? 'background:rgba(248,113,113,0.16);border-color:rgba(248,113,113,0.45);color:#fca5a5;'
+              : b.status === 'to_claim'
+                ? 'background:rgba(245,158,11,0.22);border-color:rgba(245,158,11,0.65);color:#fde68a;font-weight:800;'
+                : 'background:rgba(52,211,153,0.10);border-color:rgba(52,211,153,0.25);color:#6ee7b7;opacity:0.6;';
+            const lbl = b.status === 'claimed'
+              ? `claimed${b.claimedNote ? ` (${escHtml(b.claimedNote)})` : ''}`
+              : (b.status === 'to_claim' ? (b.threshold === 1 && b.reward === 0 ? 'Bugas' : 'to claim') : 'no');
+            const syncWarn = b.syncStatus === 'LOCAL_PAID_WAIT_WEB' ? ' title="Finalized in Portal — mark claimed in Web AB"' : '';
+            if (!isAdmin) {
+              return `<span class="b30k-claim-pill-ro" style="display:inline-block;padding:2px 6px;font-size:10px;border-radius:6px;border:1px solid;${style}">${b.label}: ${lbl}${b.syncStatus === 'LOCAL_PAID_WAIT_WEB' ? ' ⏳' : ''}</span>`;
+            }
+            return `<button type="button" class="secondary b30k-claim-pill" data-ck="${escHtml(b.claimKey)}"${syncWarn} style="padding:2px 6px;font-size:10px;min-height:0;border-radius:6px;${style}">${b.label}: ${lbl}${b.syncStatus === 'LOCAL_PAID_WAIT_WEB' ? ' ⏳' : ''}</button>`;
+          }).join(' ');
+          return `
+            <div style="background:#151b23;border:1px solid #262f3b;border-radius:9px;padding:8px 10px;display:grid;gap:5px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong style="font-size:12px;color:#f8fafc;">${escHtml(g.groupLabel)} <span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:${g.activeAccounts > 0 ? 'rgba(56,189,248,0.14)' : 'rgba(52,211,153,0.14)'};color:${g.activeAccounts > 0 ? '#7dd3fc' : '#86efac'};">${g.activeAccounts > 0 ? 'ACTIVE' : 'PAID'}</span></strong>
+                <span style="font-size:12px;font-weight:800;color:${g.totalToPay > 0 ? '#fde68a' : '#94a3b8'};">${fmtCurrency(g.totalToPay)}</span>
+              </div>
+              <div class="small muted" style="display:flex;justify-content:space-between;gap:6px;">
+                <span>${g.totalAccounts} accts (${g.activeAccounts} act / ${g.paidAccounts} paid)</span>
+                <span>Bal: <strong style="color:#e2e8f0;">${fmtCurrency(g.balance)}</strong></span>
+              </div>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">${pills}</div>
+            </div>`;
+        }).join('')
+      : `<div class="small muted" style="padding:12px;text-align:center;">No ${filterMode === 'TO_CLAIM' ? 'unclaimed ' : ''}groups for ${brNames[bid] || bid}.</div>`;
+
+    const yearEntries = Object.entries(bs.yearTotals || {}).sort((a, b) => Number(a[0]) - Number(b[0]));
+    const yearTotSum = yearEntries.reduce((s, [, v]) => s + v, 0);
+    const finalTot = yearTotSum + (bs.nogBalance || 0);
+    const yearBoxHtml = yearEntries.length ? `
+      <div style="background:#0d1218;border:1px solid #243040;border-radius:8px;padding:6px 8px;font-size:10.5px;display:grid;gap:2px;">
+        <div style="font-weight:700;color:#d6be7a;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:2px;">Balance Summary per Year</div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 10px;">
+          ${yearEntries.map(([yr, val]) => `<div style="display:flex;justify-content:space-between;"><span class="muted">${yr}</span><strong>${fmtCurrency(val)}</strong></div>`).join('')}
+        </div>
+        <div style="display:flex;justify-content:space-between;border-top:1px dashed #243040;padding-top:3px;margin-top:2px;"><span class="muted">Not on Group (${bs.nogCount || 0} NOG)</span><strong>${fmtCurrency(bs.nogBalance || 0)}</strong></div>
+        <div style="display:flex;justify-content:space-between;"><span style="color:#e2e8f0;font-weight:700;">Final Total</span><strong style="color:#86efac;">${fmtCurrency(finalTot)}</strong></div>
+      </div>` : '';
+
+    return `
+      <div class="sub-panel" style="padding:11px 12px;border:1px solid rgba(214,190,122,0.28);display:grid;gap:8px;align-content:start;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid #262f3b;padding-bottom:7px;">
+          <div>
+            <div style="font-size:14px;font-weight:800;color:#ffffff;">${brNames[bid] || bid}</div>
+            <div class="small muted">${ci} Collector${ci > 1 ? 's' : ''} • ${bs.toClaimCount} to claim</div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:15px;font-weight:900;color:${bs.totalToPay > 0 ? '#fde68a' : '#94a3b8'};">${fmtCurrency(bs.totalToPay)}</div>
+            ${isAdmin ? `<button type="button" class="secondary b30k-branch-payslip-btn" data-bid="${bid}" style="padding:2px 8px;font-size:10.5px;min-height:0;margin-top:2px;">🧾 Payslip</button>` : ''}
+          </div>
+        </div>
+        ${yearBoxHtml}
+        <div style="display:grid;gap:6px;max-height:340px;overflow-y:auto;padding-right:2px;">${grpBlocks}</div>
+        <div style="border-top:1px dashed #262f3b;padding-top:6px;font-size:11px;color:#cbd5e1;display:grid;gap:2px;">
+          <div style="display:flex;justify-content:space-between;"><span>Collector (75%)${ci > 1 ? ` (${fmtCurrency(shBr.perCollector)} ea)` : ''}:</span><strong style="color:#86efac;">${fmtCurrency(shBr.collectorPool)}</strong></div>
+          ${shBr.soloOrNoManager
+            ? `<div style="display:flex;justify-content:space-between;"><span>Mgr+Cashier (20%):</span><strong style="color:#fde68a;">${fmtCurrency(shBr.combinedMgrCashier)}</strong></div>`
+            : `<div style="display:flex;justify-content:space-between;"><span>Manager (15%) / Cashier (5%):</span><strong>${fmtCurrency(shBr.manager)} / ${fmtCurrency(shBr.cashier)}</strong></div>`}
+          <div style="display:flex;justify-content:space-between;"><span>Supervisor (5%):</span><strong>${fmtCurrency(shBr.supervisor)}</strong></div>
+        </div>
+      </div>`;
+  }).join('');
+
+  cardGrid.innerHTML = cardsHtml;
+
+  if (isAdmin && Date.now() - _lastPartialSyncAt > 30000) {
+    _lastPartialSyncAt = Date.now();
+    try { publishPartialIncentivesToCloud(); } catch {}
+  }
+
+  if (isAdmin) {
+    cardGrid.querySelectorAll('.b30k-claim-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ck = btn.dataset.ck;
+        if (!ck) return;
+        const curCfg = getBelow30kConfig();
+        const nextClaimed = { ...curCfg.claimed };
+        if (nextClaimed[ck]) delete nextClaimed[ck];
+        else nextClaimed[ck] = new Date().toISOString().slice(0, 10);
+        saveBelow30kConfig({ ...curCfg, claimed: nextClaimed });
+        renderBelow30kSharingPanel();
+      });
+    });
+
+    cardGrid.querySelectorAll('.b30k-branch-payslip-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const brSel = document.getElementById('ipsBranchSel');
+        if (brSel && btn.dataset.bid) brSel.value = btn.dataset.bid;
+        openIncentivePayslipModal();
+      });
+    });
+  }
+  } catch (err) {
+    if (syncPill) syncPill.textContent = 'Error';
+    cardGrid.innerHTML = `<div class="error-msg" style="padding:12px;">Could not render Per-100 Accounts: ${err?.message || err}</div>`;
+  }
+}
+
+const fmtPeso = (n) => `₱${Math.round(Number(n) || 0).toLocaleString('en-PH')}`;
+const roundPeso = (n) => Math.round(Number(n) || 0);
+let _lastPartialSyncAt = 0;
+
+function publishPartialIncentivesToCloud(ym) {
+  if (state.userRole !== 'ADMIN' || typeof putWorkerState !== 'function') return;
+  const targetYm = ym || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  const branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio'];
+  const brNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const cfg = getBelow30kConfig();
+  const ledger = getPayoutLedger();
+  const installments = getAllInstallmentsForAccountGroups();
+  const webAccountGroups = getWebAccountGroupsMap();
+  const byBranch = {};
+
+  for (const bid of branchIds) {
+    const qReport = computeBranchMonthlyQuotaReport(state.quotasData || {}, targetYm, bid);
+    const effCi = qReport.ciCount || getBranchDefaultCi(bid);
+    const b30k = ABMathCore.summarize100AccountGroups(installments, { branchId: bid, claimedMap: cfg.claimed, webAccountGroups });
+    const colShare = ABMathCore.computeIncentiveSharing(qReport.branchCommission, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
+    const bs = b30k.branchSummary[bid] || { byBracket: {} };
+    const activeBrackets = [30000, 20000, 10000, 5000, 1]
+      .map((th) => ({
+        threshold: th,
+        label: th === 1 ? '₱0 (Bugas)' : `< ₱${th.toLocaleString('en-PH')}`,
+        count: (bs.byBracket?.[th]?.count) || 0,
+        pool: roundPeso((bs.byBracket?.[th]?.amount) || 0),
+        groupNames: b30k.groups.filter((g) => g.brackets.some((b) => b.threshold === th && b.status === 'to_claim')).map((g) => g.groupLabel),
+      }))
+      .filter((b) => b.count > 0);
+
+    const actingMgr = resolveCashierActingMgrShare(bid, targetYm);
+    const pickRoleAmt = (sh, rCode, poolBase) => {
+      if (rCode === 'collector') return roundPeso(sh.perCollector);
+      if (rCode === 'manager') return roundPeso(sh.manager);
+      if (rCode === 'cashier') {
+        if (actingMgr.mode !== 'standard') return roundPeso((Number(poolBase) || 0) * actingMgr.cashierPct);
+        return roundPeso(sh.cashier);
+      }
+      if (rCode === 'supervisor') return roundPeso(sh.supervisor);
+      return roundPeso(sh.combinedMgrCashier);
+    };
+
+    const roster = AB_PAYROLL_ROSTER[bid] || [];
+    const employees = roster.map((emp) => {
+      const mKey = `M::${bid}::${targetYm}::${emp.role}::${emp.empId}`;
+      const mPaid = Boolean(ledger.records.find((r) => r.monthlyKey === mKey));
+      const monthlyPayable = mPaid ? 0 : pickRoleAmt(colShare, emp.role, qReport.branchCommission);
+      let partialRoleAmt = 0;
+      let partialTargetAmt = 0;
+      if (!qReport.isPastMonth && !qReport.hitQuota && qReport.hitMin) {
+        const pRate = qReport.hitMax ? 0.005 : 0.0035;
+        const mtdPool = qReport.actColl * pRate;
+        const tgtPool = Math.max(qReport.effectiveBomQuota, qReport.actColl) * pRate;
+        partialRoleAmt = pickRoleAmt(ABMathCore.computeIncentiveSharing(mtdPool, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager }), emp.role, mtdPool);
+        partialTargetAmt = pickRoleAmt(ABMathCore.computeIncentiveSharing(tgtPool, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager }), emp.role, tgtPool);
+      }
+      const b30kTotal = activeBrackets.reduce((s, bd) => {
+        const sh = ABMathCore.computeIncentiveSharing(bd.pool, { scheme: 'below30k', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
+        return s + pickRoleAmt(sh, emp.role, bd.pool);
+      }, 0);
+      return {
+        empId: emp.empId,
+        empName: emp.name,
+        empPosition: emp.position,
+        role: emp.role,
+        monthlyPayable,
+        monthlyPaid: mPaid,
+        partialRoleAmt,
+        partialTargetAmt,
+        b30kTotal,
+        netTotal: monthlyPayable + b30kTotal,
+      };
+    });
+
+    const dti = getBranchDtiInfo(bid);
+    byBranch[bid] = {
+      branchId: bid,
+      branchName: brNames[bid] || bid,
+      dtiName: dti.dtiName,
+      location: dti.location,
+      isClosed: Boolean(qReport.isPastMonth),
+      hitQuota: qReport.hitQuota,
+      hitMin: qReport.hitMin,
+      hitMax: qReport.hitMax,
+      commRate: qReport.commRate,
+      ciCount: effCi,
+      rawBomQuota: roundPeso(qReport.rawBomQuota),
+      repoDed: roundPeso(qReport.repoDed),
+      effectiveBomQuota: roundPeso(qReport.effectiveBomQuota),
+      actColl: roundPeso(qReport.actColl),
+      rebateCredit: roundPeso(qReport.rebateCredit),
+      collForQuota: roundPeso(qReport.collForQuota),
+      minRel: qReport.minRel,
+      maxRel: qReport.maxRel,
+      actRel: qReport.actRel,
+      actingMgrMode: actingMgr.mode,
+      actingMgrScore: actingMgr.score,
+      branchPool: roundPeso(qReport.branchCommission),
+      activeBrackets,
+      employees,
+    };
+  }
+
+  putWorkerState('incentive_partial_preview', {
+    ym: targetYm,
+    updatedAt: new Date().toISOString(),
+    byBranch,
+  }).catch(() => {});
+}
+
+function buildIncentivePayslipData() {
+  const branchId = document.getElementById('ipsBranchSel')?.value || 'br-molave';
+  const ym = document.getElementById('ipsMonthInp')?.value || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  const empSelVal = document.getElementById('ipsEmployeeSel')?.value || '__ALL_BRANCH__';
+  const isAllBranch = empSelVal === '__ALL_BRANCH__';
+  const branchRoster = AB_PAYROLL_ROSTER[branchId] || [];
+  const payrollEmp = !isAllBranch ? (branchRoster.find((e) => e.empId === empSelVal) || null) : null;
+  const role = payrollEmp ? payrollEmp.role : (document.getElementById('ipsRoleSel')?.value || 'collector');
+  const empId = payrollEmp ? payrollEmp.empId : '';
+  const empPosition = payrollEmp ? payrollEmp.position : (role === 'supervisor' ? 'Supervisor' : role === 'manager' ? 'Manager' : role === 'mgr_cashier' ? 'Manager + Cashier (20%)' : role === 'cashier' ? 'Cashier' : 'Credit Investigator');
+  const empName = payrollEmp ? payrollEmp.name : (document.getElementById('ipsNameInp')?.value.trim() || '');
+  const brNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const branchName = brNames[branchId] || branchId;
+
+  const qReport = computeBranchMonthlyQuotaReport(state.quotasData || {}, ym, branchId);
+  const effCi = qReport.ciCount || getBranchDefaultCi(branchId);
+  const cfg = getBelow30kConfig();
+  const ledger = getPayoutLedger();
+  const installments = getAllInstallmentsForAccountGroups();
+  const webAccountGroups = getWebAccountGroupsMap();
+  const b30k = ABMathCore.summarize100AccountGroups(installments, {
+    branchId,
+    claimedMap: cfg.claimed,
+    webAccountGroups,
+  });
+
+  const actingMgr = resolveCashierActingMgrShare(branchId, ym);
+  const colShare = ABMathCore.computeIncentiveSharing(qReport.branchCommission, {
+    scheme: 'collection',
+    ciCount: effCi,
+    soloOrNoManager: qReport.soloOrNoManager,
+  });
+
+  const pickRoleFor = (sh, rCode, posLabel, poolBase) => {
+    if (rCode === 'collector') return { label: `${posLabel}${effCi > 1 ? ` (÷ ${effCi})` : ''}`, pct: sh.collectorPct / effCi, pctText: effCi > 1 ? `${Math.round(sh.collectorPct * 100)}% ÷ ${effCi}` : `${Math.round(sh.collectorPct * 100)}%`, amount: roundPeso(sh.perCollector) };
+    if (rCode === 'manager') return { label: posLabel, pct: sh.managerPct, pctText: `${Math.round(sh.managerPct * 100)}%`, amount: roundPeso(sh.manager) };
+    if (rCode === 'cashier') {
+      if (actingMgr.mode !== 'standard') {
+        const pctStr = `${+(actingMgr.cashierPct * 100).toFixed(1)}%`;
+        return { label: posLabel, pct: actingMgr.cashierPct, pctText: pctStr, amount: roundPeso((Number(poolBase) || 0) * actingMgr.cashierPct) };
+      }
+      return { label: posLabel, pct: sh.cashierPct, pctText: `${Math.round(sh.cashierPct * 100)}%`, amount: roundPeso(sh.cashier) };
+    }
+    if (rCode === 'supervisor') return { label: posLabel, pct: sh.supervisorPct, pctText: `${Math.round(sh.supervisorPct * 100)}%`, amount: roundPeso(sh.supervisor) };
+    return { label: posLabel, pct: sh.combinedMgrCashierPct, pctText: `${Math.round(sh.combinedMgrCashierPct * 100)}%`, amount: roundPeso(sh.combinedMgrCashier) };
+  };
+
+  // Build list of employee columns to display (all branch employees + Supervisor/Manager, or single selected)
+  const colSpecs = isAllBranch
+    ? [
+        ...branchRoster.map((e) => ({
+          empId: e.empId,
+          empName: e.name,
+          empPosition: (e.role === 'cashier' && actingMgr.cashierPct > 0.05) ? `${e.position} / Acting Mgr` : e.position,
+          role: e.role,
+        })),
+        { empId: 'SUP', empName: 'Supervisor', empPosition: 'Supervisor', role: 'supervisor' },
+        ...(qReport.soloOrNoManager || actingMgr.mode !== 'standard' ? [] : [{ empId: 'MGR', empName: 'Branch Manager', empPosition: 'Manager (15%)', role: 'manager' }]),
+      ]
+    : [{ empId, empName: empName || empPosition, empPosition, role }];
+
+  // Only include Per-100 brackets that actually have >0 to_claim groups, and list exact group names!
+  const bs = b30k.branchSummary[branchId] || { byBracket: {} };
+  const activeBracketDefs = [30000, 20000, 10000, 5000, 1]
+    .map((th) => {
+      const info = bs.byBracket?.[th] || { count: 0, amount: 0 };
+      const groupNames = b30k.groups
+        .filter((g) => g.brackets.some((b) => b.threshold === th && b.status === 'to_claim'))
+        .map((g) => g.groupLabel);
+      const label = th === 1 ? '₱0 (Bugas)' : `< ₱${th.toLocaleString('en-PH')}`;
+      return { threshold: th, label, count: info.count, pool: info.amount, groupNames };
+    })
+    .filter((b) => b.count > 0);
+
+  const columns = colSpecs.map((spec) => {
+    const mKey = `M::${branchId}::${ym}::${spec.role}::${spec.empId || spec.empName || 'ROLE'}`;
+    const mPaid = ledger.records.find((r) => r.monthlyKey === mKey);
+    const mRaw = pickRoleFor(colShare, spec.role, spec.empPosition, qReport.branchCommission);
+    const mPayable = mPaid ? 0 : mRaw.amount;
+
+    let partialRoleAmt = 0;
+    let partialTargetAmt = 0;
+    if (!qReport.isPastMonth && !qReport.hitQuota && qReport.hitMin) {
+      const pRate = qReport.hitMax ? 0.005 : 0.0035;
+      const mtdPool = qReport.actColl * pRate;
+      const tgtPool = Math.max(qReport.effectiveBomQuota, qReport.actColl) * pRate;
+      const shMtd = ABMathCore.computeIncentiveSharing(mtdPool, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
+      const shTgt = ABMathCore.computeIncentiveSharing(tgtPool, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
+      partialRoleAmt = pickRoleFor(shMtd, spec.role, spec.empPosition, mtdPool).amount;
+      partialTargetAmt = pickRoleFor(shTgt, spec.role, spec.empPosition, tgtPool).amount;
+    }
+
+    const bracketShares = activeBracketDefs.map((bd) => {
+      const sh = ABMathCore.computeIncentiveSharing(bd.pool, { scheme: 'below30k', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
+      const rPick = pickRoleFor(sh, spec.role, spec.empPosition, bd.pool);
+      return { threshold: bd.threshold, pctText: rPick.pctText, amount: rPick.amount };
+    });
+    const b30kTotal = bracketShares.reduce((s, r) => s + r.amount, 0);
+    return {
+      ...spec,
+      monthlyKey: mKey,
+      monthlyAlreadyPaid: mPaid,
+      monthlyRole: { ...mRaw, payable: mPayable },
+      partialRoleAmt,
+      partialTargetAmt,
+      bracketShares,
+      b30kTotal,
+      netTotal: mPayable + b30kTotal,
+    };
+  });
+
+  const primaryCol = columns[0] || { monthlyKey: '', monthlyAlreadyPaid: null, monthlyRole: { pct: 0, pctText: '0%', payable: 0, label: '' }, b30kTotal: 0, netTotal: 0 };
+  const grandTotal = columns.reduce((s, c) => s + c.netTotal, 0);
+  const toClaimKeys = [];
+  for (const g of b30k.groups) {
+    for (const b of g.brackets) {
+      if (b.status === 'to_claim') toClaimKeys.push(b.claimKey);
+    }
+  }
+  const dtiInfo = getBranchDtiInfo(branchId);
+
+  return {
+    isAllBranch, branchId, branchName, dtiName: dtiInfo.dtiName, branchLocation: dtiInfo.location, ym, monthLabel: qReport.monthLabel,
+    role, roleLabel: primaryCol.monthlyRole.label, empId, empPosition, empName,
+    effCi, qReport, columns, activeBracketDefs,
+    monthlyKey: primaryCol.monthlyKey, monthlyAlreadyPaid: primaryCol.monthlyAlreadyPaid, monthlyRole: primaryCol.monthlyRole,
+    b30kPool: b30k.grandTotalToPay, b30kRoleTotal: columns.reduce((s, c) => s + c.b30kTotal, 0), grandTotal, toClaimKeys, ledgerRecords: ledger.records,
+  };
+}
+
+function renderIncentivePayslipModal() {
+  const modal = document.getElementById('incentivePayslipModal');
+  const card = document.getElementById('incentivePayslipCard');
+  const statusEl = document.getElementById('ipsFinalizeStatus');
+  const finBtn = document.getElementById('ipsFinalizeBtn');
+  const histWrap = document.getElementById('ipsHistoryWrap');
+  const cleanBtn = document.getElementById('ipsCleanToggleBtn');
+  const exitCleanBtn = document.getElementById('ipsExitCleanBtn');
+  if (!card || !modal) return;
+
+  syncIpsSelectionFields();
+  const branchId = document.getElementById('ipsBranchSel')?.value || 'br-molave';
+  const role = document.getElementById('ipsRoleSel')?.value || 'collector';
+  refreshIpsRosterDatalist(branchId, role);
+
+  modal.classList.toggle('qfr-clean', ipsCleanMode);
+  if (exitCleanBtn) exitCleanBtn.classList.toggle('hidden', !ipsCleanMode);
+  if (cleanBtn) cleanBtn.textContent = ipsCleanMode ? '↩ Controls' : '📸 Screenshot View';
+
+  const d = buildIncentivePayslipData();
+  renderActingMgrChecklistPanel(d.branchId, d.ym);
+  const cols = d.columns;
+  const thStyle = 'border:1px solid #334155;padding:5px 7px;text-align:center;font-weight:800;font-size:11.5px;background:#f8fafc;color:#0f172a;';
+  const tdLbl = 'border:1px solid #cbd5e1;padding:4px 7px;font-size:11px;color:#0f172a;';
+  const tdVal = 'border:1px solid #cbd5e1;padding:4px 7px;font-size:11px;text-align:center;color:#0f172a;';
+
+  const showPartialRow = !d.qReport.isPastMonth && !d.qReport.hitQuota && d.qReport.hitMin;
+  const bracketRowsHtml = d.activeBracketDefs.length
+    ? d.activeBracketDefs.map((bd, idx) => `
+        <tr>
+          <td style="${tdLbl}"><strong>${escHtml(bd.label)}</strong> (${bd.count} acct group${bd.count > 1 ? 's' : ''}: <span style="color:#475569;">${escHtml(bd.groupNames.join(', '))}</span> • Pool ${fmtPeso(bd.pool)})</td>
+          ${cols.map((c) => {
+            const bs = c.bracketShares[idx] || { pctText: '0%', amount: 0 };
+            return `<td style="${tdVal};font-weight:700;color:${bs.amount > 0 ? '#047857' : '#64748b'};">${fmtPeso(bs.amount)} <span style="font-weight:500;font-size:9.5px;color:#64748b;">(${bs.pctText})</span></td>`;
+          }).join('')}
+        </tr>`).join('')
+    : `<tr><td style="${tdLbl}" colspan="${cols.length + 1}"><span style="color:#64748b;">No claimable Per-100 Account brackets (&lt; ₱30,000) for ${escHtml(d.branchName)}.</span></td></tr>`;
+
+  card.innerHTML = `
+    <div style="text-align:center;margin-bottom:10px;color:#0f172a;">
+      <div style="font-size:12px;font-weight:900;letter-spacing:0.3px;">${escHtml(d.dtiName)}</div>
+      <div style="font-size:11px;font-weight:700;color:#334155;">${escHtml(d.branchLocation)}</div>
+      <div style="font-size:13px;font-weight:900;margin-top:2px;">INCENTIVE PAYSLIP OF EMPLOYEES</div>
+      <div style="font-size:11px;font-weight:700;color:#475569;">FOR THE MONTH OF ${escHtml(String(d.monthLabel || '').toUpperCase())}${!d.qReport.isPastMonth ? ' • <span style="color:#b45309;">PARTIAL PREVIEW</span>' : ' • FINAL CLOSED (EOM)'}</div>
+    </div>
+
+    <div class="table-wrap">
+      <table style="width:100%;border-collapse:collapse;border:2px solid #0f172a;background:#ffffff;">
+        <thead>
+          <tr>
+            <th style="${thStyle};text-align:left;min-width:220px;">NAME</th>
+            ${cols.map((c) => `<th style="${thStyle};min-width:115px;">${escHtml(c.empName)}${c.empId && !['SUP', 'MGR'].includes(c.empId) ? ` <span style="font-weight:500;font-size:9.5px;color:#64748b;">(${escHtml(c.empId)})</span>` : ''}</th>`).join('')}
+          </tr>
+          <tr>
+            <td style="${tdLbl};font-weight:700;">POSITION</td>
+            ${cols.map((c) => `<td style="${tdVal};font-weight:600;color:#334155;">${escHtml(c.empPosition)}</td>`).join('')}
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td colspan="${cols.length + 1}" style="${tdLbl};background:#f1f5f9;font-weight:800;">1. Monthly Target Quota Hit (${d.qReport.commRate > 0 ? `${(d.qReport.commRate * 100).toFixed(2)}%` : 'Not Hit'})</td></tr>
+          <tr>
+            <td style="${tdLbl}">Final Target Quota${d.qReport.repoDed > 0 ? ` (Init ${fmtCurrency(d.qReport.rawBomQuota)} − ${fmtCurrency(d.qReport.repoDed)} repo)` : ''}</td>
+            <td colspan="${cols.length}" style="${tdVal};font-weight:700;">${fmtCurrency(d.qReport.effectiveBomQuota)}</td>
+          </tr>
+          <tr>
+            <td style="${tdLbl}">Total Credited (Cash ${fmtCurrency(d.qReport.actColl)} + Rebates ${fmtCurrency(d.qReport.rebateCredit)})</td>
+            <td colspan="${cols.length}" style="${tdVal};font-weight:700;color:${d.qReport.hitQuota ? '#047857' : '#b91c1c'};">${fmtCurrency(d.qReport.collForQuota)} (${d.qReport.hitQuota ? '✓ HIT' : '✕ SHORT'})</td>
+          </tr>
+          <tr>
+            <td style="${tdLbl}">Installment Releases (Min ${fmtNum(d.qReport.minRel)} / Max ${fmtNum(d.qReport.maxRel)})</td>
+            <td colspan="${cols.length}" style="${tdVal};font-weight:700;color:${d.qReport.hitMin ? '#047857' : '#b91c1c'};">${fmtNum(d.qReport.actRel)} orders (${d.qReport.hitMax ? '✓ MAX 0.50%' : d.qReport.hitMin ? '✓ MIN 0.35%' : '✕ BELOW MIN'})</td>
+          </tr>
+          <tr>
+            <td style="${tdLbl}">Branch Quota Pool (${fmtCurrency(d.qReport.actColl)} × ${(d.qReport.commRate * 100).toFixed(2)}%)</td>
+            <td colspan="${cols.length}" style="${tdVal};font-weight:800;">${fmtPeso(d.qReport.branchCommission)}</td>
+          </tr>
+          <tr>
+            <td style="${tdLbl};font-weight:700;">Monthly Target Incentive Share</td>
+            ${cols.map((c) => `<td style="${tdVal};font-weight:800;color:${c.monthlyAlreadyPaid ? '#b91c1c' : (c.monthlyRole.payable > 0 ? '#047857' : '#64748b')};">${c.monthlyAlreadyPaid ? `🔒 PAID (${String(c.monthlyAlreadyPaid.finalizedAt || '').slice(0, 10)})` : `${fmtPeso(c.monthlyRole.payable)} <span style="font-weight:500;font-size:9.5px;color:#64748b;">(${c.monthlyRole.pctText})</span>`}</td>`).join('')}
+          </tr>
+          ${showPartialRow ? `
+          <tr style="background:#fffbeb;">
+            <td style="${tdLbl};font-weight:700;color:#92400e;">⏳ Partial / Projected (${d.qReport.hitMax ? 'Max 0.50%' : 'Min 0.35%'} Orders Hit • Needs Collection)</td>
+            ${cols.map((c) => `<td style="${tdVal};font-weight:700;color:#b45309;">${fmtPeso(c.partialRoleAmt)} MTD<br><span style="font-size:9.5px;color:#78350f;">(Target: ${fmtPeso(c.partialTargetAmt)})</span></td>`).join('')}
+          </tr>` : ''}
+
+          <tr><td colspan="${cols.length + 1}" style="${tdLbl};background:#f1f5f9;font-weight:800;">2. Per-100 Accounts (&lt; ₱30,000) Claimable Brackets (75 / 15 / 5 / 5)</td></tr>
+          ${bracketRowsHtml}
+
+          <tr style="border-top:2px solid #0f172a;background:#ecfdf5;">
+            <td style="${tdLbl};font-weight:900;font-size:12px;">Net Incentive Payout</td>
+            ${cols.map((c) => `<td style="${tdVal};font-weight:900;font-size:13px;color:#047857;">${fmtPeso(c.netTotal)}</td>`).join('')}
+          </tr>
+          <tr>
+            <td style="${tdLbl};padding-top:16px;">SIGNATURE</td>
+            ${cols.map(() => `<td style="${tdVal};padding-top:16px;"></td>`).join('')}
+          </tr>
+          <tr>
+            <td style="${tdLbl};font-weight:700;">NAME</td>
+            ${cols.map((c) => `<td style="${tdVal};font-weight:700;font-size:10px;">${escHtml(String(c.empName || '').toUpperCase())}</td>`).join('')}
+          </tr>
+          <tr>
+            <td style="${tdLbl}">DATE</td>
+            ${cols.map(() => `<td style="${tdVal}"></td>`).join('')}
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  `;
+
+  if (finBtn) {
+    finBtn.disabled = d.grandTotal <= 0;
+    finBtn.style.opacity = d.grandTotal <= 0 ? '0.5' : '1';
+  }
+  if (statusEl) {
+    statusEl.innerHTML = d.grandTotal <= 0
+      ? 'No unpaid incentives left for this selection (already paid or not hit).'
+      : `Ready to record ${fmtPeso(d.grandTotal)} total across ${cols.length} column${cols.length > 1 ? 's' : ''} &amp; prevent double payout.`;
+  }
+  if (Date.now() - _lastPartialSyncAt > 15000) {
+    _lastPartialSyncAt = Date.now();
+    publishPartialIncentivesToCloud(d.ym);
+  }
+  if (histWrap) {
+    const recent = d.ledgerRecords.slice(0, 6);
+    histWrap.innerHTML = recent.length
+      ? `<div class="small muted" style="margin-bottom:5px;font-weight:700;">📜 Finalized Payouts Ledger (Anti-Double-Payment Record):</div>` +
+        recent.map((r) => `<div class="small" style="display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px dashed #1f2835;"><span><strong>${escHtml(r.branchName)}</strong> • ${escHtml(r.monthLabel)} • ${escHtml(r.empId ? `${r.empId} ` : '')}${escHtml(r.empName || r.roleLabel)} (${escHtml(r.roleLabel)})</span><span style="color:#86efac;font-weight:700;">${fmtCurrency(r.totalAmount)} <span class="muted">(${String(r.finalizedAt || '').slice(0, 10)})</span></span></div>`).join('')
+      : `<div class="small muted">No finalized payouts recorded yet.</div>`;
+  }
+}
+
+async function openIncentivePayslipModal() {
+  if (state.userRole !== 'ADMIN') return;
+  const modal = document.getElementById('incentivePayslipModal');
+  if (!modal) return;
+  ipsCleanMode = false;
+  const brSel = document.getElementById('ipsBranchSel');
+  const moInp = document.getElementById('ipsMonthInp');
+  const curBr = document.getElementById('b30kBranchSel')?.value;
+  if (brSel && curBr && curBr !== 'ALL') brSel.value = curBr;
+  if (moInp && !moInp.value) moInp.value = document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  populateIpsEmployeeDropdown(brSel?.value || 'br-molave');
+  modal.classList.remove('hidden');
+  renderIncentivePayslipModal();
+  await ensureBelow30kDataReady();
+  renderIncentivePayslipModal();
+}
+
+document.getElementById('quotaTopPayslipBtn')?.addEventListener('click', () => {
+  const br = document.getElementById('globalBranch')?.value;
+  const brSel = document.getElementById('ipsBranchSel');
+  if (brSel && br && br !== 'ALL') brSel.value = br;
+  openIncentivePayslipModal();
+});
+
+document.getElementById('below30kToggleBtn')?.addEventListener('click', async () => {
+  const body = document.getElementById('below30kBody');
+  const caret = document.getElementById('below30kCaret');
+  if (!body) return;
+  const hidden = body.classList.toggle('hidden');
+  if (caret) caret.textContent = hidden ? '+' : '−';
+  if (!hidden) {
+    try { renderBelow30kSharingPanel(); } catch {}
+    try {
+      await Promise.race([
+        ensureBelow30kDataReady(),
+        new Promise((res) => setTimeout(res, 6000)),
+      ]);
+    } catch {}
+    renderBelow30kSharingPanel();
+  }
+});
+['b30kBranchSel', 'b30kFilterSel', 'b30kCiSel', 'b30kNoMgrChk'].forEach((id) => {
+  document.getElementById(id)?.addEventListener('change', renderBelow30kSharingPanel);
+});
+document.getElementById('b30kOpenPayslipBtn')?.addEventListener('click', openIncentivePayslipModal);
+document.getElementById('closeIncentivePayslipBtn')?.addEventListener('click', () => {
+  ipsCleanMode = false;
+  document.getElementById('incentivePayslipModal')?.classList.add('hidden');
+});
+document.getElementById('incentivePayslipModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'incentivePayslipModal') {
+    ipsCleanMode = false;
+    e.currentTarget.classList.add('hidden');
+  }
+});
+document.getElementById('ipsCleanToggleBtn')?.addEventListener('click', () => {
+  ipsCleanMode = !ipsCleanMode;
+  renderIncentivePayslipModal();
+});
+document.getElementById('ipsExitCleanBtn')?.addEventListener('click', () => {
+  ipsCleanMode = false;
+  renderIncentivePayslipModal();
+});
+document.getElementById('ipsMgrChecklistToggleBtn')?.addEventListener('click', () => {
+  document.getElementById('ipsMgrChecklistBody')?.classList.toggle('hidden');
+});
+document.getElementById('ipsBranchSel')?.addEventListener('change', (e) => {
+  populateIpsEmployeeDropdown(e.currentTarget.value);
+  renderIncentivePayslipModal();
+});
+['change', 'input'].forEach((ev) => {
+  document.getElementById('ipsEmployeeSel')?.addEventListener(ev, () => {
+    syncIpsSelectionFields();
+    renderIncentivePayslipModal();
+  });
+});
+document.getElementById('incentivePayslipModal')?.addEventListener('change', (e) => {
+  if (e.target?.id === 'ipsEmployeeSel') {
+    syncIpsSelectionFields();
+    renderIncentivePayslipModal();
+  }
+});
+document.getElementById('ipsRoleSel')?.addEventListener('change', () => {
+  const inp = document.getElementById('ipsNameInp');
+  if (inp) inp.value = '';
+  renderIncentivePayslipModal();
+});
+['ipsMonthInp', 'ipsNameInp'].forEach((id) => {
+  document.getElementById(id)?.addEventListener('input', renderIncentivePayslipModal);
+  document.getElementById(id)?.addEventListener('change', renderIncentivePayslipModal);
+});
+document.getElementById('ipsSaveRosterBtn')?.addEventListener('click', () => {
+  const branchId = document.getElementById('ipsBranchSel')?.value || 'br-molave';
+  const role = document.getElementById('ipsRoleSel')?.value || 'collector';
+  const name = document.getElementById('ipsNameInp')?.value.trim() || '';
+  if (!name) return;
+  saveStaffRosterEntry(branchId, role, name);
+  refreshIpsRosterDatalist(branchId, role);
+  renderIncentivePayslipModal();
+});
+document.getElementById('ipsFinalizeBtn')?.addEventListener('click', () => {
+  const d = buildIncentivePayslipData();
+  renderActingMgrChecklistPanel(d.branchId, d.ym);
+  if (d.grandTotal <= 0) return;
+  const nowIso = new Date().toISOString();
+  const todayIso = nowIso.slice(0, 10);
+  const newRecs = d.columns
+    .filter((c) => c.netTotal > 0)
+    .map((c, idx) => ({
+      id: `IPS-${Date.now()}-${idx}`,
+      monthlyKey: c.monthlyRole.payable > 0 ? c.monthlyKey : '',
+      branchId: d.branchId,
+      branchName: d.branchName,
+      ym: d.ym,
+      monthLabel: d.monthLabel,
+      role: c.role,
+      roleLabel: c.monthlyRole.label,
+      empId: c.empId,
+      empName: c.empName,
+      monthlyAmount: c.monthlyRole.payable,
+      monthlyComputation: {
+        isClosed: Boolean(d.qReport.isPastMonth),
+        targetQuota: d.qReport.effectiveBomQuota,
+        actualCash: d.qReport.actColl,
+        rebateCredit: d.qReport.rebateCredit,
+        totalCredited: d.qReport.collForQuota,
+        hitQuota: d.qReport.hitQuota,
+        actRel: d.qReport.actRel,
+        minRel: d.qReport.minRel,
+        maxRel: d.qReport.maxRel,
+        commRate: d.qReport.commRate,
+        branchPool: d.qReport.branchCommission,
+        rolePct: c.monthlyRole.pct,
+        effCi: d.effCi,
+      },
+      b30kAmount: c.b30kTotal,
+      totalAmount: c.netTotal,
+      claimedKeys: d.toClaimKeys,
+      finalizedAt: nowIso,
+    }));
+  if (!newRecs.length) return;
+  const led = getPayoutLedger();
+  savePayoutLedger({ records: [...newRecs, ...led.records] });
+  if (d.toClaimKeys.length > 0) {
+    const curCfg = getBelow30kConfig();
+    const nextClaimed = { ...curCfg.claimed };
+    for (const ck of d.toClaimKeys) nextClaimed[ck] = `Paid ${todayIso}`;
+    saveBelow30kConfig({ ...curCfg, claimed: nextClaimed });
+  }
+  renderBelow30kSharingPanel();
+  renderIncentivePayslipModal();
+});
+document.getElementById('ipsExportCsvBtn')?.addEventListener('click', () => {
+  const recs = getPayoutLedger().records || [];
+  if (!recs.length) return;
+  const escCsv = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+  const header = ['Payout ID', 'Date Finalized', 'Branch', 'Month', 'Position', 'Employee Name', 'Monthly Quota Share', 'Per-100 Accts Share', 'Total Payout', 'Brackets Claimed'];
+  const rows = recs.map((r) => [
+    r.id, String(r.finalizedAt || '').slice(0, 10), r.branchName, r.ym, r.roleLabel, r.empName || '',
+    (Number(r.monthlyAmount) || 0).toFixed(2), (Number(r.b30kAmount) || 0).toFixed(2), (Number(r.totalAmount) || 0).toFixed(2),
+    Array.isArray(r.claimedKeys) ? r.claimedKeys.join(' | ') : '',
+  ].map(escCsv).join(','));
+  const blob = new Blob([[header.map(escCsv).join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `ab-gadgetz-finalized-incentives-${todayStr}.csv`;
+  a.click();
+});
+document.getElementById('ipsPrintBtn')?.addEventListener('click', () => {
+  const card = document.getElementById('incentivePayslipCard');
+  if (!card) return;
+  const w = window.open('', '_blank', 'width=760,height=900');
+  if (!w) return;
+  w.document.write(`<!doctype html><html><head><title>AB Gadgetz Incentive Payslip</title><style>body{font-family:system-ui,sans-serif;background:#ffffff;color:#0f172a;padding:24px;max-width:740px;margin:0 auto;}table{width:100%;border-collapse:collapse;}@media print{body{padding:0;}}</style></head><body>${card.innerHTML}</body></html>`);
+  w.document.close();
+  w.focus();
+  w.print();
+});
+document.getElementById('ipsCopyBtn')?.addEventListener('click', async () => {
+  const btn = document.getElementById('ipsCopyBtn');
+  const d = buildIncentivePayslipData();
+  renderActingMgrChecklistPanel(d.branchId, d.ym);
+  const lines = [
+    `${d.dtiName} (${d.branchLocation})`,
+    `INCENTIVE PAYSLIP — ${d.branchName} (${d.monthLabel})`,
+    ``,
+    ...d.columns.map((c) => `${c.empName} (${c.empPosition}): Monthly ${fmtPeso(c.monthlyRole.payable)} + Per-100 Accts ${fmtPeso(c.b30kTotal)} = ${fmtPeso(c.netTotal)}`),
+    ``,
+    `Per-100 Accounts Claimable:`,
+    ...(d.activeBracketDefs.length
+      ? d.activeBracketDefs.map((bd) => `  - ${bd.label} (${bd.groupNames.join(', ')}) — Pool ${fmtPeso(bd.pool)}`)
+      : ['  - None']),
+    ``,
+    `GRAND TOTAL PAYOUT: ${fmtPeso(d.grandTotal)}`,
+  ].join('\n');
+  try {
+    await navigator.clipboard.writeText(lines);
+    if (btn) { const o = btn.textContent; btn.textContent = '✓ Copied'; setTimeout(() => { btn.textContent = o; }, 1500); }
+  } catch {}
+});
+document.getElementById('b30kCopyBtn')?.addEventListener('click', async () => {
+  const btn = document.getElementById('b30kCopyBtn');
+  const cfg = getBelow30kConfig();
+  const branchId = document.getElementById('b30kBranchSel')?.value || 'ALL';
+  const summary = ABMathCore.summarize100AccountGroups(getAllInstallmentsForAccountGroups(), {
+    branchId, claimedMap: cfg.claimed, webAccountGroups: getWebAccountGroupsMap(),
+  });
+  const brNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+  const lines = [
+    `AB-GADGETZ Per-100 Accounts (< ₱30,000) Summary`,
+    ...Object.values(summary.branchSummary).map((bs) => `• ${brNames[bs.branchId] || bs.branchId}: ${fmtCurrency(bs.totalToPay)} (${bs.toClaimCount} brackets to claim)`),
+    `Grand Total To Pay: ${fmtCurrency(summary.grandTotalToPay)}`,
+  ].join('\n');
+  try {
+    await navigator.clipboard.writeText(lines);
+    if (btn) { const o = btn.textContent; btn.textContent = '✓ Copied'; setTimeout(() => { btn.textContent = o; }, 1500); }
+  } catch {}
+});
 
 function openQuotaFinalReportModal(branchId = '', ym = '') {
   const modal = document.getElementById('quotaFinalReportModal');
@@ -16647,6 +20398,74 @@ function renderReceivables() {
       <span class="summary-note">${fmtNum(t.dueAccountsCount)} past-due (${fmtCurrency(aging.totalPastDue)}) • Click to audit</span>
     </div>
   `;
+
+  const yearlyTbody = document.querySelector('#receivablesYearlyTable tbody');
+  const yearlyBadge = document.getElementById('receivablesYearlySummaryBadge');
+  if (yearlyTbody) {
+    const byYr = new Map();
+    const scopedInst = (data.installments || []).filter((r) => !globalBranchId || r.branch_id === globalBranchId);
+    for (const r of scopedInst) {
+      const yr = /^\d{4}/.test(String(r.sale_date || '')) ? String(r.sale_date).slice(0, 4) : 'Unknown';
+      if (!byYr.has(yr)) byYr.set(yr, { total: 0, paid: 0, open: 0, closedOther: 0, totalContract: 0, openBal: 0 });
+      const b = byYr.get(yr);
+      b.total += 1;
+      b.totalContract += Number(r.amount) || 0;
+      const st = String(r.status || '').trim().toLowerCase();
+      const bal = Number(r.balance) || 0;
+      if (/^(paid|fully paid|completed|closed)$/i.test(st)) {
+        b.paid += 1;
+      } else if (/^(repo|repossessed|canceled|cancelled|void)$/i.test(st)) {
+        b.closedOther += 1;
+      } else if (bal <= 0 && !/^(active|partially paid|deposited)$/i.test(st)) {
+        b.paid += 1;
+      } else {
+        b.open += 1;
+        b.openBal += Math.max(0, bal);
+      }
+    }
+    const years = [...byYr.keys()].sort((a, b) => b.localeCompare(a));
+    const totals = years.reduce(
+      (acc, yr) => {
+        const y = byYr.get(yr);
+        acc.total += y.total;
+        acc.paid += y.paid;
+        acc.open += y.open;
+        acc.closedOther += y.closedOther;
+        acc.totalContract += y.totalContract;
+        acc.openBal += y.openBal;
+        return acc;
+      },
+      { total: 0, paid: 0, open: 0, closedOther: 0, totalContract: 0, openBal: 0 }
+    );
+    if (yearlyBadge) {
+      yearlyBadge.textContent = `${fmtNum(totals.total)} total • ${fmtNum(totals.paid)} paid • ${fmtNum(totals.open)} outstanding`;
+    }
+    yearlyTbody.innerHTML = years.length
+      ? years
+          .map((yr) => {
+            const y = byYr.get(yr);
+            const paidPct = y.total > 0 ? Math.round((y.paid / y.total) * 100) : 0;
+            return `
+              <tr>
+                <td><strong>${yr}</strong></td>
+                <td><strong>${fmtNum(y.total)}</strong> <span class="small muted">(${fmtCurrency(y.totalContract)})</span></td>
+                <td><strong style="color:var(--green);">${fmtNum(y.paid)}</strong> <span class="small muted">(${paidPct}%)</span></td>
+                <td><strong style="color:#fbbf24;">${fmtNum(y.open)}</strong></td>
+                <td class="small muted">${fmtNum(y.closedOther)}</td>
+                <td><strong style="color:var(--gold-bright);">${fmtCurrency(y.openBal)}</strong></td>
+              </tr>`;
+          })
+          .join('') +
+        `<tr style="background:rgba(255,255,255,0.04);font-weight:700;">
+          <td>ALL YEARS</td>
+          <td>${fmtNum(totals.total)} <span class="small muted">(${fmtCurrency(totals.totalContract)})</span></td>
+          <td style="color:var(--green);">${fmtNum(totals.paid)} (${totals.total > 0 ? Math.round((totals.paid / totals.total) * 100) : 0}%)</td>
+          <td style="color:#fbbf24;">${fmtNum(totals.open)}</td>
+          <td class="small muted">${fmtNum(totals.closedOther)}</td>
+          <td style="color:var(--gold-bright);">${fmtCurrency(totals.openBal)}</td>
+        </tr>`
+      : '<tr><td colspan="6" class="muted">No installment orders found for this branch.</td></tr>';
+  }
 
   const agingPill = document.getElementById('receivablesAgingSummaryPill');
   if (agingPill) {
@@ -17063,24 +20882,29 @@ async function loadSalesSummary(forceRefresh = false) {
   const fetchStart = '2020-01-01';
   const fetchEnd = end > todayStr ? end : todayStr;
 
-  const cacheValid = !forceRefresh && state.salesFullCache && Date.now() - state.salesFullCache.ts < 300000;
+  const cacheValid = !forceRefresh && state.salesFullCache && state.salesFullCache.ts > 0 && Date.now() - state.salesFullCache.ts < 300000;
   if (!cacheValid) {
     const [txRes, actRes, histFinRes, recRes] = await Promise.all([
-      api(`/api/sales/summary?start=${encodeURIComponent(fetchStart)}&end=${encodeURIComponent(fetchEnd)}`).catch(() => ({ transactions: [] })),
-      api(`/api/activity?start=${encodeURIComponent(fetchStart)}&end=${encodeURIComponent(fetchEnd)}`).catch(() => ({ allMovements: [] })),
+      api(`/api/sales/summary?start=${encodeURIComponent(fetchStart)}&end=${encodeURIComponent(fetchEnd)}`).catch(() => ({ transactions: [], _failed: true })),
+      api(`/api/activity?start=${encodeURIComponent(fetchStart)}&end=${encodeURIComponent(fetchEnd)}`).catch(() => ({ allMovements: [], _failed: true })),
       api(`/api/finance/summary?start=${encodeURIComponent(fetchStart)}&end=${encodeURIComponent(fetchEnd)}`).catch(() => null),
       api('/api/receivables/summary').catch(() => null),
       !state.inventory?.items?.length ? loadInventory().catch(() => {}) : Promise.resolve(),
     ]);
-    state.salesFullCache = {
-      ts: Date.now(),
-      transactions: txRes?.transactions || [],
-      onlinePayments: txRes?.onlinePayments || [],
-      abWebMonthlySummary: txRes?.abWebMonthlySummary || {},
-      allMovements: actRes?.allMovements || [],
-      histFinance: histFinRes,
-      receivables: recRes,
-    };
+    const hasCriticalData = Boolean(histFinRes && recRes && txRes && !txRes._failed);
+    const prevCache = state.salesFullCache;
+    const prevHasData = Boolean(prevCache && ((prevCache.transactions?.length || 0) > 0 || (prevCache.histFinance?.recentPayments?.length || 0) > 0));
+    if (hasCriticalData || !prevHasData) {
+      state.salesFullCache = {
+        ts: hasCriticalData ? Date.now() : 0,
+        transactions: txRes?.transactions || [],
+        onlinePayments: txRes?.onlinePayments || [],
+        abWebMonthlySummary: txRes?.abWebMonthlySummary || {},
+        allMovements: actRes?.allMovements || [],
+        histFinance: histFinRes,
+        receivables: recRes,
+      };
+    }
   }
 
   const c = state.salesFullCache;
@@ -17160,27 +20984,27 @@ function buildCashFlowEntries() {
   for (const tx of c.transactions || []) {
     const dt = String(tx.tx_date || '').slice(0, 10);
     const amt = Number(tx.amount) || 0;
-    if (!dt || !bNames[tx.branch_id] || amt <= 0) continue;
+    if (!dt || !bNames[tx.branch_id] || amt === 0) continue;
     entries.push({ date: dt, branchId: tx.branch_id, kind: 'cash_sale', label: `Cash Sale • ${tx.order_no || ''}`, amount: amt });
   }
   for (const inst of c.receivables?.installments || []) {
     if (isInstCanceled(inst.status)) continue;
     const dt = String(inst.sale_date || '').slice(0, 10);
     const amt = Number(inst.deposit) || 0;
-    if (!dt || !bNames[inst.branch_id] || amt <= 0) continue;
+    if (!dt || !bNames[inst.branch_id] || amt === 0) continue;
     entries.push({ date: dt, branchId: inst.branch_id, kind: 'downpayment', label: `Downpayment • ${inst.customer_name || inst.unit || ''}`, amount: amt });
   }
   for (const p of c.histFinance?.recentPayments || []) {
     const dt = String(p.payment_date || '').slice(0, 10);
     const pen = Number(p.penalties) || 0;
     const amt = (Number(p.amount) || 0) + pen;
-    if (!dt || !bNames[p.branch_id] || amt <= 0) continue;
+    if (!dt || !bNames[p.branch_id] || amt === 0) continue;
     entries.push({ date: dt, branchId: p.branch_id, kind: 'collection', label: `Installment Payment • ${p.customer_name || p.account_no || ''}${pen > 0 ? ` (incl. ₱${pen} penalty)` : ''}`, amount: amt });
   }
   for (const e of c.histFinance?.recentExpenses || []) {
     const dt = String(e.expense_date || '').slice(0, 10);
     const amt = Number(e.amount) || 0;
-    if (!dt || !bNames[e.branch_id] || amt <= 0) continue;
+    if (!dt || !bNames[e.branch_id] || amt === 0) continue;
     entries.push({ date: dt, branchId: e.branch_id, kind: 'expense', label: `${e.expense_type || 'Expense'}${e.particular ? ` — ${e.particular}` : ''}`, amount: amt });
   }
   const includeOnline = Boolean(document.getElementById('cfSeparateOnlineChk')?.checked ?? true);
@@ -17224,12 +21048,15 @@ function renderCashFlow() {
   const mLastDay = new Date(Date.UTC(mY || Number(todayStr.slice(0, 4)), mM || Number(todayStr.slice(5, 7)), 0)).getUTCDate();
   const monthStart = `${monthYm}-01`;
   const monthEnd = monthYm === todayStr.slice(0, 7) ? todayStr : `${monthYm}-${String(mLastDay).padStart(2, '0')}`;
-  const isDefaultToday = start === todayStr && end === todayStr;
-  const box2Start = isDefaultToday ? monthStart : start;
-  const box2End = isDefaultToday ? monthEnd : end;
-  const box2Period = isDefaultToday ? monthYm : '';
-  const box2Title = isDefaultToday ? `WHOLE MONTH NET CASH FLOW (${box2Start} → ${box2End})` : `RANGE NET CASH FLOW (${box2Start} → ${box2End})`;
-  const box2Label = isDefaultToday ? `Whole Month Cash Flow (${monthYm})` : 'Range Cash Flow';
+  const isSingleDay = start === end;
+  const box1Date = isSingleDay ? start : todayStr;
+  const box1Title = box1Date === todayStr ? `TODAY'S NET CASH FLOW (${box1Date})` : `DAILY NET CASH FLOW (${box1Date})`;
+  const box1Label = box1Date === todayStr ? "Today's Cash Flow" : `Daily Cash Flow (${box1Date})`;
+  const box2Start = isSingleDay ? monthStart : start;
+  const box2End = isSingleDay ? monthEnd : end;
+  const box2Period = isSingleDay ? monthYm : '';
+  const box2Title = isSingleDay ? `WHOLE MONTH NET CASH FLOW (${box2Start} → ${box2End})` : `RANGE NET CASH FLOW (${box2Start} → ${box2End})`;
+  const box2Label = isSingleDay ? `Whole Month Cash Flow (${monthYm})` : 'Range Cash Flow';
   const branchFilter = document.getElementById('globalBranch')?.value || 'ALL';
   const branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio'];
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
@@ -17260,7 +21087,7 @@ function renderCashFlow() {
       if (!branchDayMap.has(bdKey)) branchDayMap.set(bdKey, mkBucket());
       addEntry(branchDayMap.get(bdKey), e);
     }
-    if (e.date === todayStr) {
+    if (e.date === box1Date) {
       addEntry(todayByBranch[e.branchId], e);
       if (branchFilter === 'ALL' || e.branchId === branchFilter) addEntry(todayAll, e);
     }
@@ -17280,14 +21107,32 @@ function renderCashFlow() {
   }
 
   const separateOnline = Boolean(document.getElementById('cfSeparateOnlineChk')?.checked ?? true);
+  let todayPenalties = 0;
+  let box2Penalties = 0;
+  for (const p of state.salesFullCache?.histFinance?.recentPayments || []) {
+    const dt = String(p.payment_date || '').slice(0, 10);
+    const pen = Number(p.penalties) || 0;
+    if (!dt || pen === 0) continue;
+    if (branchFilter !== 'ALL' && branchFilter && p.branch_id !== branchFilter) continue;
+    if (dt === box1Date) todayPenalties += pen;
+    if (dt >= box2Start && dt <= box2End) box2Penalties += pen;
+  }
+  const nextDayBtn = document.getElementById('cfNextDayBtn');
+  if (nextDayBtn) nextDayBtn.disabled = end >= todayStr;
   const kpiGrid = document.getElementById('cfKpiGrid');
   if (kpiGrid) {
-    const renderBigCfBox = (title, allB, byBr, periodFilter, labelPrefix, borderGold) => `
+    const renderBigCfBox = (title, allB, byBr, periodFilter, labelPrefix, borderGold, penAmt = 0) => {
+      const grossSalesBase = allB.cashIn - penAmt;
+      const penNoteHtml = penAmt !== 0
+        ? `<div class="small muted cf-gross-note">Web AB Gross Sales: <b>${fmtCurrency(grossSalesBase)}</b> + Penalties: <b>${fmtCurrency(penAmt)}</b> = Total In</div>`
+        : '';
+      return `
       <div class="summary-box sales-big-box"${borderGold ? ' style="border-color:var(--gold);"' : ''}>
         <div class="sales-big-main cf-kpi-drill" data-branch="${branchFilter}" data-period="${periodFilter}" data-label="${labelPrefix}" title="Click for supporting cash flow breakdown">
           <div class="sales-big-title">${title} <span style="color:var(--gold-bright);">(${separateOnline ? 'Cash Money Only' : 'incl. Online Payments'})</span></div>
           <strong class="sales-big-val" style="color:${allB.net >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(allB.net)}</strong>
           <div class="summary-note">In: <strong style="color:var(--green);">${fmtCurrency(allB.cashIn)}</strong>${separateOnline ? ` • Online: <strong style="color:#60a5fa;">−${fmtCurrency(allB.online)}</strong>` : ''} • Out: <strong style="color:var(--danger);">−${fmtCurrency(allB.cashOut)}</strong></div>
+          ${penNoteHtml}
         </div>
         <div class="sales-branch-subgrid">
           ${branchIds
@@ -17305,10 +21150,11 @@ function renderCashFlow() {
             .join('')}
         </div>
       </div>`;
+    };
 
     kpiGrid.innerHTML =
-      renderBigCfBox(`TODAY'S NET CASH FLOW (${todayStr})`, todayAll, todayByBranch, todayStr, "Today's Cash Flow", true) +
-      renderBigCfBox(box2Title, rangeAll, rangeByBranch, box2Period, box2Label, false);
+      renderBigCfBox(box1Title, todayAll, todayByBranch, box1Date, box1Label, true, todayPenalties) +
+      renderBigCfBox(box2Title, rangeAll, rangeByBranch, box2Period, box2Label, false, box2Penalties);
 
     kpiGrid.querySelectorAll('.cf-kpi-drill').forEach((el) => {
       el.addEventListener('click', (ev) => {
@@ -17576,6 +21422,31 @@ const onCfDatePick = () => {
   if (!state.salesFullCache) loadCashFlow();
   else renderCashFlow();
 };
+const shiftCfDay = (delta) => {
+  const sEl = document.getElementById('cfStart');
+  const eEl = document.getElementById('cfEnd');
+  const mEl = document.getElementById('cfMonthInput');
+  const curStart = sEl?.value || todayStr;
+  const curEnd = eEl?.value || curStart;
+  if (delta > 0 && curEnd >= todayStr) return;
+  const addDays = (iso, d) => {
+    const ms = new Date(`${iso}T00:00:00Z`).getTime();
+    return Number.isFinite(ms) ? new Date(ms + d * 86400000).toISOString().slice(0, 10) : todayStr;
+  };
+  let nextStart = addDays(curStart, delta);
+  let nextEnd = addDays(curEnd, delta);
+  if (delta > 0 && nextEnd > todayStr) {
+    nextEnd = todayStr;
+    if (curStart === curEnd || nextStart > nextEnd) nextStart = todayStr;
+  }
+  if (sEl) sEl.value = nextStart;
+  if (eEl) eEl.value = nextEnd;
+  if (mEl) mEl.value = nextEnd.slice(0, 7);
+  if (!state.salesFullCache) loadCashFlow();
+  else renderCashFlow();
+};
+document.getElementById('cfPrevDayBtn')?.addEventListener('click', () => shiftCfDay(-1));
+document.getElementById('cfNextDayBtn')?.addEventListener('click', () => shiftCfDay(1));
 ['cfStart', 'cfEnd'].forEach((id) => {
   const el = document.getElementById(id);
   if (!el) return;
@@ -18024,17 +21895,13 @@ function estimateProductCostByName(unitName) {
   const target = _normCostKey(unitName);
   let found = 0;
   if (target) {
-    for (const p of _estCostIndex) {
-      if (
-        p.k1 === target ||
-        p.k2 === target ||
+    const exactHit = _estCostIndex.find((p) => p.k1 === target || p.k2 === target);
+    const subHit = exactHit || _estCostIndex.find(
+      (p) =>
         (p.k1.length > 6 && (target.includes(p.k1) || p.k1.includes(target))) ||
         (p.k2.length > 6 && (target.includes(p.k2) || p.k2.includes(target)))
-      ) {
-        found = p.cost;
-        break;
-      }
-    }
+    );
+    if (subHit) found = subHit.cost;
   }
   _estCostCache.set(cacheKey, found);
   return found;
@@ -18840,7 +22707,8 @@ let lastDepositedRepoRows = [];
 function evaluateDepositRepoWindow(dep, depositDatesMap, curToday = todayStr) {
   const depKey = getDepositLifecycleKey(dep);
   const entry = depositDatesMap?.[depKey] || null;
-  const depositDate = String(entry?.depositDate || '').slice(0, 10);
+  const rawDate = String(entry?.depositDate || '').trim().slice(0, 10);
+  const depositDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '';
   const repoDueDate = depositDate ? addMonthsIsoClient(depositDate, 1) : '';
   const curYm = String(curToday || manilaTodayClient()).slice(0, 7);
   const nextYm = addMonthsIsoClient(`${curYm}-01`, 1).slice(0, 7);
@@ -18931,6 +22799,7 @@ function getSubjectDepositedInventoryItems(visibleBranches, search, catBrand) {
 function renderDepositedInvCardsHtml(depRows) {
   const branchNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
   const photoMap = { ...(ghBundleCache?._workerPhotos || {}), ...(typeof getLocalPhotoOverrides === 'function' ? getLocalPhotoOverrides() : {}) };
+  const isOwnerView = state.userRole === 'ADMIN';
   return depRows
     .map((r) => {
       const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
@@ -18963,7 +22832,7 @@ function renderDepositedInvCardsHtml(depRows) {
           </div>
           <div class="model-price-row" style="padding-top:6px;border-top:1px solid rgba(255,255,255,.06);display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
             <span>Repo SRP: <strong>${fmtCurrency(r.suggestedSrp)}</strong></span>
-            <span>Possible Income: <strong style="color:#4ade80;">${fmtCurrency(r.cashPrice)}</strong></span>
+            ${isOwnerView ? `<span>Possible Income: <strong style="color:#4ade80;">${fmtCurrency(r.cashPrice)}</strong></span>` : `<span>Cash: <strong style="color:var(--green);">${fmtCurrency(r.cashPrice)}</strong></span>`}
           </div>
           <div class="repo-card-actions">
             <span class="small muted">Bal Due: ${fmtCurrency(r.balance)}</span>
@@ -19198,20 +23067,32 @@ function updateRepoHeaderKpis({
   const grid = document.getElementById('inventorySummaryGrid');
   if (!grid) return;
   const netSign = inInvGainLoss >= 0 ? '+' : '−';
+  if (!isOwnerView) {
+    grid.innerHTML = `
+      <div class="mini-kpi">
+        <div class="mini-kpi-top">
+          <span class="mini-kpi-label">TOTAL</span>
+          <span class="mini-kpi-val">${fmtNum(inInvCount)} ${inInvCount === 1 ? 'unit' : 'units'}</span>
+        </div>
+        <div class="mini-kpi-sub">${fmtNum(inInvModelCount)} models available${depDueCount > 0 ? ` • <span style="color:#fbbf24;">+${fmtNum(depDueCount)} deposited (for repo)</span>` : ''}</div>
+      </div>
+    `;
+    return;
+  }
   grid.innerHTML = `
     <div class="mini-kpi">
       <div class="mini-kpi-top">
         <span class="mini-kpi-label">REPO IN INVENTORY</span>
         <span class="mini-kpi-val">${fmtNum(inInvCount)} ${inInvCount === 1 ? 'unit' : 'units'}</span>
       </div>
-      <div class="mini-kpi-sub">${fmtNum(inInvModelCount)} models${isOwnerView ? ` • Cost: ${fmtCurrency(inInvOrigCost)}` : ''}${depDueCount > 0 ? ` • <span style="color:#fbbf24;">+${fmtNum(depDueCount)} deposited</span>` : ''}</div>
+      <div class="mini-kpi-sub">${fmtNum(inInvModelCount)} models • Cost: ${fmtCurrency(inInvOrigCost)}${depDueCount > 0 ? ` • <span style="color:#fbbf24;">+${fmtNum(depDueCount)} deposited</span>` : ''}</div>
     </div>
     <div class="mini-kpi">
       <div class="mini-kpi-top">
         <span class="mini-kpi-label">POSSIBLE INCOME IF SOLD</span>
         <span class="mini-kpi-val" style="color:var(--green);">${fmtCurrency(inInvResaleCash)}</span>
       </div>
-      <div class="mini-kpi-sub">Cash resale${inInvSrpTotal > 0 ? ` • Repo SRP: ${fmtCurrency(inInvSrpTotal)}` : ''}${isOwnerView && inInvCount > 0 ? ` • vs Cost: ${netSign}${fmtCurrency(Math.abs(inInvGainLoss))}` : ''}</div>
+      <div class="mini-kpi-sub">Cash resale${inInvSrpTotal > 0 ? ` • Repo SRP: ${fmtCurrency(inInvSrpTotal)}` : ''}${inInvCount > 0 ? ` • vs Cost: ${netSign}${fmtCurrency(Math.abs(inInvGainLoss))}` : ''}</div>
     </div>
   `;
 }
@@ -19354,12 +23235,17 @@ function renderRepoUnitDetailModal(groupKey) {
       : `<div style="width:48px;height:48px;border-radius:8px;overflow:hidden;border:1px solid var(--border-soft);">${renderAppRepoBrandThumb(first.brand, true)}</div>`;
   }
   if (incEl) {
-    incEl.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-        <span><strong style="color:#4ade80;">Possible Income if Sold: ${fmtCurrency(possibleCash)}</strong> <span class="small muted">(${activeSellable.length} active ${activeSellable.length === 1 ? 'unit' : 'units'} @ Cash Resale)</span></span>
-        <span class="small" style="color:var(--gold-bright);">Installment Repo SRP Total: <strong>${fmtCurrency(possibleSrp)}</strong></span>
-      </div>
-    `;
+    incEl.classList.toggle('hidden', !isOwnerView);
+    if (isOwnerView) {
+      incEl.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span><strong style="color:#4ade80;">Possible Income if Sold: ${fmtCurrency(possibleCash)}</strong> <span class="small muted">(${activeSellable.length} active ${activeSellable.length === 1 ? 'unit' : 'units'} @ Cash Resale)</span></span>
+          <span class="small" style="color:var(--gold-bright);">Installment Repo SRP Total: <strong>${fmtCurrency(possibleSrp)}</strong></span>
+        </div>
+      `;
+    } else {
+      incEl.innerHTML = '';
+    }
   }
 
   bodyEl.innerHTML = matchingUnits.map((r) => {
@@ -19393,7 +23279,7 @@ function renderRepoUnitDetailModal(groupKey) {
         <div class="repo-detail-metrics">
           <span>New SRP: <strong>${r.currentNewSrp > 0 ? fmtCurrency(r.currentNewSrp) : '—'}</strong></span>
           <span>Suggested Repo SRP: <strong style="color:var(--green);">${fmtCurrency(r.suggestedSrp)}</strong></span>
-          <span>Cash / Income if Sold: <strong style="color:var(--gold-bright);">${fmtCurrency(r.cashPrice)}</strong></span>
+          <span>${isOwnerView ? 'Cash / Income if Sold:' : 'Cash Price:'} <strong style="color:var(--gold-bright);">${fmtCurrency(r.cashPrice)}</strong></span>
           ${isOwnerView ? `<span>Web AB Amt: <strong>${fmtCurrency(r.amount)}</strong></span>` : ''}
           ${isOwnerView ? `<span style="text-decoration:line-through;">Old Rule: ${fmtCurrency(r.oldPrice)}</span>` : ''}
           ${isOwnerView ? `<span class="repo-modal-amort-btn" data-ov-key="${r.amortOvKey}" data-cur-amort="${r.ciAmort}" data-label="${r.cleanModel.replace(/"/g, '&quot;')}" style="cursor:pointer;text-decoration:underline dotted;color:#93c5fd;" title="Click to reconcile 1-month CI Amortization">Amort (CI Ded.): <strong>${fmtCurrency(r.ciAmort)}</strong> (${r.amortSource})</span>` : ''}
@@ -19533,7 +23419,7 @@ function renderRepoCardHtml(g, visibleBranches, isOwnerView) {
         <span>Repo SRP: <strong style="color:var(--gold-bright);">${srpLabel}</strong></span>
         <span>Cash: <strong style="color:var(--text);">${cashLabel}</strong></span>
       </div>
-      <div class="repo-card-income-row">${incomeLabel}</div>
+      ${isOwnerView ? `<div class="repo-card-income-row">${incomeLabel}</div>` : ''}
       <div class="repo-card-actions">
         ${statusTag}
         <button type="button" class="secondary repo-card-terms-btn" data-group-key="${g.groupKey.replace(/"/g, '&quot;')}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:var(--gold);color:var(--gold-bright);" title="View installment terms">📲 Terms</button>
@@ -19550,6 +23436,7 @@ function renderRepoBrandGrid({
   depRows,
   searchQ,
   viewMode,
+  statusFilter = 'ACTIVE_VIEW',
   isOwnerView,
   photoMap,
   branchNames,
@@ -19564,33 +23451,44 @@ function renderRepoBrandGrid({
   }
   grid.classList.remove('hidden');
 
-  const hasCards = modelCards.length > 0 || depRows.length > 0;
+  const isDepOnly = statusFilter === 'DEPOSITED_REPO';
+  const shownCards = isDepOnly ? [] : modelCards;
+  const hasCards = shownCards.length > 0 || depRows.length > 0;
   if (!hasCards) {
-    grid.innerHTML = '<div class="muted small">No repo units match this filter. Switch status filter to "All Statuses" to see Sold/Damaged history.</div>';
+    grid.innerHTML = '<div class="muted small">No repo units match this filter. Switch status filter to "All repos" to see Sold/Damaged history.</div>';
     return;
   }
 
-  if (viewMode === 'flat') {
+  if (viewMode === 'flat' || isDepOnly) {
     const depIncome = depRows.reduce((s, d) => s + (Number(d.cashPrice) || 0), 0);
-    grid.innerHTML = `
-      <div class="brand-group expanded">
-        <div class="brand-tile" style="cursor:default;">
-          <span class="brand-tile-name">REPO PRODUCT CARDS (${modelCards.length})</span>
-        </div>
-        ${modelCards.map((g) => renderRepoCardHtml(g, visibleBranches, isOwnerView)).join('') || '<div class="muted small">No active repo product cards for this filter.</div>'}
-      </div>
-      ${depRows.length ? `
-        <div class="brand-group expanded" style="margin-top:10px;border-color:rgba(245,158,11,0.45);">
+    grid.innerHTML = isDepOnly
+      ? `
+        <div class="brand-group expanded" style="border-color:rgba(245,158,11,0.45);">
           <div class="brand-tile" style="cursor:default;--brand-accent:#f59e0b;--brand-bg:#2d1f0e;">
             <span class="brand-tile-name" style="color:#fbbf24;">⏳ DEPOSITED — SUBJECT FOR REPO (${depRows.length})</span>
-            <span class="repo-tile-income">If Sold: ${fmtCurrency(depIncome)}</span>
+            ${isOwnerView && depIncome > 0 ? `<span class="repo-tile-income">If Sold: ${fmtCurrency(depIncome)}</span>` : ''}
           </div>
           ${renderDepositedInvCardsHtml(depRows)}
-        </div>` : ''}
-    `;
+        </div>`
+      : `
+        <div class="brand-group expanded">
+          <div class="brand-tile" style="cursor:default;">
+            <span class="brand-tile-name">REPO PRODUCT CARDS (${shownCards.length})</span>
+          </div>
+          ${shownCards.map((g) => renderRepoCardHtml(g, visibleBranches, isOwnerView)).join('') || '<div class="muted small">No active repo product cards for this filter.</div>'}
+        </div>
+        ${depRows.length ? `
+          <div class="brand-group expanded" style="margin-top:10px;border-color:rgba(245,158,11,0.45);">
+            <div class="brand-tile" style="cursor:default;--brand-accent:#f59e0b;--brand-bg:#2d1f0e;">
+              <span class="brand-tile-name" style="color:#fbbf24;">⏳ DEPOSITED — SUBJECT FOR REPO (${depRows.length})</span>
+              ${isOwnerView && depIncome > 0 ? `<span class="repo-tile-income">If Sold: ${fmtCurrency(depIncome)}</span>` : ''}
+            </div>
+            ${renderDepositedInvCardsHtml(depRows)}
+          </div>` : ''}
+      `;
   } else {
     const byBrand = new Map();
-    for (const card of modelCards) {
+    for (const card of shownCards) {
       const b = card.brand || 'Other';
       if (!byBrand.has(b)) byBrand.set(b, []);
       byBrand.get(b).push(card);
@@ -19611,13 +23509,17 @@ function renderRepoBrandGrid({
       const brandIncome = list.reduce((s, x) => s + x.possibleIncomeCash, 0);
       const isExpanded = state.expandedRepoBrands.has(brand) || Boolean(searchQ);
       const theme = INVENTORY_BRAND_THEMES[brand.toLowerCase()] || { label: brand, accent: '#e7c55f', bg: '#252c35', style: '' };
+      const brandQrControl = unitTotal > 0
+        ? `<button type="button" class="secondary brand-qr-btn repo-brand-qr-btn" data-repo-qr-brand="${brand}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;" onclick="event.stopPropagation()" title="Print QR stickers for all ${brand} repo units">🏷️ QR</button>`
+        : '';
       return `
         <div class="brand-group ${isExpanded ? 'expanded' : ''}">
           <button type="button" class="brand-tile repo-brand-tile" data-repo-brand="${brand}" style="--brand-accent:${theme.accent};--brand-bg:${theme.bg};">
             <span class="brand-tile-name" style="${theme.style}">${theme.label}</span>
             <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;">
+              ${brandQrControl}
               <span class="brand-tile-meta">${fmtNum(list.length)} ${list.length === 1 ? 'model' : 'models'} • ${fmtNum(unitTotal)} ${unitTotal === 1 ? 'unit' : 'units'} ${isExpanded ? '▲' : '▼'}</span>
-              ${brandIncome > 0 ? `<span class="repo-tile-income">If Sold: ${fmtCurrency(brandIncome)}</span>` : ''}
+              ${isOwnerView && brandIncome > 0 ? `<span class="repo-tile-income">If Sold: ${fmtCurrency(brandIncome)}</span>` : ''}
             </span>
           </button>
           ${isExpanded ? list.map((g) => renderRepoCardHtml(g, visibleBranches, isOwnerView)).join('') : ''}
@@ -19629,7 +23531,7 @@ function renderRepoBrandGrid({
           <span class="brand-tile-name" style="color:#fbbf24;">⏳ DEPOSITED — SUBJECT FOR REPO</span>
           <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;">
             <span class="brand-tile-meta" style="color:#fde68a;">${fmtNum(depRows.length)} ${depRows.length === 1 ? 'unit' : 'units'} ${depExpanded ? '▲' : '▼'}</span>
-            ${depIncome > 0 ? `<span class="repo-tile-income">If Sold: ${fmtCurrency(depIncome)}</span>` : ''}
+            ${isOwnerView && depIncome > 0 ? `<span class="repo-tile-income">If Sold: ${fmtCurrency(depIncome)}</span>` : ''}
           </span>
         </button>
         ${depExpanded ? renderDepositedInvCardsHtml(depRows) : ''}
@@ -19642,7 +23544,15 @@ function renderRepoBrandGrid({
         if (!b) return;
         if (state.expandedRepoBrands.has(b)) state.expandedRepoBrands.delete(b);
         else state.expandedRepoBrands.add(b);
-        renderRepoBrandGrid({ modelCards, visibleBranches, depRows, searchQ, viewMode, isOwnerView, photoMap, branchNames });
+        renderRepoBrandGrid({ modelCards, visibleBranches, depRows, searchQ, viewMode, statusFilter, isOwnerView, photoMap, branchNames });
+      });
+    });
+
+    grid.querySelectorAll('.repo-brand-qr-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const br = btn.dataset.repoQrBrand || '';
+        window.ABQrInventory?.openQrStickerModal('repo', { focusBrand: br });
       });
     });
   }
@@ -19801,19 +23711,49 @@ async function renderRepoPricingTool() {
   lastRepoStatusSummary = { inInv: inInvRows.length, damaged: damagedRows.length, sold: soldRows.length, untagged: untaggedInScope.length, untaggedInScope };
 
   if (markBtn) {
-    markBtn.textContent = untaggedInScope.length > 0 ? `✅ Mark Rest as Sold (${untaggedInScope.length})` : '✅ All Tagged';
+    markBtn.textContent = untaggedInScope.length > 0 ? `✅ Mark Rest Sold (${untaggedInScope.length})` : '✅ All Tagged';
     markBtn.disabled = untaggedInScope.length === 0;
+    markBtn.classList.toggle('hidden', untaggedInScope.length === 0);
   }
+
+  // Populate dynamic RAM/ROM filter options matching Brand New Inventory
+  const repoRamEl = document.getElementById('repoRamRom');
+  const repoPriceRangeEl = document.getElementById('repoPriceRange');
+  const repoSortBtn = document.getElementById('repoPriceSortBtn');
+  if (repoSortBtn) repoSortBtn.textContent = state.repoPriceSort === 'desc' ? 'Price ↓' : 'Price ↑';
+  if (repoRamEl) {
+    const specs = new Set();
+    for (const r of inScopeRows) {
+      const rr = extractRamRom(r.cleanModel || r.item);
+      if (rr) specs.add(rr);
+    }
+    const prevRr = repoRamEl.value || 'ALL';
+    const sortedSpecs = Array.from(specs).sort((a, b) => (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0) || a.localeCompare(b));
+    repoRamEl.innerHTML = '<option value="ALL">All RAM/ROM</option>' + sortedSpecs.map((s) => `<option value="${s}">${s}</option>`).join('');
+    repoRamEl.value = sortedSpecs.includes(prevRr) ? prevRr : 'ALL';
+  }
+  const priceRangeVal = repoPriceRangeEl?.value || 'ALL';
+  const ramRomVal = repoRamEl?.value || 'ALL';
+  const sortDir = state.repoPriceSort === 'desc' ? -1 : 1;
 
   const filtered = inScopeRows
     .filter((r) => {
+      if (statusFilter === 'DEPOSITED_REPO') return false;
       if (statusFilter === 'ACTIVE_VIEW' && r.lifecycleStatus !== 'in_inventory' && r.lifecycleStatus !== 'untagged') return false;
       if (statusFilter === 'IN_INVENTORY' && r.lifecycleStatus !== 'in_inventory') return false;
       if (statusFilter === 'UNREVIEWED' && r.lifecycleStatus !== 'untagged') return false;
       if (statusFilter === 'DAMAGED' && r.lifecycleStatus !== 'damaged') return false;
       if (statusFilter === 'SOLD' && r.lifecycleStatus !== 'sold') return false;
+      if (priceRangeVal !== 'ALL') {
+        const [lo, hi] = priceRangeVal.split('-').map(Number);
+        const p = Number(r.suggestedSrp || r.cashPrice) || 0;
+        if (p < lo || p > hi) return false;
+      }
+      if (ramRomVal !== 'ALL') {
+        if (extractRamRom(r.cleanModel || r.item) !== ramRomVal) return false;
+      }
       if (searchQ) {
-        const hay = `${r.item || ''} ${r.account_no || ''} ${r.customer_name || ''} ${r.repo_date || ''}`.toLowerCase();
+        const hay = `${r.cleanModel || ''} ${r.item || ''} ${r.account_no || ''} ${r.customer_name || ''} ${r.repo_date || ''}`.toLowerCase();
         if (!hay.includes(searchQ)) return false;
       }
       return true;
@@ -19821,7 +23761,10 @@ async function renderRepoPricingTool() {
     .sort((a, b) => {
       const oa = REPO_STATUS_META[a.lifecycleStatus]?.sortOrder ?? 9;
       const ob = REPO_STATUS_META[b.lifecycleStatus]?.sortOrder ?? 9;
-      return oa - ob || String(b.repo_date || '').localeCompare(String(a.repo_date || ''));
+      if (oa !== ob) return oa - ob;
+      const pa = Number(a.suggestedSrp || a.cashPrice) || 0;
+      const pb = Number(b.suggestedSrp || b.cashPrice) || 0;
+      return sortDir * (pa - pb) || String(b.repo_date || '').localeCompare(String(a.repo_date || ''));
     });
 
   lastRepoPricingRows = filtered;
@@ -19867,9 +23810,9 @@ async function renderRepoPricingTool() {
       ${untaggedInScope.length > 0 ? `<button type="button" class="repo-summary-chip${statusFilter === 'UNREVIEWED' ? ' active' : ''}" data-repo-filter="UNREVIEWED" style="color:var(--gold-bright) !important;">🆕 Review: ${fmtNum(untaggedInScope.length)}</button>` : ''}
       <button type="button" class="repo-summary-chip${statusFilter === 'DAMAGED' ? ' active' : ''}" data-repo-filter="DAMAGED" style="color:#f87171 !important;">⚠️ Damaged: ${fmtNum(damagedRows.length)}${isOwnerView && damagedOrigCost > 0 ? ` (${fmtCurrency(damagedOrigCost)})` : ''}</button>
       <button type="button" class="repo-summary-chip${statusFilter === 'SOLD' ? ' active' : ''}" data-repo-filter="SOLD" style="color:#cbd5e1 !important;">✅ Sold: ${fmtNum(soldRows.length)}</button>
-      ${depStat.totalCount > 0 ? `<button type="button" class="repo-summary-chip" id="repoDepScrollChip" style="color:#fbbf24 !important;border-color:rgba(245,158,11,0.45) !important;">⏳ ${fmtNum(depStat.dueCount)} Deposited Due / ${fmtNum(depStat.totalCount)}</button>` : ''}
+      ${depStat.totalCount > 0 ? `<button type="button" class="repo-summary-chip${statusFilter === 'DEPOSITED_REPO' ? ' active' : ''}" id="repoDepScrollChip" style="color:#fbbf24 !important;border-color:rgba(245,158,11,0.45) !important;">⏳ ${fmtNum(depStat.dueCount)} Deposited Due / ${fmtNum(depStat.totalCount)}</button>` : ''}
       ${isOwnerView ? `<span class="small muted">CI Amort Ded.: <strong style="color:var(--text);">${fmtCurrency(totalCiAmort)}</strong></span>` : ''}
-      <span class="repo-income-chip">💰 Possible Income: ${fmtCurrency(inInvResaleCash)}</span>
+      ${isOwnerView ? `<span class="repo-income-chip">💰 Possible Income: ${fmtCurrency(inInvResaleCash)}</span>` : ''}
     `;
     sumEl.querySelectorAll('.repo-summary-chip[data-repo-filter]').forEach((chip) => {
       chip.addEventListener('click', () => {
@@ -19896,7 +23839,13 @@ async function renderRepoPricingTool() {
   document.getElementById('repoTableWrap')?.classList.toggle('hidden', viewMode !== 'table');
   document.getElementById('repoDepositedSection')?.classList.toggle('hidden', viewMode !== 'table');
 
-  const modelCards = buildRepoGroupedCards(filtered, photoMap);
+  const modelCards = buildRepoGroupedCards(filtered, photoMap).sort((a, b) => {
+    const ba = a.brand.localeCompare(b.brand);
+    if (viewMode === 'brands' && ba !== 0) return ba;
+    const pa = Number.isFinite(a.minSrp) ? a.minSrp : 0;
+    const pb = Number.isFinite(b.minSrp) ? b.minSrp : 0;
+    return sortDir * (pa - pb) || ba || a.displayModel.localeCompare(b.displayModel);
+  });
   lastRepoModalContext = { inScopeRows, groupKey: lastRepoModalContext.groupKey, branchNames, isOwnerView, photoMap };
   const activeModal = document.getElementById('repoUnitDetailModal');
   if (activeModal && !activeModal.classList.contains('hidden') && lastRepoModalContext.groupKey) {
@@ -19909,6 +23858,7 @@ async function renderRepoPricingTool() {
     depRows: depStat.filteredDeps || [],
     searchQ,
     viewMode,
+    statusFilter,
     isOwnerView,
     photoMap,
     branchNames,
@@ -20084,6 +24034,12 @@ document.getElementById('markRestSoldBtn')?.addEventListener('click', () => {
 });
 
 document.getElementById('repoViewMode')?.addEventListener('change', renderRepoPricingTool);
+document.getElementById('repoPriceRange')?.addEventListener('change', renderRepoPricingTool);
+document.getElementById('repoRamRom')?.addEventListener('change', renderRepoPricingTool);
+document.getElementById('repoPriceSortBtn')?.addEventListener('click', () => {
+  state.repoPriceSort = state.repoPriceSort === 'desc' ? 'asc' : 'desc';
+  renderRepoPricingTool();
+});
 document.getElementById('repoReportDate')?.addEventListener('change', (e) => {
   const invDate = document.getElementById('inventoryReportDate');
   if (invDate && e.target.value) invDate.value = e.target.value;
@@ -20650,6 +24606,7 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
   const modal = document.getElementById('salesDrilldownModal');
   if (kind !== 'fpd_list' && kind !== 'repo_loss' && (!sd || !modal)) return;
   if (!modal) return;
+  state._lastSalesDrillArgs = { kind, branchId, label, periodFilter, modeOverride, sdOverride };
   const bNames = { 'br-bonifacio': 'Bonifacio', 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', ALL: 'All Branches' };
   const branchLabel = bNames[branchId] || branchId;
   const matchBranch = (bid) => branchId === 'ALL' || bid === branchId;
@@ -20806,19 +24763,21 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
     formulaEl.innerHTML = `<strong>Accrual Formula:</strong> Proportional overlap across active non-canceled term days: <code>((Monthly × Term − Principal) ÷ Term) × (Overlap Days ÷ 30)</code> = <strong>${fmtCurrency(sAcc)}</strong>.`;
   } else if (kind === 'expenses') {
     const exps = (sd.finance?.recentExpenses || []).filter((e) => matchBranch(e.branch_id));
+    const lookup = state.finReceiptLookup || getBirExpenseReceiptLookupForRange(branchId === 'ALL' ? '' : branchId, sd.start, sd.end);
     let sAmt = 0;
-    thead.innerHTML = '<tr><th>Date</th><th>Branch</th><th>Expense Type</th><th>Particular</th><th>Amount</th></tr>';
+    thead.innerHTML = '<tr><th>Date</th><th>Branch</th><th>Smart Category / Raw</th><th>Particular</th><th>Amount</th><th>Receipt</th></tr>';
     tbody.innerHTML =
       (exps.length
         ? exps
             .map((e) => {
               const a = Number(e.amount) || 0;
               sAmt += a;
-              return `<tr><td>${e.expense_date}</td><td>${e.branch_name || bNames[e.branch_id] || ''}</td><td>${e.expense_type}</td><td>${e.particular || ''}</td><td style="color:var(--danger);"><strong>${fmtCurrency(a)}</strong></td></tr>`;
+              const smartCat = window.ABMathCore?.classifySmartExpenseCategory ? window.ABMathCore.classifySmartExpenseCategory(e) : e.expense_type;
+              return `<tr><td>${escBirHtml(e.expense_date)}</td><td>${escBirHtml(e.branch_name || bNames[e.branch_id] || '')}</td><td><strong>${escBirHtml(smartCat)}</strong><div class="small muted">${escBirHtml(e.expense_type)}</div></td><td>${escBirHtml(e.particular || '')}</td><td style="color:var(--danger);"><strong>${fmtCurrency(a)}</strong></td><td>${renderExpenseReceiptActionHtml(e, lookup)}</td></tr>`;
             })
             .join('')
-        : '<tr><td colspan="5" class="muted">No expenses synced in this date range.</td></tr>') +
-      `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="4">TOTAL (${exps.length} entries)</td><td style="color:var(--danger);">${fmtCurrency(sAmt)}</td></tr>`;
+        : '<tr><td colspan="6" class="muted">No expenses synced in this date range.</td></tr>') +
+      `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="4">TOTAL (${exps.length} entries)</td><td style="color:var(--danger);">${fmtCurrency(sAmt)}</td><td></td></tr>`;
     formulaEl.innerHTML = `<strong>Formula:</strong> Sum of branch operating expenses synced from AB Web for ${sd.start} → ${sd.end} = <strong>${fmtCurrency(sAmt)}</strong> (deducted once in Consolidated P&L).`;
   } else if (kind === 'opening_allowance') {
     const pds = (sd.receivables?.pastDues || []).filter((pd) => matchBranch(pd.branch_id));
@@ -20902,23 +24861,33 @@ function openSalesDrilldown(kind, branchId, label, periodFilter = '', modeOverri
     formulaEl.innerHTML = `<strong>Formula:</strong> True Cash-Basis Financing Income = AB Web Interest (<code>${fmtCurrency(sInt)}</code>) + Penalties (<code>${fmtCurrency(sPen)}</code>) − Hidden 2.5% Rebate Principal Loss (<code>${fmtCurrency(sPrinLoss)}</code>) = <strong>${fmtCurrency(sFin)}</strong>.`;
   } else if (kind === 'expense_category') {
     const cat = String(modeOverride || '').trim();
-    const exps = (sd.finance?.recentExpenses || []).filter(
-      (e) => matchBranch(e.branch_id) && (!cat || (String(e.expense_type || 'General').trim() || 'General') === cat)
-    );
+    const isSmart = state.finExpGroupMode !== 'raw';
+    const exps = (sd.finance?.recentExpenses || []).filter((e) => {
+      if (!matchBranch(e.branch_id)) return false;
+      if (!cat) return true;
+      const eCat = isSmart && window.ABMathCore?.classifySmartExpenseCategory
+        ? window.ABMathCore.classifySmartExpenseCategory(e)
+        : (String(e.expense_type || 'General').trim() || 'General');
+      return eCat === cat;
+    });
+    const lookup = state.finReceiptLookup || getBirExpenseReceiptLookupForRange(branchId === 'ALL' ? '' : branchId, sd.start, sd.end);
     let sAmt = 0;
-    thead.innerHTML = '<tr><th>Date</th><th>Branch</th><th>Category</th><th>Particular / Note</th><th>Amount</th></tr>';
+    let rCount = 0;
+    thead.innerHTML = '<tr><th>Date</th><th>Branch</th><th>Raw Web AB Type</th><th>Particular / Note</th><th>Amount</th><th>Receipt</th></tr>';
     tbody.innerHTML =
       (exps.length
         ? exps
             .map((e) => {
               const a = Number(e.amount) || 0;
               sAmt += a;
-              return `<tr><td>${e.expense_date}</td><td>${e.branch_name || bNames[e.branch_id] || ''}</td><td>${e.expense_type || ''}</td><td>${e.particular || ''}</td><td style="color:var(--danger);"><strong>${fmtCurrency(a)}</strong></td></tr>`;
+              const rec = window.ABMathCore?.matchExpenseReceipt ? window.ABMathCore.matchExpenseReceipt(e, lookup) : null;
+              if (rec && (rec.photoImgId || rec.photoRef)) rCount++;
+              return `<tr><td>${escBirHtml(e.expense_date)}</td><td>${escBirHtml(e.branch_name || bNames[e.branch_id] || '')}</td><td>${escBirHtml(e.expense_type || '')}</td><td>${escBirHtml(e.particular || '')}</td><td style="color:var(--danger);"><strong>${fmtCurrency(a)}</strong></td><td>${renderExpenseReceiptActionHtml(e, lookup)}</td></tr>`;
             })
             .join('')
-        : '<tr><td colspan="5" class="muted">No vouchers found for this expense category.</td></tr>') +
-      `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="4">TOTAL (${exps.length} vouchers)</td><td style="color:var(--danger);">${fmtCurrency(sAmt)}</td></tr>`;
-    formulaEl.innerHTML = `<strong>Category Audit:</strong> All <strong>${cat || 'General'}</strong> expense vouchers (${exps.length}) for ${sd.start} → ${sd.end} totaling <strong>${fmtCurrency(sAmt)}</strong>.`;
+        : '<tr><td colspan="6" class="muted">No vouchers found for this expense category.</td></tr>') +
+      `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="4">TOTAL (${exps.length} vouchers • ${rCount} receipts)</td><td style="color:var(--danger);">${fmtCurrency(sAmt)}</td><td></td></tr>`;
+    formulaEl.innerHTML = `<strong>Category Audit (${isSmart ? 'Smart Group' : 'Raw Web AB'}):</strong> All <strong>${escBirHtml(cat || 'General')}</strong> expense vouchers (${exps.length}) for ${sd.start} → ${sd.end} totaling <strong>${fmtCurrency(sAmt)}</strong> (${rCount}/${exps.length} have receipts uploaded).`;
   } else if (kind === 'fpd_list') {
     const health = state.lastRecHealth || (state.receivables ? computeReceivablesHealthMetrics(state.receivables) : null);
     const accts = (health?.fpdAccounts || []).filter((a) => matchBranch(a.branch_id)).sort((a, b) => b.days_due - a.days_due);
@@ -21478,6 +25447,21 @@ setInterval(() => {
 }, 30000);
 document.getElementById('refreshFinanceBtn').addEventListener('click', loadFinance);
 document.getElementById('finBranchFilter')?.addEventListener('change', loadFinance);
+document.querySelectorAll('#finExpGroupModeTabs .pos-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.finExpGroupMode = btn.dataset.expgrp === 'raw' ? 'raw' : 'smart';
+    document.querySelectorAll('#finExpGroupModeTabs .pos-pill').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+    });
+    renderFinanceExpensePanels();
+  });
+});
+document.getElementById('finExpFilterSelect')?.addEventListener('change', renderFinanceExpensePanels);
+document.getElementById('finExpSearchInput')?.addEventListener('input', renderFinanceExpensePanels);
+document.getElementById('finAddExpReceiptBtn')?.addEventListener('click', () => {
+  const bVal = document.getElementById('finBranchFilter')?.value || document.getElementById('globalBranch')?.value || 'br-molave';
+  openBirEntryModal({ kind: 'disb', date: todayStr, branchId: bVal, category: 'Repairs & Misc' });
+});
 document.getElementById('refreshActivityBtn').addEventListener('click', loadActivity);
 function shiftActivityDates(deltaDays) {
   const startEl = document.getElementById('actStart');
@@ -22713,8 +26697,8 @@ function applyRolePermissions() {
     }
   }
 
-  // For Cashier, place the Date Selector & PDF icon right beside the "INVENTORY" header
-  const datePdfWrap = document.querySelector('.inv-date-pdf-wrap');
+  // For Cashier, place the Date Selector & PDF icon right beside the "INVENTORY" & "REPO UNITS" headers
+  const datePdfWrap = document.getElementById('invDatePdfWrap') || document.querySelector('.inv-date-pdf-wrap');
   const cashierHeaderActions = document.getElementById('cashierHeaderActions');
   const invFilterBar = document.getElementById('invFilterBar');
   if (datePdfWrap && cashierHeaderActions && invFilterBar) {
@@ -22726,17 +26710,32 @@ function applyRolePermissions() {
       invFilterBar.appendChild(datePdfWrap);
     }
   }
+  const repoDatePdfWrap = document.getElementById('repoDatePdfWrap');
+  const cashierRepoHeaderActions = document.getElementById('cashierRepoHeaderActions');
+  const repoFilterBar = document.getElementById('repoFilterBar');
+  if (repoDatePdfWrap && cashierRepoHeaderActions && repoFilterBar) {
+    if (role === 'CASHIER') {
+      cashierRepoHeaderActions.appendChild(repoDatePdfWrap);
+    } else {
+      repoFilterBar.appendChild(repoDatePdfWrap);
+    }
+  }
   syncInventoryToolHeaderState();
 
-  // Restrict available tabs by role (Cashiers get Inventory + dedicated branch-scoped Repo Units tab)
+  // Restrict available tabs by role (Cashiers get Inventory, Repo Units, Monday Stockswap & BIR OR/Books upload)
   const allowedTabs =
     role === 'CASHIER'
-      ? ['inventory', 'repos']
+      ? ['inventory', 'repos', 'stockswap', 'birBooks']
       : role === 'CI'
         ? ['quotas', 'catalogs']
         : role === 'AUDITOR'
           ? ['quotas']
-          : ['inventory', 'sales', 'cashflow', 'activity', 'finance', 'receivables', 'quotas', 'catalogs', 'websiteStock', 'staffPins'];
+          : ['inventory', 'sales', 'cashflow', 'activity', 'finance', 'birBooks', 'receivables', 'quotas', 'catalogs', 'websiteStock', 'staffPins'];
+
+  if (role === 'CASHIER' || role === 'ADMIN') {
+    syncCashierStockSwapShortcutBtn();
+    loadStockSwapRequests(false).catch(() => {});
+  }
 
   document.querySelectorAll('.tab[data-tab], .mnav-btn[data-tab], .cashier-switch-btn[data-tab]').forEach((btn) => {
     const t = btn.dataset.tab;
@@ -22772,6 +26771,19 @@ function applyRolePermissions() {
     });
   }
 
+  const b30kBrWrap = document.getElementById('b30kBranchWrap');
+  const b30kBrSel = document.getElementById('b30kBranchSel');
+  if (b30kBrSel) {
+    if (!isAdmin && role !== 'AUDITOR' && branchId) {
+      b30kBrSel.value = branchId;
+      b30kBrSel.disabled = true;
+      b30kBrWrap?.classList.add('hidden');
+    } else {
+      b30kBrSel.disabled = false;
+      b30kBrWrap?.classList.remove('hidden');
+    }
+  }
+
   if (!allowedTabs.includes(state.activeTab)) {
     switchTab(allowedTabs[0]);
   }
@@ -22782,17 +26794,29 @@ let eventSource = null;
 // SSE live updates (only refresh active tab when actual changes occur)
 function connectEvents() {
   if (IS_STATIC_GH) {
-    const pullLatestStatic = async (forceBundle = false) => {
+    const pullLatestStatic = async (forceBundle = false, { forceInventoryIfStale = false } = {}) => {
       try {
         const prevBaseTs = ghBundleCache?._baseSyncedAt || ghBundleCache?.syncedAt || '';
-        const shouldReloadBundle = forceBundle || !ghBundleCache || (Date.now() - ghBundleFetchedAt > 300000);
+        const shouldReloadBundle = forceBundle || !ghBundleCache || (Date.now() - ghBundleFetchedAt > 90000);
         let b;
+        let invChanged = false;
+        let delivChanged = false;
         if (shouldReloadBundle) {
-          b = await getGhBundle(true);
+          b = await getGhBundle(true, { forceWorker: Boolean(forceBundle) });
         } else {
           b = ghBundleCache;
-          const live = await fetchWorkerLiveCashflow(false).catch(() => null);
+          const forceInvNow = Boolean(forceInventoryIfStale && (!workerInvFetchedAt || Date.now() - workerInvFetchedAt > 6000));
+          const [live, invLive] = await Promise.all([
+            fetchWorkerLiveCashflow(false).catch(() => null),
+            fetchWorkerLiveInventory(forceInvNow).catch(() => null),
+          ]);
           if (live) applyWorkerLiveToBundle(b, live);
+          if (invLive && b) {
+            await ensureGhChunk(b, 'inventory').catch(() => {});
+            const invRes = applyWorkerInventoryToBundle(b, invLive);
+            invChanged = Boolean(invRes?.changed);
+            delivChanged = Boolean(invRes?.deliveriesChanged);
+          }
         }
         updateSyncPill({
           running: false,
@@ -22819,17 +26843,34 @@ function connectEvents() {
           }).catch(() => {});
         }
         const curBaseTs = b?._baseSyncedAt || b?.syncedAt || '';
-        if ((curBaseTs && prevBaseTs && curBaseTs !== prevBaseTs) || followupsChanged) {
+        const baseChanged = Boolean(curBaseTs && prevBaseTs && curBaseTs !== prevBaseTs);
+        if (baseChanged || followupsChanged || invChanged || delivChanged) {
           state.salesFullCache = null;
-          state._invLoadedAt = 0;
-          state._quotasLoadedAt = 0;
-          state._recLoadedAt = 0;
           state._catalogCache = null;
-          if (b) {
-            b._forceReloadChunks = true;
-            b._forceChunkSet = new Set(['inventory', 'movements', 'transactions', 'expenses', 'history-installments']);
+          if (baseChanged) {
+            state._invLoadedAt = 0;
+            state._quotasLoadedAt = 0;
+            state._recLoadedAt = 0;
+            if (b) {
+              b._forceReloadChunks = true;
+              b._forceChunkSet = new Set(['inventory', 'movements', 'transactions', 'expenses', 'history-installments']);
+            }
           }
-          await refreshActiveTab();
+          if (b?.inventory && (invChanged || baseChanged)) {
+            state.inventory = b.inventory;
+            state._invLoadedAt = Date.now();
+            populateSelects();
+          }
+          if (Array.isArray(b?.allDeliveries)) {
+            state.abDeliveries = b.allDeliveries;
+          }
+          renderAdminActionAlerts();
+          const editingOrder = Boolean(document.activeElement?.closest('#savedOrderInlineEditor, #pasteOrderBox'));
+          if (baseChanged || followupsChanged || !editingOrder) {
+            await refreshActiveTab();
+          } else if (state.activeTab === 'inventory' && typeof renderInventory === 'function') {
+            renderInventory();
+          }
         }
         if (state.userRole === 'ADMIN') syncAutoFolderBackupIfReady(false).catch(() => {});
       } catch {}
@@ -22839,8 +26880,8 @@ function connectEvents() {
     if (!state.ghVisListener) {
       state.ghVisListener = true;
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && Date.now() - workerLiveFetchedAt > 45000) {
-          pullLatestStatic(false);
+        if (!document.hidden && (Date.now() - workerInvFetchedAt > 6000 || Date.now() - workerLiveFetchedAt > 45000)) {
+          pullLatestStatic(false, { forceInventoryIfStale: true });
           flushOfflineSyncQueue().catch(() => {});
         }
       });
@@ -23561,6 +27602,3937 @@ document.getElementById('forceLiveSyncNowBtn')?.addEventListener('click', async 
     btn.textContent = '🔄 Force Live Sync Now';
   }
 });
+
+// =========================================================
+// POS SUPPLIER ORDER ENTRY + SYSTEM INPUT PNG / MESSENGER
+// =========================================================
+const POS_BRANCH_IDS = ['br-molave', 'br-tambulig', 'br-bonifacio'];
+const POS_BRANCH_NAMES = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+const POS_BRANCH_LABELS = { 'br-molave': 'MOLAVE', 'br-tambulig': 'TAMBULIG', 'br-bonifacio': 'BONIFACIO' };
+const POS_DRAFT_STORAGE_KEY = 'ab_pos_order_draft_v1';
+const POS_CUSTOM_HIST_KEY = 'ab_pos_custom_items_v1';
+const SYSINPUT_FORMAT_STORAGE_KEY = 'ab_sysinput_format_v1';
+
+const posOrderState = {
+  supplier: 'A&K',
+  distMode: 'single', // 'single' | 'distributed'
+  singleBranchId: 'br-molave',
+  selectedDistBranches: ['br-molave', 'br-tambulig', 'br-bonifacio'],
+  orderTitle: '',
+  activeOrderId: null,
+  previewFormat: null,
+  search: '',
+  productType: 'ALL', // 'ALL' | 'Cellphones' | 'Accessories'
+  brand: '',
+  mobilePane: 'catalog',
+  editingCostUid: null,
+  editingFocusSupplier: '',
+  cart: [],
+};
+
+const sysInputPreviewState = {
+  source: 'pos', // 'pos' | 'reorder'
+  orderId: '',
+  includeCost: true,
+  splitBySupplier: false,
+  showAbPicker: false,
+  distMode: 'single',
+  singleBranchId: 'br-molave',
+  selectedDistBranches: ['br-molave', 'br-tambulig', 'br-bonifacio'],
+  supplierLabel: 'A&K',
+  restoredStatusHtml: '',
+  items: [],
+};
+
+function escPosHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function fmtSheetMoney(n) {
+  return Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function loadCustomPosHistory() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(POS_CUSTOM_HIST_KEY) || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomPosHistoryEntry(entry) {
+  if (!entry || !entry.name) return;
+  const list = loadCustomPosHistory();
+  const key = String(entry.name).trim().toLowerCase();
+  const next = list.filter((x) => String(x.name || '').trim().toLowerCase() !== key);
+  next.unshift({
+    id: entry.id || `custom::${key.replace(/[^a-z0-9]+/g, '-')}`,
+    name: String(entry.name).trim(),
+    product_type: entry.product_type || 'Accessories',
+    base_price: Math.max(0, Number(entry.srp) || 0),
+    cost_ak: Math.max(0, Number(entry.costAk) || 0),
+    cost_online: Math.max(0, Number(entry.costOnline) || 0),
+    cost_ab: Math.max(0, Number(entry.costAb) || 0),
+    cost_price: Math.max(0, Number(entry.costWeb) || 0),
+    updatedAt: new Date().toISOString(),
+  });
+  try {
+    localStorage.setItem(POS_CUSTOM_HIST_KEY, JSON.stringify(next.slice(0, 120)));
+  } catch {}
+}
+
+function loadSysInputFormatStore() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SYSINPUT_FORMAT_STORAGE_KEY) || '{}');
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function getSavedFormatForOrder(orderId) {
+  const id = String(orderId || '').trim();
+  if (!id) return null;
+  const fromLocalOrd = getLocalSavedOrders().find((o) => o?.id === id)?.previewFormat;
+  if (fromLocalOrd && typeof fromLocalOrd === 'object') return fromLocalOrd;
+  const fromStateOrd = (state.savedOrders || []).find((o) => o?.id === id)?.previewFormat;
+  if (fromStateOrd && typeof fromStateOrd === 'object') return fromStateOrd;
+  const store = loadSysInputFormatStore();
+  return store[id] && typeof store[id] === 'object' ? store[id] : null;
+}
+
+function saveSysInputFormatEntry(key, fmt) {
+  const k = String(key || '').trim();
+  if (!k || !fmt || typeof fmt !== 'object') return;
+  try {
+    const store = loadSysInputFormatStore();
+    store[k] = fmt;
+    const keys = Object.keys(store);
+    if (keys.length > 80) {
+      keys
+        .sort((a, b) => String(store[b]?.savedAt || '').localeCompare(String(store[a]?.savedAt || '')))
+        .slice(80)
+        .forEach((oldKey) => { delete store[oldKey]; });
+    }
+    localStorage.setItem(SYSINPUT_FORMAT_STORAGE_KEY, JSON.stringify(store));
+  } catch {}
+}
+
+let remotePosOrdersMergedOnce = false;
+function scheduleRemotePosSavedOrdersMerge() {
+  if (!IS_STATIC_GH || remotePosOrdersMergedOnce || typeof fetchWorkerState !== 'function') return;
+  remotePosOrdersMergedOnce = true;
+  fetchWorkerState('pos_saved_orders', false)
+    .then((rem) => {
+      const remOrders = Array.isArray(rem?.orders) ? rem.orders : [];
+      if (!remOrders.length) return;
+      const local = getLocalSavedOrders();
+      const byId = new Map(local.map((o) => [o.id, o]));
+      let changed = false;
+      for (const r of remOrders) {
+        if (!r?.id) continue;
+        const cur = byId.get(r.id);
+        const remTs = String(r.updatedAt || '');
+        const curTs = String(cur?.updatedAt || '');
+        if (!cur || remTs > curTs || (!cur.previewFormat && r.previewFormat)) {
+          byId.set(r.id, !cur || remTs > curTs ? r : { ...cur, previewFormat: r.previewFormat });
+          changed = true;
+        }
+        if (r.previewFormat) saveSysInputFormatEntry(r.id, r.previewFormat);
+      }
+      if (!changed) return;
+      const merged = [...byId.values()].sort((a, b) =>
+        String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+      );
+      try {
+        localStorage.setItem('ab_purchase_orders_v1', JSON.stringify(merged));
+      } catch {}
+      state.savedOrders = merged.map((o) => ({ ...o, ...computeOrderSummaryMetrics(o.items, o.status) }));
+      if (typeof renderSavedOrdersPanel === 'function') renderSavedOrdersPanel();
+    })
+    .catch(() => {});
+}
+
+let sysInputCloudSyncTimer = null;
+function flushSysInputCloudSync() {
+  if (sysInputCloudSyncTimer) {
+    clearTimeout(sysInputCloudSyncTimer);
+    sysInputCloudSyncTimer = null;
+  }
+  if (!IS_STATIC_GH) return;
+  const targetOrderId = String(sysInputPreviewState.orderId || (sysInputPreviewState.source === 'pos' ? posOrderState.activeOrderId : '') || '').trim();
+  if (!targetOrderId || targetOrderId.startsWith('PO-AB-')) return;
+  syncPosSavedOrdersToCloud(getLocalSavedOrders()).catch(() => {});
+}
+
+function applySysInputRowOverridesToRows(targetRows, overrideItems) {
+  if (!Array.isArray(targetRows) || !Array.isArray(overrideItems)) return;
+  const byPidSup = new Map();
+  const byNameSup = new Map();
+  for (const it of overrideItems) {
+    const sup = String(it?.supplier || 'A&K').trim().toLowerCase();
+    const pid = String(it?.productId || '').trim();
+    const nm = String(it?.displayName || it?.displayModel || it?.model || '').trim().toLowerCase();
+    const ovr = {
+      previewUseAbMain: Boolean(it?.previewUseAbMain),
+      previewSrp: it?.previewSrp != null && Number(it.previewSrp) > 0 ? Number(it.previewSrp) : null,
+    };
+    if (pid) byPidSup.set(`${pid}::${sup}`, ovr);
+    if (nm) byNameSup.set(`${nm}::${sup}`, ovr);
+  }
+  for (const r of targetRows) {
+    const sup = String(r?.supplier || 'A&K').trim().toLowerCase();
+    const pid = String(r?.productId || '').trim();
+    const nm = String(r?.displayModel || r?.displayName || r?.model || '').trim().toLowerCase();
+    const ovr = (pid && byPidSup.get(`${pid}::${sup}`)) || (nm && byNameSup.get(`${nm}::${sup}`));
+    if (!ovr) continue;
+    // Preview overrides only: NEVER modify r.cost / r.unitCost / r.requestedCost / r.srp / r.webSrp
+    r.previewUseAbMain = ovr.previewUseAbMain;
+    r.previewSrp = ovr.previewSrp;
+  }
+}
+
+function persistSysInputPreviewFormat({ silentStatus = false, immediateCloud = false } = {}) {
+  const fmt = window.ABMathCore?.captureSysInputPreviewFormat?.(sysInputPreviewState);
+  if (!fmt) return null;
+  sysInputPreviewState.restoredStatusHtml = '';
+  const targetOrderId = String(
+    sysInputPreviewState.orderId || (sysInputPreviewState.source === 'pos' ? posOrderState.activeOrderId : '') || ''
+  ).trim();
+
+  if (targetOrderId) saveSysInputFormatEntry(targetOrderId, fmt);
+
+  if (sysInputPreviewState.source === 'pos' || (targetOrderId && targetOrderId === posOrderState.activeOrderId)) {
+    posOrderState.previewFormat = fmt;
+    applySysInputRowOverridesToRows(posOrderState.cart, sysInputPreviewState.items);
+    persistPosDraft();
+  }
+
+  if (targetOrderId) {
+    const isAbSeeded = targetOrderId.startsWith('PO-AB-');
+    const nowIso = new Date().toISOString();
+    const all = getLocalSavedOrders();
+    const idx = all.findIndex((o) => o?.id === targetOrderId);
+    if (idx >= 0) {
+      const updatedOrd = { ...all[idx], previewFormat: fmt };
+      if (!isAbSeeded) updatedOrd.updatedAt = nowIso;
+      if (Array.isArray(updatedOrd.items)) {
+        updatedOrd.items = updatedOrd.items.map((row) => ({ ...row }));
+        applySysInputRowOverridesToRows(updatedOrd.items, sysInputPreviewState.items);
+      }
+      all[idx] = updatedOrd;
+      setLocalSavedOrders(all);
+    }
+    const sIdx = (state.savedOrders || []).findIndex((o) => o?.id === targetOrderId);
+    if (sIdx >= 0) {
+      const updatedSt = { ...state.savedOrders[sIdx], previewFormat: fmt };
+      if (!isAbSeeded) updatedSt.updatedAt = nowIso;
+      if (Array.isArray(updatedSt.items)) {
+        updatedSt.items = updatedSt.items.map((row) => ({ ...row }));
+        applySysInputRowOverridesToRows(updatedSt.items, sysInputPreviewState.items);
+      }
+      state.savedOrders[sIdx] = updatedSt;
+    }
+    if (!isAbSeeded && IS_STATIC_GH) {
+      if (immediateCloud) {
+        flushSysInputCloudSync();
+      } else {
+        clearTimeout(sysInputCloudSyncTimer);
+        sysInputCloudSyncTimer = setTimeout(() => {
+          sysInputCloudSyncTimer = null;
+          syncPosSavedOrdersToCloud(getLocalSavedOrders()).catch(() => {});
+        }, 700);
+      }
+    }
+  }
+
+  const msgEl = document.getElementById('sysInputStatusMsg');
+  if (msgEl && !silentStatus) {
+    const abCnt = (sysInputPreviewState.items || []).filter((x) => Boolean(x.previewUseAbMain)).length;
+    const srpCnt = (sysInputPreviewState.items || []).filter((x) => x.previewSrp != null).length;
+    const detail = abCnt || srpCnt
+      ? ` (${abCnt} AB Main · ${srpCnt} SRP edited)`
+      : '';
+    msgEl.innerHTML = `<span style="color:#15803d;font-weight:700;">✓ Preview format saved${escPosHtml(detail)}</span> <span class="muted small">(original A&amp;K/Online costs &amp; Web AB SRP retained)</span>`;
+  }
+  return fmt;
+}
+
+function syncPosBranchChangeIntoPreviewFormat() {
+  if (!posOrderState.previewFormat || typeof posOrderState.previewFormat !== 'object') return;
+  posOrderState.previewFormat = {
+    ...posOrderState.previewFormat,
+    distMode: posOrderState.distMode === 'distributed' ? 'distributed' : 'single',
+    singleBranchId: posOrderState.singleBranchId || 'br-molave',
+    selectedDistBranches: Array.isArray(posOrderState.selectedDistBranches) && posOrderState.selectedDistBranches.length
+      ? [...posOrderState.selectedDistBranches]
+      : [...POS_BRANCH_IDS],
+  };
+}
+
+function persistPosDraft() {
+  try {
+    localStorage.setItem(
+      POS_DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        supplier: posOrderState.supplier,
+        distMode: posOrderState.distMode,
+        singleBranchId: posOrderState.singleBranchId,
+        selectedDistBranches: posOrderState.selectedDistBranches,
+        orderTitle: posOrderState.orderTitle,
+        activeOrderId: posOrderState.activeOrderId,
+        previewFormat: posOrderState.previewFormat || null,
+        cart: posOrderState.cart,
+      })
+    );
+  } catch {}
+}
+
+function restorePosDraftOnce() {
+  if (posOrderState._restored) return;
+  posOrderState._restored = true;
+  try {
+    const raw = JSON.parse(localStorage.getItem(POS_DRAFT_STORAGE_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return;
+    if (['A&K', 'Online Purchase', 'AB Main Supplier'].includes(raw.supplier)) posOrderState.supplier = raw.supplier;
+    if (['single', 'distributed'].includes(raw.distMode)) posOrderState.distMode = raw.distMode;
+    if (POS_BRANCH_LABELS[raw.singleBranchId]) posOrderState.singleBranchId = raw.singleBranchId;
+    if (Array.isArray(raw.selectedDistBranches)) {
+      const valid = raw.selectedDistBranches.filter((id) => POS_BRANCH_LABELS[id]);
+      if (valid.length) posOrderState.selectedDistBranches = valid;
+    }
+    if (typeof raw.orderTitle === 'string') posOrderState.orderTitle = raw.orderTitle;
+    if (typeof raw.activeOrderId === 'string' && raw.activeOrderId) posOrderState.activeOrderId = raw.activeOrderId;
+    if (raw.previewFormat && typeof raw.previewFormat === 'object') posOrderState.previewFormat = raw.previewFormat;
+    if (Array.isArray(raw.cart)) {
+      posOrderState.cart = raw.cart.filter((x) => x && x.displayName).map((x) => ({
+        ...x,
+        supplier: x.supplier || posOrderState.supplier || 'A&K',
+      }));
+    }
+  } catch {}
+}
+
+function getPosDisplayNameForItem(item) {
+  if (!item) return '';
+  if (item._isCustom) return String(item.name || '').trim();
+  const base = formatSwapModelName({ brand: item.brand || '', model: item.model || item.name || '' });
+  return base || String(item.name || '').trim();
+}
+
+function suggestPosPricing(item, supplierMode = posOrderState.supplier) {
+  if (window.ABMathCore && typeof window.ABMathCore.suggestPosSupplierPricing === 'function') {
+    return window.ABMathCore.suggestPosSupplierPricing(item, supplierMode);
+  }
+  return {
+    srp: Math.max(0, Number(item?.base_price ?? item?.srp) || 0),
+    cost: Math.max(0, Number(item?.cost_ak || item?.cost_online || item?.cost_price || item?.cost_ab) || 0),
+    costSource: 'Manual',
+    costAk: Math.max(0, Number(item?.cost_ak) || 0),
+    costOnline: Math.max(0, Number(item?.cost_online) || 0),
+    costAb: Math.max(0, Number(item?.cost_ab) || 0),
+    costWeb: Math.max(0, Number(item?.cost_price) || 0),
+  };
+}
+
+function getBranchNeedWeightsForProduct(productId) {
+  const defaultWeights = { 'br-molave': 2, 'br-tambulig': 1, 'br-bonifacio': 1 };
+  const prod = (state.inventory?.items || []).find((i) => i.id === productId);
+  if (!prod || !prod.byBranch) return defaultWeights;
+  const out = {};
+  let anyPositive = false;
+  for (const bid of POS_BRANCH_IDS) {
+    const b = prod.byBranch[bid] || {};
+    const demand = Math.max(0, Number(b.sold90 ?? b.demand90 ?? b.outflow90 ?? b.velocity90) || 0);
+    const avail = Math.max(0, Number(b.qtyAvailable) || 0);
+    const baseIdeal = bid === 'br-molave' ? 2 : 1;
+    const w = demand > 0 ? demand + Math.max(0, baseIdeal - avail) : Math.max(0.25, baseIdeal - Math.min(avail, baseIdeal - 0.25));
+    out[bid] = w;
+    if (w > 0) anyPositive = true;
+  }
+  return anyPositive ? out : defaultWeights;
+}
+
+function getItemTotalPieces(it) {
+  if (it?.branchQtys && typeof it.branchQtys === 'object' && Object.keys(it.branchQtys).length > 0) {
+    return POS_BRANCH_IDS.reduce((s, bid) => s + Math.max(0, Math.round(Number(it.branchQtys[bid]) || 0)), 0);
+  }
+  return Math.max(0, Math.round(Number(it?.qty) || 0));
+}
+
+function applySplitModeToItems(items, splitMode, targetBranchIds = null) {
+  const core = window.ABMathCore;
+  const activeIds = Array.isArray(targetBranchIds) && targetBranchIds.length
+    ? POS_BRANCH_IDS.filter((id) => targetBranchIds.includes(id))
+    : [...POS_BRANCH_IDS];
+  const idsToUse = activeIds.length ? activeIds : [...POS_BRANCH_IDS];
+
+  for (const it of items) {
+    const total = getItemTotalPieces(it);
+    const freshZero = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+    if (POS_BRANCH_LABELS[splitMode]) {
+      it.branchQtys = { ...freshZero, [splitMode]: total };
+    } else if (splitMode === 'even' && core?.distributeQtyAcrossBranches) {
+      const weights = {};
+      for (const bid of idsToUse) weights[bid] = 1;
+      it.branchQtys = { ...freshZero, ...core.distributeQtyAcrossBranches(total, weights, idsToUse) };
+    } else if ((splitMode === 'weighted' || splitMode === 'ratio211') && core?.distributeQtyAcrossBranches) {
+      const weights = {};
+      for (const bid of idsToUse) weights[bid] = bid === 'br-molave' ? 2 : 1;
+      it.branchQtys = { ...freshZero, ...core.distributeQtyAcrossBranches(total, weights, idsToUse) };
+    } else if (splitMode === 'demand' && core?.distributeQtyAcrossBranches) {
+      const allW = getBranchNeedWeightsForProduct(it.productId);
+      const weights = {};
+      for (const bid of idsToUse) weights[bid] = allW[bid] || (bid === 'br-molave' ? 2 : 1);
+      it.branchQtys = { ...freshZero, ...core.distributeQtyAcrossBranches(total, weights, idsToUse) };
+    }
+    it.qty = total;
+  }
+}
+
+function syncBranchTargetsUi(scopePrefix, selectedIds) {
+  const norm = POS_BRANCH_IDS.filter((id) => (selectedIds || []).includes(id));
+  const key = norm.join(',');
+  if (scopePrefix === 'pos') {
+    document.querySelectorAll('.pos-dist-br-chk').forEach((chk) => {
+      chk.checked = norm.includes(chk.value);
+    });
+    document.querySelectorAll('.pos-pair-btn').forEach((btn) => {
+      btn.classList.toggle('active', String(btn.dataset.branches || '') === key);
+    });
+  } else {
+    document.querySelectorAll('.sysinput-br-chk').forEach((chk) => {
+      chk.checked = norm.includes(chk.value);
+    });
+    document.querySelectorAll('#sysInputAllocBox [data-branch-set]').forEach((btn) => {
+      btn.classList.toggle('active', String(btn.dataset.branchSet || '') === key);
+    });
+  }
+}
+
+function setPosMobilePane(pane) {
+  posOrderState.mobilePane = pane === 'cart' ? 'cart' : 'catalog';
+  const ws = document.getElementById('posWorkspace');
+  if (ws) ws.setAttribute('data-mobile-pane', posOrderState.mobilePane);
+  document.querySelectorAll('#posMobilePaneTabs .pos-pane-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.pane === posOrderState.mobilePane);
+  });
+}
+
+function getPosOrderableCatalog() {
+  const realItems = (state.inventory?.items || []).filter(
+    (it) => !isNonOrderablePromoOrRepo(it) && !isRepoInventoryItem(it) && !isFreebieAccessory(it)
+  );
+  // Enrich any product missing cost_ak / cost_online / cost_ab from historical saved orders (newest first)
+  const histByPid = new Map();
+  const sortedOrders = [...(state.savedOrders || [])].sort((a, b) =>
+    String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+  );
+  for (const ord of sortedOrders) {
+    for (const line of ord.items || []) {
+      const pid = String(line.productId || '');
+      const unitC = Number(line.receivedCost || line.unitCost || line.requestedCost || 0);
+      if (!pid || unitC <= 0) continue;
+      if (!histByPid.has(pid)) histByPid.set(pid, {});
+      const h = histByPid.get(pid);
+      const sup = String(line.supplier || ord.supplierFilter || '');
+      if ((sup === 'A&K' || sup === 'AK') && !h.cost_ak) h.cost_ak = unitC;
+      else if ((sup === 'Online Purchase' || sup === 'ONLINE') && !h.cost_online) h.cost_online = unitC;
+      else if ((sup === 'AB Main Supplier' || sup === 'AB') && !h.cost_ab) h.cost_ab = unitC;
+    }
+  }
+  const enrichedReal = realItems.map((it) => {
+    const h = histByPid.get(String(it.id));
+    if (!h) return it;
+    return {
+      ...it,
+      cost_ak: Number(it.cost_ak) > 0 ? it.cost_ak : (h.cost_ak || 0),
+      cost_online: Number(it.cost_online) > 0 ? it.cost_online : (h.cost_online || 0),
+      cost_ab: Number(it.cost_ab) > 0 ? it.cost_ab : (h.cost_ab || 0),
+    };
+  });
+  const realNames = new Set(enrichedReal.map((it) => getPosDisplayNameForItem(it).toLowerCase()));
+  const customHist = loadCustomPosHistory()
+    .filter((c) => c.name && !realNames.has(String(c.name).trim().toLowerCase()))
+    .map((c) => ({ ...c, _isCustom: true, byBranch: {} }));
+  return [...enrichedReal, ...customHist];
+}
+
+function populatePosBrandSelect(pool) {
+  const sel = document.getElementById('posBrandFilterSel');
+  if (!sel) return;
+  const current = posOrderState.brand || '';
+  const brands = [...new Set(pool.map((i) => String(i.brand || '').trim()).filter(Boolean))].sort((a, b) => {
+    const ia = INVENTORY_BRAND_ORDER.indexOf(a.toLowerCase());
+    const ib = INVENTORY_BRAND_ORDER.indexOf(b.toLowerCase());
+    return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib) || a.localeCompare(b);
+  });
+  sel.innerHTML = `<option value="">All Brands</option>${brands
+    .map((b) => `<option value="${escPosHtml(b)}" ${b === current ? 'selected' : ''}>${escPosHtml(b)}</option>`)
+    .join('')}`;
+}
+
+function renderPosCatalogList() {
+  const grid = document.getElementById('posCatalogGrid');
+  if (!grid) return;
+  const allPool = getPosOrderableCatalog();
+  populatePosBrandSelect(allPool);
+
+  const q = String(posOrderState.search || '').trim();
+  const pType = posOrderState.productType || 'ALL';
+  const brFilter = posOrderState.brand || '';
+
+  const matchesItem = (it) => {
+    if (window.ABMathCore && typeof window.ABMathCore.matchesPosSearchQuery === 'function') {
+      return window.ABMathCore.matchesPosSearchQuery(it, q);
+    }
+    const ql = q.toLowerCase();
+    if (!ql) return true;
+    const hay = `${it.brand || ''} ${it.model || ''} ${it.name || ''} ${it.sku || ''} ${it.website_codes || ''} ${it.category || ''}`.toLowerCase();
+    return ql.split(/\s+/).filter(Boolean).every((tk) => hay.includes(tk));
+  };
+
+  const matched = allPool.filter((it) => {
+    if (pType !== 'ALL' && (it.product_type || 'Cellphones') !== pType) return false;
+    if (brFilter && String(it.brand || '').trim() !== brFilter) return false;
+    return matchesItem(it);
+  });
+
+  matched.sort((a, b) => {
+    const ac = a._isCustom ? 1 : 0;
+    const bc = b._isCustom ? 1 : 0;
+    if (ac !== bc) return ac - bc;
+    const aq = POS_BRANCH_IDS.reduce((s, bid) => s + (Number(a.byBranch?.[bid]?.qtyAvailable) || 0), 0);
+    const bq = POS_BRANCH_IDS.reduce((s, bid) => s + (Number(b.byBranch?.[bid]?.qtyAvailable) || 0), 0);
+    if ((aq > 0) !== (bq > 0)) return aq > 0 ? -1 : 1;
+    const ap = Number(a.base_price) > 0 ? 1 : 0;
+    const bp = Number(b.base_price) > 0 ? 1 : 0;
+    if (ap !== bp) return bp - ap;
+    return getPosDisplayNameForItem(a).localeCompare(getPosDisplayNameForItem(b));
+  });
+
+  const cartQtyActiveByPid = new Map();
+  const cartQtyTotalByPid = new Map();
+  const activeSup = posOrderState.supplier || 'A&K';
+  const shortSup = activeSup === 'Online Purchase' ? 'Online' : activeSup === 'AB Main Supplier' ? 'AB' : 'A&K';
+  for (const c of posOrderState.cart) {
+    if (!c.productId) continue;
+    const pcs = getItemTotalPieces(c);
+    cartQtyTotalByPid.set(c.productId, (cartQtyTotalByPid.get(c.productId) || 0) + pcs);
+    if ((c.supplier || 'A&K') === activeSup) {
+      cartQtyActiveByPid.set(c.productId, (cartQtyActiveByPid.get(c.productId) || 0) + pcs);
+    }
+  }
+
+  const visible = matched.slice(0, 150);
+  if (!visible.length) {
+    grid.innerHTML = `<div class="muted small" style="padding:18px;text-align:center;">No matching products found. Click <strong>+ Custom Item</strong> above to add a new model or speaker.</div>`;
+    return;
+  }
+
+  grid.innerHTML = visible
+    .map((it) => {
+      const displayName = getPosDisplayNameForItem(it);
+      const pricing = suggestPosPricing(it, activeSup);
+      const activeCartQty = cartQtyActiveByPid.get(it.id) || 0;
+      const totalCartQty = cartQtyTotalByPid.get(it.id) || 0;
+      const otherSupQty = Math.max(0, totalCartQty - activeCartQty);
+      const mStock = Number(it.byBranch?.['br-molave']?.qtyAvailable) || 0;
+      const tStock = Number(it.byBranch?.['br-tambulig']?.qtyAvailable) || 0;
+      const bStock = Number(it.byBranch?.['br-bonifacio']?.qtyAvailable) || 0;
+      const codeLabel = String(it.website_codes || it.sku || '').split(',')[0].trim();
+      const catTag = it._isCustom
+        ? '<span class="badge" style="font-size:9px;background:#334155;">Saved Custom</span>'
+        : `${codeLabel ? `<span class="badge" style="font-size:9px;background:#1e293b;color:#cbd5e1;">${escPosHtml(codeLabel)}</span>` : ''}${it.category ? ` <span class="badge" style="font-size:9px;background:#172554;color:#93c5fd;">${escPosHtml(it.category)}</span>` : ''}`;
+      const costBadges = [];
+      if (pricing.cost > 0) {
+        costBadges.push(`<span class="pos-cost-tag">${escPosHtml(pricing.costSource)}: ₱${fmtNum(pricing.cost)}</span>`);
+      } else {
+        costBadges.push(`<span class="muted">No saved cost</span>`);
+      }
+      if (pricing.costAk > 0 && pricing.costSource !== 'Hist. A&K') costBadges.push(`<span>A&amp;K: ₱${fmtNum(pricing.costAk)}</span>`);
+      if (pricing.costOnline > 0 && pricing.costSource !== 'Hist. Online') costBadges.push(`<span>Online: ₱${fmtNum(pricing.costOnline)}</span>`);
+      if (pricing.costWeb > 0 && pricing.costSource !== 'Web AB Cost') costBadges.push(`<span>Web: ₱${fmtNum(pricing.costWeb)}</span>`);
+
+      return `
+        <div class="pos-prod-row ${totalCartQty > 0 ? 'in-cart' : ''}" data-pos-pid="${escPosHtml(it.id)}">
+          <div class="pos-prod-main">
+            <div class="pos-prod-name">${escPosHtml(displayName)} ${catTag}</div>
+            <div class="pos-prod-meta">
+              <span class="pos-srp-tag">SRP: ${pricing.srp > 0 ? `₱${fmtNum(pricing.srp)}` : '₱0'}</span>
+              ${costBadges.join(' · ')}
+              ${it._isCustom ? '' : `<span class="pos-stock-tag">Stock M:${mStock} T:${tStock} B:${bStock}</span>`}
+              ${otherSupQty > 0 ? `<span style="color:#67e8f9;font-weight:700;">+${otherSupQty} in other supplier</span>` : ''}
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:4px;">
+            ${it._isCustom ? `<button type="button" class="secondary pos-del-custom-btn" data-pos-del-custom="${escPosHtml(it.name || displayName)}" title="Delete saved custom shortcut" style="padding:4px 7px;min-height:30px;color:#fca5a5;">✕</button>` : ''}
+            <button type="button" class="pos-add-btn" data-pos-add="${escPosHtml(it.id)}">
+              ${activeCartQty > 0 ? `✓ ${activeCartQty} (+1 ${shortSup})` : otherSupQty > 0 ? `+ Add (${shortSup})` : '+ Add'}
+            </button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  grid.querySelectorAll('[data-pos-del-custom]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const target = String(btn.dataset.posDelCustom || '').trim().toLowerCase();
+      const next = loadCustomPosHistory().filter((c) => String(c.name || '').trim().toLowerCase() !== target);
+      try { localStorage.setItem(POS_CUSTOM_HIST_KEY, JSON.stringify(next)); } catch {}
+      renderPosCatalogList();
+    });
+  });
+  grid.querySelectorAll('[data-pos-add]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      addCatalogItemToPosCart(btn.dataset.posAdd);
+    });
+  });
+  grid.querySelectorAll('.pos-prod-row').forEach((row) => {
+    row.addEventListener('click', () => addCatalogItemToPosCart(row.dataset.posPid));
+  });
+}
+
+function addCatalogItemToPosCart(productId) {
+  const pool = getPosOrderableCatalog();
+  const prod = pool.find((p) => String(p.id) === String(productId));
+  if (!prod) return;
+
+  const activeSup = posOrderState.supplier || 'A&K';
+  const existing = posOrderState.cart.find(
+    (c) => String(c.productId) === String(prod.id) && (c.supplier || 'A&K') === activeSup
+  );
+  const targetBid =
+    posOrderState.distMode === 'distributed'
+      ? (posOrderState.selectedDistBranches?.[0] || 'br-tambulig')
+      : (POS_BRANCH_LABELS[posOrderState.singleBranchId] ? posOrderState.singleBranchId : 'br-molave');
+  if (existing) {
+    if (!existing.branchQtys) existing.branchQtys = { 'br-molave': existing.qty || 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+    existing.branchQtys[targetBid] = (Number(existing.branchQtys[targetBid]) || 0) + 1;
+    existing.qty = getItemTotalPieces(existing);
+  } else {
+    const pricing = suggestPosPricing(prod, activeSup);
+    const branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+    branchQtys[targetBid] = 1;
+    posOrderState.cart.push({
+      uid: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      productId: prod.id,
+      displayName: getPosDisplayNameForItem(prod),
+      brand: prod.brand || '',
+      model: prod.model || prod.name || '',
+      sku: prod.website_codes || prod.sku || '',
+      productType: prod.product_type || 'Cellphones',
+      supplier: activeSup,
+      _isCustom: Boolean(prod._isCustom),
+      qty: 1,
+      branchQtys,
+      cost: pricing.cost,
+      costSource: pricing.costSource,
+      costAk: pricing.costAk,
+      costOnline: pricing.costOnline,
+      costAb: pricing.costAb,
+      costWeb: pricing.costWeb,
+      srp: pricing.srp,
+      webSrp: pricing.srp,
+    });
+  }
+  persistPosDraft();
+  renderPosCatalogList();
+  renderPosCartList();
+}
+
+function addCustomItemToPosCart() {
+  const nameEl = document.getElementById('posCustomName');
+  const qtyEl = document.getElementById('posCustomQty');
+  const costEl = document.getElementById('posCustomCost');
+  const srpEl = document.getElementById('posCustomSrp');
+  const msgEl = document.getElementById('posCartMsg');
+  const name = String(nameEl?.value || '').trim();
+  const qty = Math.max(1, Math.round(Number(qtyEl?.value) || 1));
+  const cost = Math.max(0, Number(costEl?.value) || 0);
+  const srp = Math.max(0, Number(srpEl?.value) || 0);
+  if (!name) {
+    if (msgEl) msgEl.textContent = 'Enter the model / product name first.';
+    nameEl?.focus();
+    return;
+  }
+
+  const activeSup = posOrderState.supplier || 'A&K';
+  const targetBid =
+    posOrderState.distMode === 'distributed'
+      ? (posOrderState.selectedDistBranches?.[0] || 'br-tambulig')
+      : (POS_BRANCH_LABELS[posOrderState.singleBranchId] ? posOrderState.singleBranchId : 'br-molave');
+  const branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+  branchQtys[targetBid] = qty;
+  const supPatch =
+    activeSup === 'Online Purchase'
+      ? { costOnline: cost }
+      : activeSup === 'AB Main Supplier'
+        ? { costAb: cost }
+        : { costAk: cost };
+
+  saveCustomPosHistoryEntry({ name, srp, ...supPatch });
+
+  posOrderState.cart.push({
+    uid: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    productId: `custom::${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+    displayName: name,
+    brand: '',
+    model: name,
+    sku: 'CUSTOM',
+    productType: 'Accessories',
+    supplier: activeSup,
+    _isCustom: true,
+    qty,
+    branchQtys,
+    cost,
+    costSource: 'Custom Entry',
+    costAk: supPatch.costAk || 0,
+    costOnline: supPatch.costOnline || 0,
+    costAb: supPatch.costAb || 0,
+    costWeb: 0,
+    srp,
+    webSrp: srp,
+  });
+
+  if (nameEl) nameEl.value = '';
+  if (qtyEl) qtyEl.value = '1';
+  if (costEl) costEl.value = '';
+  if (srpEl) srpEl.value = '';
+  if (msgEl) msgEl.textContent = `Added "${name}" (${qty} pcs, ${activeSup}) to cart ✓`;
+  persistPosDraft();
+  renderPosCatalogList();
+  renderPosCartList();
+}
+
+function buildPosCartSummaryHtml(cart) {
+  const supStats = new Map([
+    ['A&K', { pcs: 0, cost: 0 }],
+    ['Online Purchase', { pcs: 0, cost: 0 }],
+    ['AB Main Supplier', { pcs: 0, cost: 0 }],
+  ]);
+  let u = 0, c = 0, sr = 0;
+  for (const r of cart) {
+    const q = getItemTotalPieces(r);
+    const lc = q * (Number(r.cost) || 0);
+    const ls = q * (Number(r.srp) || 0);
+    u += q;
+    c += lc;
+    sr += ls;
+    const sup = r.supplier || 'A&K';
+    if (!supStats.has(sup)) supStats.set(sup, { pcs: 0, cost: 0 });
+    supStats.get(sup).pcs += q;
+    supStats.get(sup).cost += lc;
+  }
+  const ak = supStats.get('A&K');
+  const on = supStats.get('Online Purchase');
+  const ab = supStats.get('AB Main Supplier');
+  const supParts = [];
+  if (ak.pcs > 0 || on.pcs === 0) supParts.push(`<div>A&amp;K: <strong style="color:#fde047;">${ak.pcs} pcs · ${fmtCurrency(ak.cost)}</strong></div>`);
+  if (on.pcs > 0) supParts.push(`<div>Online Purchase: <strong style="color:#67e8f9;">${on.pcs} pcs · ${fmtCurrency(on.cost)}</strong></div>`);
+  if (ab.pcs > 0) supParts.push(`<div>AB Main: <strong style="color:#86efac;">${ab.pcs} pcs · ${fmtCurrency(ab.cost)}</strong></div>`);
+  return {
+    u,
+    html: `
+      <div>Total Pieces: <strong style="color:var(--gold-bright);">${fmtNum(u)} pcs</strong></div>
+      ${supParts.join('')}
+      <div>Total Cost: <strong style="color:#93c5fd;">${fmtCurrency(c)}</strong></div>
+      <div>Total SRP: <strong style="color:#fde047;">${fmtCurrency(sr)}</strong></div>
+      <div>Est. GP: <strong style="color:${sr - c >= 0 ? '#86efac' : '#fca5a5'};">${fmtCurrency(sr - c)}</strong></div>
+    `,
+  };
+}
+
+function updatePosEditingBannerUi() {
+  const banner = document.getElementById('posEditingBanner');
+  const copyBtn = document.getElementById('posSaveCopyBtn');
+  const saveBtn = document.getElementById('posSavePendingBtn');
+  if (posOrderState.activeOrderId) {
+    if (banner) {
+      banner.classList.remove('hidden');
+      banner.innerHTML = `
+        <span>Editing Saved Order: <strong>${escPosHtml(posOrderState.activeOrderId)}</strong></span>
+        <span class="muted">Click Save Order to update it, or Save Copy / + New Order to start another.</span>
+      `;
+    }
+    if (copyBtn) copyBtn.classList.remove('hidden');
+    if (saveBtn) saveBtn.textContent = `💾 Update ${posOrderState.activeOrderId}`;
+  } else {
+    if (banner) banner.classList.add('hidden');
+    if (copyBtn) copyBtn.classList.add('hidden');
+    if (saveBtn) saveBtn.textContent = '💾 Save Order';
+  }
+}
+
+function renderPosCartList() {
+  const listEl = document.getElementById('posCartList');
+  const sumEl = document.getElementById('posCartSummaryBar');
+  const distBar = document.getElementById('posDistQuickBar');
+  const mobileCount = document.getElementById('posMobileCartCount');
+  if (!listEl || !sumEl) return;
+
+  updatePosEditingBannerUi();
+  const sumMeta = buildPosCartSummaryHtml(posOrderState.cart);
+  if (mobileCount) mobileCount.textContent = String(sumMeta.u);
+  if (distBar) {
+    distBar.classList.toggle('hidden', posOrderState.distMode !== 'distributed');
+    syncBranchTargetsUi('pos', posOrderState.selectedDistBranches);
+  }
+  sumEl.innerHTML = sumMeta.html;
+
+  if (!posOrderState.cart.length) {
+    listEl.innerHTML = `
+      <div class="muted small" style="padding:26px 14px;text-align:center;">
+        Cart is empty.<br/>Tap any phone or accessory on the left, use <strong>+ Custom Item</strong>, or open <strong>📂 Saved Orders</strong> above to load a previous order.
+      </div>`;
+    return;
+  }
+
+  const selSet = new Set(posOrderState.selectedDistBranches || POS_BRANCH_IDS);
+
+  listEl.innerHTML = posOrderState.cart
+    .map((row, idx) => {
+      const pcs = getItemTotalPieces(row);
+      const bq = row.branchQtys || { 'br-molave': pcs, 'br-tambulig': 0, 'br-bonifacio': 0 };
+      const unitMargin = (Number(row.srp) || 0) - (Number(row.cost) || 0);
+      const rowSup = row.supplier || 'A&K';
+      const isEditingCosts = posOrderState.editingCostUid === row.uid;
+
+      const supChipData = [
+        { key: 'ak', label: 'A&K', val: Number(row.costAk) || 0 },
+        { key: 'online', label: 'Online', val: Number(row.costOnline) || 0 },
+        { key: 'ab', label: 'AB Main', val: Number(row.costAb) || 0 },
+      ];
+      const webCost = Number(row.costWeb) || 0;
+
+      const qtyControlHtml =
+        posOrderState.distMode === 'single'
+          ? `
+            <div class="pos-qty-stepper">
+              <button type="button" class="secondary pos-qty-dec" data-idx="${idx}" aria-label="Decrease pieces">−</button>
+              <input type="number" class="pos-qty-inp" data-idx="${idx}" min="0" step="1" value="${pcs}" />
+              <button type="button" class="secondary pos-qty-inc" data-idx="${idx}" aria-label="Increase pieces">+</button>
+            </div>
+          `
+          : `
+            <div class="pos-branch-splits">
+              <label class="pos-br-box ${selSet.has('br-molave') ? '' : 'off-branch'}"><span>MOL</span><input type="number" class="pos-br-qty" data-idx="${idx}" data-bid="br-molave" min="0" step="1" value="${bq['br-molave'] || 0}" /></label>
+              <label class="pos-br-box ${selSet.has('br-tambulig') ? '' : 'off-branch'}"><span>TAM</span><input type="number" class="pos-br-qty" data-idx="${idx}" data-bid="br-tambulig" min="0" step="1" value="${bq['br-tambulig'] || 0}" /></label>
+              <label class="pos-br-box ${selSet.has('br-bonifacio') ? '' : 'off-branch'}"><span>BON</span><input type="number" class="pos-br-qty" data-idx="${idx}" data-bid="br-bonifacio" min="0" step="1" value="${bq['br-bonifacio'] || 0}" /></label>
+            </div>
+          `;
+
+      const editDrawerHtml = isEditingCosts
+        ? `
+          <div class="pos-cost-edit-drawer" data-idx="${idx}">
+            <label class="pos-cost-edit-field">
+              <span>A&amp;K Cost ₱</span>
+              <input type="number" class="pos-edit-sup-inp" data-idx="${idx}" data-supkey="ak" min="0" step="0.01" value="${Number(row.costAk) || ''}" placeholder="0" />
+            </label>
+            <label class="pos-cost-edit-field">
+              <span>Online Cost ₱</span>
+              <input type="number" class="pos-edit-sup-inp" data-idx="${idx}" data-supkey="online" min="0" step="0.01" value="${Number(row.costOnline) || ''}" placeholder="0" />
+            </label>
+            <label class="pos-cost-edit-field">
+              <span>AB Main Cost ₱</span>
+              <input type="number" class="pos-edit-sup-inp" data-idx="${idx}" data-supkey="ab" min="0" step="0.01" value="${Number(row.costAb) || ''}" placeholder="0" />
+            </label>
+            <button type="button" class="pos-save-sup-costs-btn" data-idx="${idx}" style="background:#15803d;color:#fff;border-color:#22c55e;min-height:28px;padding:4px 10px;font-size:11px;font-weight:700;">✓ Save</button>
+            <button type="button" class="secondary pos-cancel-sup-costs-btn" data-idx="${idx}" style="min-height:28px;padding:4px 8px;font-size:11px;">✕</button>
+          </div>
+        `
+        : '';
+
+      const supColor = rowSup === 'Online Purchase' ? '#0e7490;color:#cffafe;border-color:#22d3ee' : rowSup === 'AB Main Supplier' ? '#166534;color:#dcfce7;border-color:#4ade80' : '#78350f;color:#fef08a;border-color:#eab308';
+
+      return `
+        <div class="pos-cart-item" data-idx="${idx}">
+          <div class="pos-cart-item-head">
+            <input type="text" class="pos-cart-name-inp" data-idx="${idx}" value="${escPosHtml(row.displayName)}" />
+            <select class="pos-row-sup-sel" data-idx="${idx}" title="Supplier for this line item" style="min-height:25px;padding:2px 6px;font-size:10.5px;font-weight:800;border-radius:999px;background:${supColor};width:auto;">
+              <option value="A&amp;K" ${rowSup === 'A&K' ? 'selected' : ''}>A&amp;K</option>
+              <option value="Online Purchase" ${rowSup === 'Online Purchase' ? 'selected' : ''}>Online Purchase</option>
+              <option value="AB Main Supplier" ${rowSup === 'AB Main Supplier' ? 'selected' : ''}>AB Main</option>
+            </select>
+            <button type="button" class="secondary pos-cart-del" data-idx="${idx}" style="padding:2px 7px;min-height:26px;color:#fca5a5;">✕</button>
+          </div>
+          <div class="pos-cart-fields">
+            <div>
+              <div style="font-size:10px;font-weight:700;color:var(--muted);margin-bottom:3px;">PIECES (${pcs})</div>
+              ${qtyControlHtml}
+            </div>
+            <div class="pos-money-col">
+              <label><span>COST ₱ (${escPosHtml(rowSup === 'Online Purchase' ? 'Online' : rowSup === 'AB Main Supplier' ? 'AB' : 'A&K')})</span><span style="color:#86efac;">${row.srp > 0 ? `${unitMargin >= 0 ? '+' : ''}₱${fmtNum(Math.round(unitMargin))}` : ''}</span></label>
+              <input type="number" class="pos-cost-inp" data-idx="${idx}" min="0" step="0.01" value="${Number(row.cost) || ''}" placeholder="0.00" />
+              <div class="pos-cost-chips">
+                ${supChipData
+                  .filter((c) => c.val > 0)
+                  .map(
+                    (c) =>
+                      `<button type="button" class="pos-cost-chip ${isEditingCosts && posOrderState.editingFocusSupplier === c.key ? 'active-edit' : ''}" data-idx="${idx}" data-val="${c.val}" data-supkey="${c.key}" title="Click to apply ₱${fmtNum(c.val)} & edit saved ${c.label} price">${c.label}: ₱${fmtNum(c.val)} ✎</button>`
+                  )
+                  .join('')}
+                ${webCost > 0 ? `<button type="button" class="pos-cost-chip" data-idx="${idx}" data-val="${webCost}" data-supkey="web" title="Apply Web AB FIFO cost">Web: ₱${fmtNum(webCost)}</button>` : ''}
+                <button type="button" class="pos-cost-chip" data-idx="${idx}" data-val="" data-supkey="ak" title="Edit or add A&K / Online / AB Main saved costs">✎ Edit Costs</button>
+              </div>
+              ${editDrawerHtml}
+            </div>
+            <div class="pos-money-col">
+              <label><span>SRP ₱</span><span>${row.webSrp > 0 && Number(row.srp) !== Number(row.webSrp) ? `Web: ₱${fmtNum(row.webSrp)}` : 'Web AB'}</span></label>
+              <input type="number" class="pos-srp-inp" data-idx="${idx}" min="0" step="0.01" value="${Number(row.srp) || ''}" placeholder="0.00" />
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  listEl.querySelectorAll('.pos-cart-name-inp').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      const r = posOrderState.cart[Number(inp.dataset.idx)];
+      if (!r) return;
+      r.displayName = inp.value.trim() || r.displayName;
+      persistPosDraft();
+    });
+  });
+
+  const updateRowSummaryLive = () => {
+    const meta = buildPosCartSummaryHtml(posOrderState.cart);
+    if (mobileCount) mobileCount.textContent = String(meta.u);
+    sumEl.innerHTML = meta.html;
+  };
+
+  listEl.querySelectorAll('.pos-row-sup-sel').forEach((sel) => {
+    sel.addEventListener('change', () => {
+      const r = posOrderState.cart[Number(sel.dataset.idx)];
+      if (!r) return;
+      const nextSup = sel.value || 'A&K';
+      r.supplier = nextSup;
+      if (r.costSource !== 'Edited') {
+        const sug = suggestPosPricing(
+          { base_price: r.srp, cost_ak: r.costAk, cost_online: r.costOnline, cost_ab: r.costAb, cost_price: r.costWeb },
+          nextSup
+        );
+        if (sug.cost > 0) {
+          r.cost = sug.cost;
+          r.costSource = sug.costSource;
+        }
+      }
+      persistPosDraft();
+      renderPosCartList();
+      renderPosCatalogList();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-qty-dec').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const r = posOrderState.cart[Number(btn.dataset.idx)];
+      if (!r) return;
+      const next = Math.max(0, getItemTotalPieces(r) - 1);
+      const tgt = POS_BRANCH_LABELS[posOrderState.singleBranchId] ? posOrderState.singleBranchId : 'br-molave';
+      r.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, [tgt]: next };
+      r.qty = next;
+      persistPosDraft();
+      renderPosCartList();
+      renderPosCatalogList();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-qty-inc').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const r = posOrderState.cart[Number(btn.dataset.idx)];
+      if (!r) return;
+      const next = getItemTotalPieces(r) + 1;
+      const tgt = POS_BRANCH_LABELS[posOrderState.singleBranchId] ? posOrderState.singleBranchId : 'br-molave';
+      r.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, [tgt]: next };
+      r.qty = next;
+      persistPosDraft();
+      renderPosCartList();
+      renderPosCatalogList();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-qty-inp').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const r = posOrderState.cart[Number(inp.dataset.idx)];
+      if (!r) return;
+      const next = Math.max(0, Math.round(Number(inp.value) || 0));
+      const tgt = POS_BRANCH_LABELS[posOrderState.singleBranchId] ? posOrderState.singleBranchId : 'br-molave';
+      r.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, [tgt]: next };
+      r.qty = next;
+      persistPosDraft();
+      updateRowSummaryLive();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-br-qty').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const r = posOrderState.cart[Number(inp.dataset.idx)];
+      const bid = inp.dataset.bid;
+      if (!r || !bid) return;
+      if (!r.branchQtys) r.branchQtys = { 'br-molave': r.qty || 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+      r.branchQtys[bid] = Math.max(0, Math.round(Number(inp.value) || 0));
+      r.qty = getItemTotalPieces(r);
+      persistPosDraft();
+      updateRowSummaryLive();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-cost-inp').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const r = posOrderState.cart[Number(inp.dataset.idx)];
+      if (!r) return;
+      r.cost = Math.max(0, Number(inp.value) || 0);
+      r.costSource = 'Edited';
+      persistPosDraft();
+      updateRowSummaryLive();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-srp-inp').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const r = posOrderState.cart[Number(inp.dataset.idx)];
+      if (!r) return;
+      r.srp = Math.max(0, Number(inp.value) || 0);
+      persistPosDraft();
+      updateRowSummaryLive();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-cost-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.idx);
+      const r = posOrderState.cart[idx];
+      if (!r) return;
+      const supKey = btn.dataset.supkey || '';
+      const rawVal = Number(btn.dataset.val) || 0;
+      if (rawVal > 0) {
+        r.cost = rawVal;
+        r.costSource = btn.textContent.split(':')[0];
+      }
+      if (supKey === 'web') {
+        persistPosDraft();
+        renderPosCartList();
+        return;
+      }
+      const sameRowAlreadyFocused = posOrderState.editingCostUid === r.uid && posOrderState.editingFocusSupplier === supKey && rawVal === 0;
+      posOrderState.editingCostUid = sameRowAlreadyFocused ? null : r.uid;
+      posOrderState.editingFocusSupplier = supKey || 'ak';
+      persistPosDraft();
+      renderPosCartList();
+      if (posOrderState.editingCostUid === r.uid) {
+        setTimeout(() => {
+          const focusEl = listEl.querySelector(`.pos-edit-sup-inp[data-idx="${idx}"][data-supkey="${posOrderState.editingFocusSupplier}"]`);
+          focusEl?.focus();
+          focusEl?.select?.();
+        }, 15);
+      }
+    });
+  });
+
+  const saveInlineSupplierEdit = async (idx) => {
+    const r = posOrderState.cart[idx];
+    if (!r) return;
+    const akVal = Math.max(0, Number(listEl.querySelector(`.pos-edit-sup-inp[data-idx="${idx}"][data-supkey="ak"]`)?.value) || 0);
+    const onVal = Math.max(0, Number(listEl.querySelector(`.pos-edit-sup-inp[data-idx="${idx}"][data-supkey="online"]`)?.value) || 0);
+    const abVal = Math.max(0, Number(listEl.querySelector(`.pos-edit-sup-inp[data-idx="${idx}"][data-supkey="ab"]`)?.value) || 0);
+    r.costAk = akVal;
+    r.costOnline = onVal;
+    r.costAb = abVal;
+
+    const rowSup = r.supplier || 'A&K';
+    if (rowSup === 'A&K' && akVal > 0) { r.cost = akVal; r.costSource = 'Hist. A&K'; }
+    else if (rowSup === 'Online Purchase' && onVal > 0) { r.cost = onVal; r.costSource = 'Hist. Online'; }
+    else if (rowSup === 'AB Main Supplier' && abVal > 0) { r.cost = abVal; r.costSource = 'Hist. AB Main'; }
+
+    if (r._isCustom || String(r.productId || '').startsWith('custom::')) {
+      saveCustomPosHistoryEntry({ name: r.displayName, srp: r.srp, costAk: akVal, costOnline: onVal, costAb: abVal });
+    } else if (r.productId) {
+      const invItem = (state.inventory?.items || []).find((i) => i.id === r.productId);
+      if (invItem) {
+        if (akVal > 0) invItem.cost_ak = akVal;
+        if (onVal > 0) invItem.cost_online = onVal;
+        if (abVal > 0) invItem.cost_ab = abVal;
+      }
+      await saveProductSupplierCosts(r.productId, {
+        ...(akVal > 0 ? { costAk: akVal } : {}),
+        ...(onVal > 0 ? { costOnline: onVal } : {}),
+        ...(abVal > 0 ? { costAb: abVal } : {}),
+      }).catch(() => null);
+    }
+
+    posOrderState.editingCostUid = null;
+    persistPosDraft();
+    renderPosCartList();
+    renderPosCatalogList();
+    const msgEl = document.getElementById('posCartMsg');
+    if (msgEl) msgEl.innerHTML = `<span style="color:#86efac;">✓ Updated saved supplier costs for ${escPosHtml(r.displayName)}.</span>`;
+  };
+
+  listEl.querySelectorAll('.pos-save-sup-costs-btn').forEach((btn) => {
+    btn.addEventListener('click', () => saveInlineSupplierEdit(Number(btn.dataset.idx)));
+  });
+  listEl.querySelectorAll('.pos-edit-sup-inp').forEach((inp) => {
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveInlineSupplierEdit(Number(inp.dataset.idx));
+      }
+    });
+  });
+  listEl.querySelectorAll('.pos-cancel-sup-costs-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      posOrderState.editingCostUid = null;
+      renderPosCartList();
+    });
+  });
+
+  listEl.querySelectorAll('.pos-cart-del').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      posOrderState.cart.splice(Number(btn.dataset.idx), 1);
+      persistPosDraft();
+      renderPosCartList();
+      renderPosCatalogList();
+    });
+  });
+}
+
+async function syncPosEditedCostsToCatalog(cartItems) {
+  const shouldRemember = Boolean(document.getElementById('posAutoSaveCostsChk')?.checked);
+  if (!shouldRemember) return;
+
+  for (const row of cartItems) {
+    const cost = Number(row.cost) || 0;
+    const sup = row.supplier || posOrderState.supplier || 'A&K';
+    const keyField = sup === 'Online Purchase' ? 'cost_online' : sup === 'AB Main Supplier' ? 'cost_ab' : 'cost_ak';
+    const patchKey = sup === 'Online Purchase' ? 'costOnline' : sup === 'AB Main Supplier' ? 'costAb' : 'costAk';
+
+    if (row._isCustom || String(row.productId || '').startsWith('custom::')) {
+      saveCustomPosHistoryEntry({
+        name: row.displayName,
+        srp: Number(row.srp) || 0,
+        costAk: sup === 'A&K' && cost > 0 ? cost : (Number(row.costAk) || 0),
+        costOnline: sup === 'Online Purchase' && cost > 0 ? cost : (Number(row.costOnline) || 0),
+        costAb: sup === 'AB Main Supplier' && cost > 0 ? cost : (Number(row.costAb) || 0),
+      });
+      continue;
+    }
+    if (cost <= 0 || !row.productId) continue;
+    const invItem = (state.inventory?.items || []).find((i) => i.id === row.productId);
+    if (invItem && Number(invItem[keyField] || 0) !== cost) {
+      invItem[keyField] = cost;
+      await saveProductSupplierCosts(row.productId, { [patchKey]: cost }).catch(() => null);
+    }
+  }
+}
+
+async function syncPosSavedOrdersToCloud(orders) {
+  try {
+    if (typeof putWorkerState === 'function') {
+      const topOrders = (orders || [])
+        .filter((o) => !String(o.id || '').startsWith('PO-AB-'))
+        .slice(0, 60);
+      await putWorkerState('pos_saved_orders', { updatedAt: new Date().toISOString(), orders: topOrders });
+    }
+  } catch {}
+}
+
+async function getMergedPosSavedOrders(forceRemote = false) {
+  const byId = new Map();
+  for (const o of state.savedOrders || []) {
+    if (o?.id) byId.set(o.id, o);
+  }
+  for (const o of getLocalSavedOrders()) {
+    if (o?.id && (!byId.has(o.id) || String(o.updatedAt || '') > String(byId.get(o.id)?.updatedAt || ''))) {
+      byId.set(o.id, o);
+    }
+  }
+  try {
+    if (typeof fetchWorkerState === 'function') {
+      const rem = await fetchWorkerState('pos_saved_orders', forceRemote).catch(() => null);
+      for (const o of rem?.orders || []) {
+        if (o?.id && (!byId.has(o.id) || String(o.updatedAt || '') > String(byId.get(o.id)?.updatedAt || ''))) {
+          byId.set(o.id, o);
+        }
+      }
+    }
+  } catch {}
+  return [...byId.values()].sort((a, b) =>
+    String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+  );
+}
+
+async function renderPosSavedDrawer(forceRemote = false) {
+  const listEl = document.getElementById('posSavedDrawerList');
+  if (!listEl) return;
+  listEl.innerHTML = '<div class="muted small" style="padding:10px;">Loading saved POS &amp; supplier orders...</div>';
+  const all = await getMergedPosSavedOrders(forceRemote);
+  const q = String(document.getElementById('posSavedSearchInp')?.value || '').trim().toLowerCase();
+  const filtered = all.filter((o) => {
+    if (!q) return true;
+    const hay = `${o.id || ''} ${o.title || ''} ${o.notes || ''} ${o.supplierFilter || ''}`.toLowerCase();
+    return q.split(/\s+/).every((t) => hay.includes(t));
+  });
+
+  if (!filtered.length) {
+    listEl.innerHTML = '<div class="muted small" style="padding:10px;">No saved orders found matching your search.</div>';
+    return;
+  }
+
+  listEl.innerHTML = filtered
+    .slice(0, 40)
+    .map((o) => {
+      const m = computeOrderSummaryMetrics(o.items, o.status);
+      const dt = String(o.updatedAt || o.createdAt || '').slice(0, 10);
+      return `
+        <div class="pos-saved-row">
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:12px;font-weight:700;color:#f8fafc;">${escPosHtml(o.title || o.id)} <span class="badge" style="font-size:9.5px;background:#1e293b;color:#93c5fd;">${escPosHtml(o.id)}</span></div>
+            <div class="small muted">${escPosHtml(dt)} · ${fmtNum(m.approvedUnits)} pcs · ${fmtCurrency(m.approvedTotal)}${o.notes ? ` · ${escPosHtml(o.notes)}` : ''}</div>
+          </div>
+          <div class="pos-saved-row-actions">
+            <button type="button" class="pos-sv-open" data-id="${escPosHtml(o.id)}" style="background:#1d4ed8;color:#fff;border-color:#60a5fa;">📂 Open</button>
+            <button type="button" class="secondary pos-sv-clone" data-id="${escPosHtml(o.id)}">📋 Clone</button>
+            <button type="button" class="secondary pos-sv-png" data-id="${escPosHtml(o.id)}" style="background:#0f766e;color:#fff;border-color:#14b8a6;">🖼️ PNG</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  listEl.querySelectorAll('.pos-sv-open').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ord = filtered.find((x) => x.id === btn.dataset.id);
+      if (!ord) return;
+      openOrderInPosModal(ord, { asClone: false });
+      document.getElementById('posSavedDrawer')?.classList.add('hidden');
+    });
+  });
+  listEl.querySelectorAll('.pos-sv-clone').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ord = filtered.find((x) => x.id === btn.dataset.id);
+      if (!ord) return;
+      openOrderInPosModal(ord, { asClone: true });
+      document.getElementById('posSavedDrawer')?.classList.add('hidden');
+    });
+  });
+  listEl.querySelectorAll('.pos-sv-png').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ord = filtered.find((x) => x.id === btn.dataset.id);
+      if (!ord) return;
+      openSystemInputPreviewFromOrder(ord);
+    });
+  });
+}
+
+function openOrderInPosModal(order, { asClone = false } = {}) {
+  if (!order) return;
+  const itemsById = new Map((state.inventory?.items || []).map((p) => [p.id, p]));
+  const rowMap = new Map();
+  const seenBranches = new Set();
+  const seenSups = new Set();
+
+  for (const r of order.items || []) {
+    if (r.approved === false) continue;
+    const qty = Math.max(0, Math.round(Number(r.qty) || 0));
+    if (qty <= 0) continue;
+    const prod = itemsById.get(r.productId);
+    const displayName = String(r.displayModel || r.displayName || r.model || prod?.name || 'Item').trim();
+    const sup = r.supplier || 'A&K';
+    seenSups.add(sup);
+    const cost = Math.max(0, Number(r.unitCost ?? r.cost) || 0);
+    const srp = Math.max(0, Number(r.srp ?? prod?.base_price) || 0);
+    const bid = POS_BRANCH_LABELS[r.branchId]
+      ? r.branchId
+      : Object.entries(POS_BRANCH_NAMES).find(([, nm]) => nm.toLowerCase() === String(r.branchName || '').toLowerCase())?.[0] || 'br-molave';
+    seenBranches.add(bid);
+
+    const k = `${r.productId || displayName}::${sup}::${cost.toFixed(2)}::${srp.toFixed(2)}`;
+    if (!rowMap.has(k)) {
+      const pricing = suggestPosPricing(prod || { base_price: srp }, sup);
+      rowMap.set(k, {
+        uid: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        productId: r.productId || `custom::${displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        displayName,
+        brand: r.brand || prod?.brand || '',
+        model: r.model || prod?.model || displayName,
+        sku: r.sku || prod?.website_codes || prod?.sku || '',
+        productType: prod?.product_type || (r.tierKey === 'ACCESSORY' ? 'Accessories' : 'Cellphones'),
+        supplier: sup,
+        _isCustom: !prod,
+        qty: 0,
+        branchQtys: { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 },
+        cost,
+        costSource: cost > 0 ? 'Saved Order' : pricing.costSource,
+        costAk: Number(r.costAk) > 0 ? Number(r.costAk) : (sup === 'A&K' && cost > 0 ? cost : pricing.costAk),
+        costOnline: Number(r.costOnline) > 0 ? Number(r.costOnline) : (sup === 'Online Purchase' && cost > 0 ? cost : pricing.costOnline),
+        costAb: Number(r.costAb) > 0 ? Number(r.costAb) : (sup === 'AB Main Supplier' && cost > 0 ? cost : pricing.costAb),
+        costWeb: Number(r.costWeb) > 0 ? Number(r.costWeb) : pricing.costWeb,
+        srp: srp || pricing.srp,
+        webSrp: Math.max(0, Number(r.webSrp ?? pricing.srp ?? srp) || 0),
+        previewUseAbMain: Boolean(r.previewUseAbMain),
+        previewSrp: r.previewSrp != null && Number(r.previewSrp) > 0 ? Number(r.previewSrp) : null,
+      });
+    }
+    const entry = rowMap.get(k);
+    entry.branchQtys[bid] = (entry.branchQtys[bid] || 0) + qty;
+    entry.qty = getItemTotalPieces(entry);
+  }
+
+  const branchArr = POS_BRANCH_IDS.filter((b) => seenBranches.has(b));
+  const savedFmt = order.previewFormat || getSavedFormatForOrder(order.id);
+  posOrderState._restored = true;
+  posOrderState.cart = [...rowMap.values()];
+  posOrderState.activeOrderId = asClone ? null : order.id;
+  posOrderState.previewFormat = savedFmt && typeof savedFmt === 'object' ? JSON.parse(JSON.stringify(savedFmt)) : null;
+  posOrderState.distMode = branchArr.length > 1 ? 'distributed' : 'single';
+  posOrderState.singleBranchId = branchArr[0] || 'br-molave';
+  posOrderState.selectedDistBranches = branchArr.length >= 2 ? branchArr : [...POS_BRANCH_IDS];
+  posOrderState.supplier = seenSups.size === 1 ? [...seenSups][0] : 'A&K';
+  posOrderState.orderTitle = asClone ? `${order.title || order.id} (Copy)` : (order.title || '');
+  posOrderState.editingCostUid = null;
+  persistPosDraft();
+
+  const titleEl = document.getElementById('posOrderTitleInput');
+  if (titleEl) titleEl.value = posOrderState.orderTitle;
+  openPosOrderModal();
+  const msgEl = document.getElementById('posCartMsg');
+  if (msgEl) {
+    msgEl.innerHTML = asClone
+      ? `<span style="color:#fde047;">✓ Cloned items from ${escPosHtml(order.id)} into a new order draft.</span>`
+      : `<span style="color:#93c5fd;">✓ Loaded saved order ${escPosHtml(order.id)} for editing or regenerating PNG sheets.</span>`;
+  }
+}
+
+async function savePosCartAsPendingOrder({ asCopy = false } = {}) {
+  const msgEl = document.getElementById('posCartMsg');
+  const activeRows = posOrderState.cart.filter((r) => getItemTotalPieces(r) > 0);
+  if (!activeRows.length) {
+    if (msgEl) msgEl.textContent = 'Add at least 1 item with pieces > 0 first.';
+    return null;
+  }
+
+  const btn = document.getElementById(asCopy ? 'posSaveCopyBtn' : 'posSavePendingBtn');
+  const origTxt = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+  try {
+    await syncPosEditedCostsToCatalog(activeRows);
+
+    const itemsPayload = [];
+    const supTotals = new Map();
+    for (const r of activeRows) {
+      const sup = r.supplier || posOrderState.supplier || 'A&K';
+      const supSlug = sup === 'Online Purchase' ? 'online' : sup === 'AB Main Supplier' ? 'ab' : 'ak';
+      const pcsMap =
+        posOrderState.distMode === 'single'
+          ? { [posOrderState.singleBranchId || 'br-molave']: getItemTotalPieces(r) }
+          : r.branchQtys || { [posOrderState.singleBranchId || 'br-molave']: getItemTotalPieces(r) };
+      for (const bid of POS_BRANCH_IDS) {
+        const q = Math.max(0, Math.round(Number(pcsMap[bid]) || 0));
+        if (q <= 0) continue;
+        const bName = POS_BRANCH_NAMES[bid] || 'Molave';
+        const lineCost = Number(r.cost) || 0;
+        supTotals.set(sup, (supTotals.get(sup) || 0) + q * lineCost);
+        itemsPayload.push({
+          key: `${r.productId || r.displayName}::${bid}::${supSlug}`,
+          productId: r.productId || '',
+          brand: r.brand || '',
+          model: r.model || r.displayName,
+          displayModel: r.displayName,
+          sku: r.sku || '',
+          branchId: bid,
+          branchName: bName,
+          supplier: sup,
+          tierKey: r.productType === 'Cellphones' ? 'CORE' : 'ACCESSORY',
+          tierLabel: r.productType === 'Cellphones' ? 'Cellphone' : 'Accessory',
+          avail: 0,
+          branchDemand90: 0,
+          storewideDemand90: 0,
+          requestedQty: q,
+          qty: q,
+          requestedCost: lineCost,
+          unitCost: lineCost,
+          srp: Number(r.srp) || 0,
+          costAk: Number(r.costAk) || 0,
+          costOnline: Number(r.costOnline) || 0,
+          costAb: Number(r.costAb) || 0,
+          costWeb: Number(r.costWeb) || 0,
+          webSrp: Math.max(0, Number(r.webSrp ?? r.srp) || 0),
+          previewUseAbMain: Boolean(r.previewUseAbMain),
+          previewSrp: r.previewSrp != null && Number(r.previewSrp) > 0 ? Number(r.previewSrp) : null,
+          approved: true,
+          receivedQty: null,
+          receivedCost: lineCost,
+          receivedDate: '',
+          abDeliveryNo: '',
+          abReportedQty: null,
+          isExtraItem: false,
+        });
+      }
+    }
+
+    const distinctSups = [...supTotals.keys()];
+    const supFilter =
+      distinctSups.length > 1
+        ? 'MIXED'
+        : distinctSups[0] === 'Online Purchase'
+          ? 'ONLINE'
+          : distinctSups[0] === 'AB Main Supplier'
+            ? 'AB'
+            : 'AK';
+    const supNoteText = distinctSups
+      .map((s) => `${s === 'Online Purchase' ? 'Online' : s === 'AB Main Supplier' ? 'AB Main' : 'A&K'}: ${fmtCurrency(supTotals.get(s))}`)
+      .join(' | ');
+    const branchLabelNote =
+      posOrderState.distMode === 'single'
+        ? POS_BRANCH_NAMES[posOrderState.singleBranchId]
+        : (posOrderState.selectedDistBranches || POS_BRANCH_IDS).map((id) => POS_BRANCH_NAMES[id]).join(' + ');
+
+    const titleInp = (document.getElementById('posOrderTitleInput')?.value || '').trim();
+    const title =
+      titleInp ||
+      `${distinctSups.length > 1 ? 'A&K + Online' : (distinctSups[0] || posOrderState.supplier)} • ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
+    const isUpdating = Boolean(posOrderState.activeOrderId && !asCopy);
+
+    let savedOrder = null;
+    if (IS_STATIC_GH) {
+      const now = new Date().toISOString();
+      const dayTag = now.slice(0, 10).replace(/-/g, '');
+      const all = getLocalSavedOrders();
+      const existingIdx = isUpdating ? all.findIndex((o) => o.id === posOrderState.activeOrderId) : -1;
+      const phCnt = all.filter((o) => String(o.id || '').startsWith(`PO-PH-${dayTag}-`)).length;
+      const id = existingIdx >= 0 ? posOrderState.activeOrderId : `PO-PH-${dayTag}-${String(phCnt + 1).padStart(2, '0')}`;
+      savedOrder = {
+        id,
+        title,
+        status: existingIdx >= 0 ? (all[existingIdx].status || 'Sent to Supplier') : 'Sent to Supplier',
+        supplierFilter: supFilter,
+        notes: `${branchLabelNote} (${supNoteText})`,
+        expectedDate: existingIdx >= 0 ? (all[existingIdx].expectedDate || '') : '',
+        abDeliveryRefs: existingIdx >= 0 ? (all[existingIdx].abDeliveryRefs || '') : '',
+        items: itemsPayload,
+        previewFormat: posOrderState.previewFormat || (existingIdx >= 0 ? all[existingIdx].previewFormat : null) || null,
+        ...computeOrderSummaryMetrics(itemsPayload, 'Sent to Supplier'),
+        createdAt: existingIdx >= 0 ? (all[existingIdx].createdAt || now) : now,
+        updatedAt: now,
+      };
+      if (existingIdx >= 0) all[existingIdx] = savedOrder;
+      else all.unshift(savedOrder);
+      setLocalSavedOrders(all);
+      state.savedOrders = all;
+      syncPosSavedOrdersToCloud(all).catch(() => {});
+    } else if (isUpdating) {
+      const res = await api(`/api/purchase-orders/${encodeURIComponent(posOrderState.activeOrderId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title, status: 'Sent to Supplier', notes: `${branchLabelNote} (${supNoteText})`, items: itemsPayload, previewFormat: posOrderState.previewFormat || null }),
+      });
+      savedOrder = res?.order || null;
+      await loadSavedPurchaseOrders();
+    } else {
+      const res = await api('/api/purchase-orders', {
+        method: 'POST',
+        body: JSON.stringify({ title, status: 'Sent to Supplier', supplierFilter: supFilter, notes: `${branchLabelNote} (${supNoteText})`, items: itemsPayload, previewFormat: posOrderState.previewFormat || null }),
+      });
+      savedOrder = res?.order || null;
+      await loadSavedPurchaseOrders();
+    }
+
+    if (savedOrder) {
+      posOrderState.activeOrderId = savedOrder.id;
+      if (posOrderState.previewFormat) saveSysInputFormatEntry(savedOrder.id, posOrderState.previewFormat);
+      persistPosDraft();
+      updatePosEditingBannerUi();
+      renderSavedOrdersPanel();
+      buildRestockDraftPlan();
+      renderRestockCards();
+      if (msgEl) {
+        msgEl.innerHTML = `<span style="color:#86efac;">✓ ${isUpdating ? 'Updated' : 'Saved'} Order <strong>${escPosHtml(savedOrder.id)}</strong> (${escPosHtml(supNoteText)}) — Ready anytime under 📂 Saved Orders!</span>`;
+      }
+    }
+    return savedOrder;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origTxt || (posOrderState.activeOrderId && !asCopy ? `💾 Update ${posOrderState.activeOrderId}` : '💾 Save Order');
+    }
+  }
+}
+
+function openPosOrderModal() {
+  restorePosDraftOnce();
+  const modal = document.getElementById('posOrderModal');
+  if (!modal) return;
+  document.querySelectorAll('#posSupplierTabs .pos-pill').forEach((b) => b.classList.toggle('active', b.dataset.supplier === posOrderState.supplier));
+  document.querySelectorAll('#posDistModeTabs .pos-pill').forEach((b) => b.classList.toggle('active', b.dataset.dist === posOrderState.distMode));
+  const brSel = document.getElementById('posSingleBranchSel');
+  if (brSel) {
+    brSel.value = posOrderState.singleBranchId;
+    brSel.classList.toggle('hidden', posOrderState.distMode !== 'single');
+  }
+  const titleEl = document.getElementById('posOrderTitleInput');
+  if (titleEl && !titleEl.value) titleEl.value = posOrderState.orderTitle || '';
+  setPosMobilePane(posOrderState.mobilePane || 'catalog');
+  renderPosCatalogList();
+  renderPosCartList();
+  modal.classList.remove('hidden');
+  setTimeout(() => document.getElementById('posCatalogSearch')?.focus(), 60);
+}
+
+function findInventoryMatchForSysInput(productId, displayName, itemsById, itemsByCompact) {
+  if (productId && itemsById.has(productId)) return itemsById.get(productId);
+  if (itemsByCompact && displayName) {
+    const compact = String(displayName).toLowerCase().replace(/\bplus\b/g, '+').replace(/(\d)\s*gb\b/g, '$1').replace(/[^a-z0-9+]+/g, '');
+    if (compact && itemsByCompact.has(compact)) return itemsByCompact.get(compact);
+  }
+  return null;
+}
+
+function buildSysInputInventoryLookups() {
+  const allInv = state.inventory?.items || [];
+  const itemsById = new Map();
+  const itemsByCompact = new Map();
+  for (const p of allInv) {
+    itemsById.set(p.id, p);
+    const label = String(p.model || p.name || '').toLowerCase().replace(/\bplus\b/g, '+').replace(/(\d)\s*gb\b/g, '$1').replace(/[^a-z0-9+]+/g, '');
+    if (label && !itemsByCompact.has(label)) itemsByCompact.set(label, p);
+  }
+  return { itemsById, itemsByCompact };
+}
+
+function getSysInputRowAbCostInfo(it) {
+  if (window.ABMathCore && typeof window.ABMathCore.resolvePreviewAbMainCost === 'function') {
+    return window.ABMathCore.resolvePreviewAbMainCost(it);
+  }
+  const actualCost = Math.max(0, Number(it?.cost ?? it?.unitCost) || 0);
+  const abMainCost = Math.max(0, Number(it?.costAb ?? it?.abMainCost ?? it?.cost_ab) || 0);
+  const webAbCost = Math.max(0, Number(it?.costWeb ?? it?.webAbCost ?? it?.cost_price) || 0);
+  const targetAbCost = abMainCost > 0 ? abMainCost : webAbCost;
+  const sourceTag = abMainCost > 0 ? 'AB Main' : (webAbCost > 0 ? 'Web AB' : 'None');
+  return { actualCost, abMainCost, webAbCost, targetAbCost, sourceTag };
+}
+
+function convertOrderRowsToSysInputItems(rows) {
+  const map = new Map();
+  const { itemsById, itemsByCompact } = buildSysInputInventoryLookups();
+  for (const r of rows || []) {
+    const qty = Math.max(0, Math.round(Number(r.qty) || 0));
+    if (qty <= 0) continue;
+    const displayName = String(r.displayModel || r.displayName || r.model || 'Item').trim();
+    const prod = findInventoryMatchForSysInput(r.productId, displayName, itemsById, itemsByCompact);
+    const resolvedName = String(r.displayModel || r.displayName || r.model || prod?.name || 'Item').trim();
+    const cost = Math.max(0, Number(r.unitCost ?? r.cost) || 0);
+    const srp = Math.max(0, Number(r.srp ?? prod?.base_price) || 0);
+    const sup = r.supplier || 'A&K';
+    const costAb = Math.max(0, Number(r.costAb ?? prod?.cost_ab) || 0);
+    const costWeb = Math.max(0, Number(r.costWeb ?? prod?.cost_price) || 0);
+    const bid = POS_BRANCH_LABELS[r.branchId]
+      ? r.branchId
+      : Object.entries(POS_BRANCH_NAMES).find(([, nm]) => nm.toLowerCase() === String(r.branchName || '').toLowerCase())?.[0] || 'br-molave';
+    const key = `${r.productId || resolvedName}::${sup}::${cost.toFixed(2)}::${srp.toFixed(2)}`;
+    if (!map.has(key)) {
+      const webSrp = Math.max(0, Number(prod?.base_price ?? r.webSrp ?? srp) || 0);
+      const rawCustomSrp = r.previewSrp != null ? Math.max(0, Number(r.previewSrp) || 0) : 0;
+      map.set(key, {
+        uid: key,
+        productId: r.productId || prod?.id || '',
+        displayName: resolvedName,
+        supplier: sup,
+        qty: 0,
+        branchQtys: { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 },
+        cost,
+        costAb,
+        costWeb,
+        previewUseAbMain: Boolean(r.previewUseAbMain),
+        srp,
+        webSrp,
+        previewSrp: rawCustomSrp > 0 && Math.abs(rawCustomSrp - srp) > 0.005 ? rawCustomSrp : null,
+      });
+    }
+    const entry = map.get(key);
+    entry.branchQtys[bid] += qty;
+    entry.qty = getItemTotalPieces(entry);
+  }
+  return [...map.values()];
+}
+
+function formatRestoredSysInputBanner(resFmt) {
+  if (!resFmt || !resFmt.applied) return '';
+  const parts = [];
+  if (resFmt.abMainCount > 0) parts.push(`${resFmt.abMainCount} AB Main`);
+  if (resFmt.srpOverrideCount > 0) parts.push(`${resFmt.srpOverrideCount} SRP edited`);
+  const detail = parts.length ? ` (${parts.join(' · ')})` : '';
+  return `<span style="color:#1d4ed8;font-weight:700;">✓ Restored last saved format${escPosHtml(detail)}</span> <span class="muted small">(original A&amp;K/Online costs &amp; Web AB SRP retained)</span>`;
+}
+
+function openSystemInputPreviewFromPos() {
+  const validRows = posOrderState.cart.filter((r) => getItemTotalPieces(r) > 0);
+  if (!validRows.length) {
+    const msg = document.getElementById('posCartMsg');
+    if (msg) msg.textContent = 'Add at least 1 product to preview.';
+    return;
+  }
+  syncPosEditedCostsToCatalog(validRows).catch(() => {});
+  const { itemsById, itemsByCompact } = buildSysInputInventoryLookups();
+  const distinctSups = [...new Set(validRows.map((r) => r.supplier || 'A&K'))];
+  const activeId = String(posOrderState.activeOrderId || '').trim();
+  sysInputPreviewState.source = 'pos';
+  sysInputPreviewState.orderId = activeId;
+  sysInputPreviewState.includeCost = true;
+  sysInputPreviewState.distMode = posOrderState.distMode;
+  sysInputPreviewState.singleBranchId = posOrderState.singleBranchId;
+  sysInputPreviewState.selectedDistBranches = [...(posOrderState.selectedDistBranches || POS_BRANCH_IDS)];
+  sysInputPreviewState.splitBySupplier = false;
+  sysInputPreviewState.showAbPicker = false;
+  sysInputPreviewState.supplierLabel = distinctSups.join(' + ');
+  sysInputPreviewState.items = validRows.map((r) => {
+    const prod = findInventoryMatchForSysInput(r.productId, r.displayName, itemsById, itemsByCompact);
+    const srp = Number(r.srp) || 0;
+    const rawCustomSrp = r.previewSrp != null ? Math.max(0, Number(r.previewSrp) || 0) : 0;
+    return {
+      uid: r.uid,
+      productId: r.productId,
+      displayName: r.displayName,
+      supplier: r.supplier || 'A&K',
+      qty: getItemTotalPieces(r),
+      branchQtys: {
+        'br-molave': Number(r.branchQtys?.['br-molave']) || 0,
+        'br-tambulig': Number(r.branchQtys?.['br-tambulig']) || 0,
+        'br-bonifacio': Number(r.branchQtys?.['br-bonifacio']) || 0,
+      },
+      cost: Number(r.cost) || 0,
+      costAb: Math.max(0, Number(r.costAb ?? prod?.cost_ab) || 0),
+      costWeb: Math.max(0, Number(r.costWeb ?? prod?.cost_price) || 0),
+      previewUseAbMain: Boolean(r.previewUseAbMain),
+      srp,
+      webSrp: Math.max(0, Number(prod?.base_price ?? r.webSrp ?? srp) || 0),
+      previewSrp: rawCustomSrp > 0 && Math.abs(rawCustomSrp - srp) > 0.005 ? rawCustomSrp : null,
+    };
+  });
+  const savedFmt = posOrderState.previewFormat || (activeId ? getSavedFormatForOrder(activeId) : null);
+  const resFmt = window.ABMathCore?.applySysInputPreviewFormat?.(sysInputPreviewState, savedFmt);
+  sysInputPreviewState.restoredStatusHtml = formatRestoredSysInputBanner(resFmt);
+  renderSystemInputPreviewModal();
+  document.getElementById('systemInputPreviewModal')?.classList.remove('hidden');
+}
+
+function openSystemInputPreviewFromOrder(overrideOrder = null) {
+  const { selected, order } = getGroupedReorderPlan(overrideOrder, true);
+  if (!selected || !selected.length) {
+    alert('No selected units to preview.');
+    return;
+  }
+  const oid = String(order?.id || '').trim();
+  const freshestOrder = (oid && (getLocalSavedOrders().find((x) => x?.id === oid) || (state.savedOrders || []).find((x) => x?.id === oid))) || order;
+  const items = convertOrderRowsToSysInputItems(selected);
+  const activeBranches = new Set();
+  for (const it of items) {
+    for (const bid of POS_BRANCH_IDS) {
+      if ((it.branchQtys[bid] || 0) > 0) activeBranches.add(bid);
+    }
+  }
+  const branchArr = POS_BRANCH_IDS.filter((bid) => activeBranches.has(bid));
+  sysInputPreviewState.source = 'reorder';
+  sysInputPreviewState.orderId = oid;
+  sysInputPreviewState.includeCost = true;
+  sysInputPreviewState.distMode = branchArr.length > 1 ? 'distributed' : 'single';
+  sysInputPreviewState.singleBranchId = branchArr[0] || 'br-molave';
+  sysInputPreviewState.selectedDistBranches = branchArr.length >= 2 ? branchArr : [...POS_BRANCH_IDS];
+  sysInputPreviewState.splitBySupplier = false;
+  sysInputPreviewState.showAbPicker = false;
+  sysInputPreviewState.supplierLabel = freshestOrder?.title || selected[0]?.supplier || 'Order';
+  sysInputPreviewState.items = items;
+  const savedFmt = freshestOrder?.previewFormat || (oid ? getSavedFormatForOrder(oid) : null);
+  const resFmt = window.ABMathCore?.applySysInputPreviewFormat?.(sysInputPreviewState, savedFmt);
+  sysInputPreviewState.restoredStatusHtml = formatRestoredSysInputBanner(resFmt);
+  renderSystemInputPreviewModal();
+  document.getElementById('systemInputPreviewModal')?.classList.remove('hidden');
+}
+
+function getComputedSystemInputSheets(branchFilterId = '') {
+  const opts = {
+    includeCost: sysInputPreviewState.includeCost,
+    distributionMode: sysInputPreviewState.distMode,
+    targetBranchId: sysInputPreviewState.singleBranchId,
+    branchOrder: branchFilterId ? [branchFilterId] : POS_BRANCH_IDS,
+    allowedBranchIds: branchFilterId ? [branchFilterId] : (sysInputPreviewState.selectedDistBranches || POS_BRANCH_IDS),
+    splitBySupplier: Boolean(sysInputPreviewState.splitBySupplier),
+    branchLabels: POS_BRANCH_LABELS,
+  };
+  if (window.ABMathCore && typeof window.ABMathCore.buildSystemInputSheets === 'function') {
+    const built = window.ABMathCore.buildSystemInputSheets(sysInputPreviewState.items, opts);
+    return branchFilterId ? built.filter((s) => s.branchId === branchFilterId) : built;
+  }
+  return [];
+}
+
+function syncSysInputBackToPosIfNeeded() {
+  if (sysInputPreviewState.source !== 'pos') return;
+  for (const it of sysInputPreviewState.items) {
+    const match = posOrderState.cart.find((c) => c.uid === it.uid);
+    if (match) {
+      match.branchQtys = { ...it.branchQtys };
+      match.qty = getItemTotalPieces(it);
+    }
+  }
+  persistPosDraft();
+  renderPosCartList();
+}
+
+function renderSystemInputSheetHtml(sheet) {
+  const showActions = sysInputPreviewState.distMode === 'distributed';
+  const rowsHtml = sheet.rows
+    .map(
+      (r) => `
+      <tr>
+        <td class="sysinput-excel-name">${escPosHtml(r.name)}</td>
+        <td class="sysinput-excel-pcs">${r.pieces}</td>
+        ${sheet.includeCost ? `<td class="sysinput-excel-num">${fmtSheetMoney(r.cost)}</td>` : ''}
+        <td class="sysinput-excel-num">${fmtSheetMoney(r.srp)}</td>
+      </tr>`
+    )
+    .join('');
+
+  return `
+    <div class="sysinput-sheet-card" data-branch-sheet="${escPosHtml(sheet.branchId)}">
+      ${
+        showActions
+          ? `<div class="sysinput-sheet-card-bar sysinput-no-print">
+              <span><strong>${escPosHtml(sheet.branchLabel)}</strong> · ${sheet.totalPieces} pcs${sheet.includeCost ? ` · Cost ₱${fmtSheetMoney(sheet.totalCostValue)}` : ''} · SRP ₱${fmtSheetMoney(sheet.totalSrpValue)}</span>
+              <span style="display:flex;gap:5px;">
+                <button type="button" class="sysinput-mini-btn sysinput-branch-png" data-bid="${escPosHtml(sheet.branchId)}" style="background:#15803d;color:#fff;border-color:#166534;">🖼️ ${escPosHtml(sheet.branchLabel)} PNG</button>
+                <button type="button" class="sysinput-mini-btn sysinput-branch-msg" data-bid="${escPosHtml(sheet.branchId)}" style="background:#0084ff;color:#fff;border-color:#0284c7;">💬 Messenger</button>
+              </span>
+            </div>`
+          : ''
+      }
+      <table class="sysinput-excel-table">
+        <thead>
+          <tr>
+            <td class="sysinput-excel-title" colspan="2">${escPosHtml(sheet.headerTitle)}</td>
+            ${sheet.includeCost ? '<td></td>' : ''}
+            <td></td>
+          </tr>
+          <tr class="sysinput-excel-head">
+            <th></th>
+            <th class="sysinput-excel-pcs">PIECES</th>
+            ${sheet.includeCost ? '<th class="sysinput-excel-num">COST</th>' : ''}
+            <th class="sysinput-excel-num">SRP</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+          <tr class="sysinput-excel-total">
+            <td></td>
+            <td class="sysinput-excel-pcs">${sheet.totalPieces}</td>
+            ${sheet.includeCost ? '<td></td>' : ''}
+            <td></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderSystemInputAllocTable() {
+  const wrap = document.getElementById('sysInputAllocTableWrap');
+  if (!wrap) return;
+  const selSet = new Set(sysInputPreviewState.selectedDistBranches || POS_BRANCH_IDS);
+  wrap.innerHTML = `
+    <table class="sysinput-alloc-table">
+      <thead>
+        <tr>
+          <th>Model</th>
+          <th class="${selSet.has('br-molave') ? '' : 'sysinput-col-off'}">MOLAVE</th>
+          <th class="${selSet.has('br-tambulig') ? '' : 'sysinput-col-off'}">TAMBULIG</th>
+          <th class="${selSet.has('br-bonifacio') ? '' : 'sysinput-col-off'}">BONIFACIO</th>
+          <th>Total</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${sysInputPreviewState.items
+          .map((it, idx) => {
+            const bq = it.branchQtys || { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+            const tot = getItemTotalPieces(it);
+            return `
+              <tr>
+                <td>${escPosHtml(it.displayName)}</td>
+                <td class="${selSet.has('br-molave') ? '' : 'sysinput-col-off'}"><input type="number" class="sysinput-alloc-inp" data-idx="${idx}" data-bid="br-molave" min="0" step="1" value="${bq['br-molave'] || 0}" /></td>
+                <td class="${selSet.has('br-tambulig') ? '' : 'sysinput-col-off'}"><input type="number" class="sysinput-alloc-inp" data-idx="${idx}" data-bid="br-tambulig" min="0" step="1" value="${bq['br-tambulig'] || 0}" /></td>
+                <td class="${selSet.has('br-bonifacio') ? '' : 'sysinput-col-off'}"><input type="number" class="sysinput-alloc-inp" data-idx="${idx}" data-bid="br-bonifacio" min="0" step="1" value="${bq['br-bonifacio'] || 0}" /></td>
+                <td class="sysinput-alloc-rowtot" data-idx="${idx}"><strong>${tot}</strong></td>
+              </tr>`;
+          })
+          .join('')}
+      </tbody>
+    </table>
+  `;
+
+  wrap.querySelectorAll('.sysinput-alloc-inp').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const idx = Number(inp.dataset.idx);
+      const bid = inp.dataset.bid;
+      const it = sysInputPreviewState.items[idx];
+      if (!it || !bid) return;
+      if (!it.branchQtys) it.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0 };
+      it.branchQtys[bid] = Math.max(0, Math.round(Number(inp.value) || 0));
+      it.qty = getItemTotalPieces(it);
+      const totCell = wrap.querySelector(`.sysinput-alloc-rowtot[data-idx="${idx}"]`);
+      if (totCell) totCell.innerHTML = `<strong>${it.qty}</strong>`;
+      syncSysInputBackToPosIfNeeded();
+      renderSystemInputSheetsStage();
+    });
+  });
+}
+
+function renderSystemInputSheetsStage() {
+  const stage = document.getElementById('sysInputPaperStage');
+  const subEl = document.getElementById('sysInputModalSub');
+  if (!stage) return;
+  const sheets = getComputedSystemInputSheets();
+  const grandPieces = sheets.reduce((s, sh) => s + sh.totalPieces, 0);
+  const grandCost = sheets.reduce((s, sh) => s + sh.totalCostValue, 0);
+  const grandSrp = sheets.reduce((s, sh) => s + sh.totalSrpValue, 0);
+
+  if (subEl) {
+    const supCostTotals = new Map();
+    let abMainCount = 0;
+    let srpEditCount = 0;
+    for (const it of sysInputPreviewState.items || []) {
+      const sName = it.supplier || 'A&K';
+      const activeIds = sysInputPreviewState.distMode === 'single'
+        ? null
+        : (sysInputPreviewState.selectedDistBranches || POS_BRANCH_IDS);
+      const q = activeIds
+        ? activeIds.reduce((sum, bid) => sum + Math.max(0, Math.round(Number(it.branchQtys?.[bid]) || 0)), 0)
+        : getItemTotalPieces(it);
+      const info = getSysInputRowAbCostInfo(it);
+      const shownCost = it.previewUseAbMain && info.targetAbCost > 0 ? info.targetAbCost : info.actualCost;
+      const origSrp = Math.max(0, Number(it.srp) || 0);
+      const hasSrpEdit = it.previewSrp != null && Number(it.previewSrp) > 0 && Math.abs(Number(it.previewSrp) - origSrp) > 0.005;
+      if (it.previewUseAbMain && info.targetAbCost > 0 && q > 0) abMainCount++;
+      if (hasSrpEdit && q > 0) srpEditCount++;
+      if (q > 0) supCostTotals.set(sName, (supCostTotals.get(sName) || 0) + q * shownCost);
+    }
+    const supText = supCostTotals.size > 1
+      ? ` (${[...supCostTotals.entries()].map(([k, v]) => `${k === 'Online Purchase' ? 'Online' : k === 'AB Main Supplier' ? 'AB' : k}: ₱${fmtSheetMoney(v)}`).join(' · ')})`
+      : '';
+    const abNote = sysInputPreviewState.includeCost && abMainCount > 0 ? ` • ${abMainCount} AB Main` : '';
+    const srpNote = srpEditCount > 0 ? ` • ${srpEditCount} SRP edited (Web SRP retained)` : '';
+    subEl.textContent = `${sysInputPreviewState.supplierLabel || 'Order'} • ${sheets.length} sheet(s) • ${grandPieces} pcs${sysInputPreviewState.includeCost ? ` • Cost ₱${fmtSheetMoney(grandCost)}${supText}` : ''} • SRP ₱${fmtSheetMoney(grandSrp)}${abNote}${srpNote}`;
+  }
+
+  if (!sheets.length) {
+    stage.innerHTML = `<div style="padding:24px;text-align:center;color:#57534e;background:#fff;border-radius:8px;">All branch quantities are 0. Assign at least 1 piece above.</div>`;
+    return;
+  }
+
+  stage.innerHTML = sheets.map(renderSystemInputSheetHtml).join('');
+  stage.querySelectorAll('.sysinput-branch-png').forEach((btn) => {
+    btn.addEventListener('click', () => downloadSystemInputPng(btn.dataset.bid));
+  });
+  stage.querySelectorAll('.sysinput-branch-msg').forEach((btn) => {
+    btn.addEventListener('click', () => shareSystemInputToMessenger(btn.dataset.bid));
+  });
+}
+
+function syncSysInputAbControlsUi() {
+  const items = sysInputPreviewState.items || [];
+  const eligible = items.filter((it) => getSysInputRowAbCostInfo(it).targetAbCost > 0);
+  const selectedAb = eligible.filter((it) => Boolean(it.previewUseAbMain));
+  const srpEdited = items.filter((it) => it.previewSrp != null && Number(it.previewSrp) > 0 && Math.abs(Number(it.previewSrp) - (Number(it.srp) || 0)) > 0.005);
+  const includeCost = Boolean(sysInputPreviewState.includeCost);
+
+  const abBlock = document.getElementById('sysInputAbCostBlock');
+  if (abBlock) abBlock.classList.remove('hidden');
+
+  document.querySelectorAll('#sysInputAbBulkTabs .sysinput-seg-btn').forEach((b) => {
+    const mode = b.dataset.abmode;
+    if (!includeCost && (mode === 'original' || mode === 'all_ab')) {
+      b.classList.add('hidden');
+    } else {
+      b.classList.remove('hidden');
+    }
+  });
+  ['sysInputAbSelectAllBtn', 'sysInputAbSelectOnlineBtn', 'sysInputAbClearAllBtn'].forEach((id) => {
+    document.getElementById(id)?.classList.toggle('hidden', !includeCost);
+  });
+
+  const pickBtn = document.getElementById('sysInputAbPickToggleBtn');
+  if (pickBtn) {
+    pickBtn.textContent = includeCost
+      ? `Pick Cost & SRP (${selectedAb.length}${srpEdited.length ? ` · ${srpEdited.length} SRP` : ''})`
+      : `Edit Preview SRP (${srpEdited.length})`;
+  }
+
+  const isAllAb = includeCost && eligible.length > 0 && selectedAb.length === eligible.length;
+  const isOrigAll = selectedAb.length === 0;
+  document.querySelectorAll('#sysInputAbBulkTabs .sysinput-seg-btn').forEach((b) => {
+    const mode = b.dataset.abmode;
+    const on = !includeCost
+      ? mode === 'pick' && (sysInputPreviewState.showAbPicker || srpEdited.length > 0)
+      : mode === 'original'
+        ? isOrigAll && srpEdited.length === 0 && !sysInputPreviewState.showAbPicker
+        : mode === 'all_ab'
+          ? isAllAb
+          : sysInputPreviewState.showAbPicker || (!isOrigAll && !isAllAb) || srpEdited.length > 0;
+    b.classList.toggle('active', on);
+  });
+
+  const pickBox = document.getElementById('sysInputAbPickBox');
+  if (pickBox) pickBox.classList.toggle('hidden', !sysInputPreviewState.showAbPicker);
+}
+
+function buildSysInputAbRowBadgeAndMeta(it, includeCost) {
+  const info = getSysInputRowAbCostInfo(it);
+  const hasAb = info.targetAbCost > 0;
+  const useAb = Boolean(it.previewUseAbMain && hasAb);
+  const shownCost = useAb ? info.targetAbCost : info.actualCost;
+  const origSrp = Math.max(0, Number(it.srp) || 0);
+  const webSrp = Math.max(0, Number(it.webSrp) || origSrp);
+  const shownSrp = it.previewSrp != null && Number(it.previewSrp) > 0 ? Number(it.previewSrp) : origSrp;
+  const isSrpChanged = Math.abs(shownSrp - webSrp) > 0.005;
+  const costExceedsSrp = includeCost && shownCost > 0 && shownSrp > 0 && shownCost > shownSrp;
+  const metaHtml = `Web SRP: ₱${fmtSheetMoney(webSrp)}${isSrpChanged ? ' <span style="color:#1d4ed8;font-weight:700;">(Retained)</span>' : ''}${costExceedsSrp ? ' <span style="color:#dc2626;font-weight:700;">⚠ Cost&gt;SRP</span>' : ''}`;
+  const isModified = useAb || isSrpChanged;
+  const shownLabel = includeCost
+    ? `${useAb ? 'AB Main' : 'Orig'}: ₱${fmtSheetMoney(shownCost)} · SRP ₱${fmtSheetMoney(shownSrp)}`
+    : `SRP: ₱${fmtSheetMoney(shownSrp)}${isSrpChanged ? ' (Edited)' : ''}`;
+  return { info, hasAb, useAb, shownSrp, isSrpChanged, isModified, metaHtml, shownLabel };
+}
+
+function renderSystemInputAbPickTable() {
+  const wrap = document.getElementById('sysInputAbPickTableWrap');
+  if (!wrap) return;
+  const items = sysInputPreviewState.items || [];
+  const includeCost = Boolean(sysInputPreviewState.includeCost);
+  wrap.innerHTML = `
+    <table class="sysinput-alloc-table">
+      <thead>
+        <tr>
+          ${includeCost ? '<th style="width:34px;">AB?</th>' : ''}
+          <th>Model &amp; Supplier</th>
+          ${includeCost ? '<th>Orig Cost</th><th>AB Main Cost</th>' : ''}
+          <th>Preview SRP (Retains Web SRP)</th>
+          <th>Shown in Sheet</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${items
+          .map((it, idx) => {
+            const st = buildSysInputAbRowBadgeAndMeta(it, includeCost);
+            const supTag = it.supplier === 'Online Purchase' ? 'Online' : it.supplier || 'A&K';
+            return `
+              <tr data-abpick-row="${idx}">
+                ${includeCost ? `<td><input type="checkbox" class="sysinput-ab-row-chk" data-idx="${idx}" ${st.useAb ? 'checked' : ''} ${st.hasAb ? '' : 'disabled'} /></td>` : ''}
+                <td style="text-align:left;">
+                  <strong>${escPosHtml(it.displayName)}</strong>
+                  <span class="sysinput-ab-pill" style="margin-left:4px;">${escPosHtml(supTag)}</span>
+                </td>
+                ${includeCost ? `<td>₱${fmtSheetMoney(st.info.actualCost)}</td><td>${st.hasAb ? `<span style="color:#1e40af;font-weight:700;">₱${fmtSheetMoney(st.info.targetAbCost)}</span> <span class="muted small" style="color:#57534e;">(${escPosHtml(st.info.sourceTag)})</span>` : '<span class="muted small" style="color:#78716c;">No AB Main saved</span>'}</td>` : ''}
+                <td>
+                  <div style="display:flex;align-items:center;justify-content:center;gap:4px;">
+                    <input type="number" min="0" step="1" class="sysinput-srp-inp" data-idx="${idx}" value="${st.shownSrp}" style="width:86px;" />
+                    <button type="button" class="sysinput-mini-btn sysinput-reset-row-srp ${st.isSrpChanged ? '' : 'hidden'}" data-idx="${idx}" title="Restore Web AB SRP" style="padding:2px 6px;min-height:24px;">↺</button>
+                  </div>
+                  <div class="sysinput-srp-meta small" style="color:#57534e;margin-top:2px;">${st.metaHtml}</div>
+                </td>
+                <td><span class="sysinput-ab-pill sysinput-row-shown ${st.isModified ? 'active' : ''}">${st.shownLabel}</span></td>
+              </tr>`;
+          })
+          .join('')}
+      </tbody>
+    </table>
+  `;
+
+  wrap.querySelectorAll('.sysinput-ab-row-chk').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      const it = sysInputPreviewState.items[Number(chk.dataset.idx)];
+      if (!it) return;
+      it.previewUseAbMain = Boolean(chk.checked);
+      syncSysInputAbControlsUi();
+      renderSystemInputAbPickTable();
+      renderSystemInputSheetsStage();
+      persistSysInputPreviewFormat();
+    });
+  });
+
+  const refreshRowSrpUi = (idx, it) => {
+    const tr = wrap.querySelector(`tr[data-abpick-row="${idx}"]`);
+    if (!tr) return;
+    const st = buildSysInputAbRowBadgeAndMeta(it, includeCost);
+    const metaEl = tr.querySelector('.sysinput-srp-meta');
+    if (metaEl) metaEl.innerHTML = st.metaHtml;
+    const resetBtn = tr.querySelector('.sysinput-reset-row-srp');
+    if (resetBtn) resetBtn.classList.toggle('hidden', !st.isSrpChanged);
+    const shownEl = tr.querySelector('.sysinput-row-shown');
+    if (shownEl) {
+      shownEl.textContent = st.shownLabel;
+      shownEl.classList.toggle('active', st.isModified);
+    }
+    syncSysInputAbControlsUi();
+    renderSystemInputSheetsStage();
+    persistSysInputPreviewFormat();
+  };
+
+  wrap.querySelectorAll('.sysinput-srp-inp').forEach((inp) => {
+    inp.addEventListener('input', () => {
+      const idx = Number(inp.dataset.idx);
+      const it = sysInputPreviewState.items[idx];
+      if (!it) return;
+      const val = Math.max(0, Number(inp.value) || 0);
+      const origSrp = Math.max(0, Number(it.srp) || 0);
+      it.previewSrp = val > 0 && Math.abs(val - origSrp) > 0.005 ? val : null;
+      refreshRowSrpUi(idx, it);
+    });
+  });
+
+  wrap.querySelectorAll('.sysinput-reset-row-srp').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.idx);
+      const it = sysInputPreviewState.items[idx];
+      if (!it) return;
+      it.previewSrp = null;
+      const inp = wrap.querySelector(`.sysinput-srp-inp[data-idx="${idx}"]`);
+      if (inp) inp.value = String(Math.max(0, Number(it.srp) || 0));
+      refreshRowSrpUi(idx, it);
+    });
+  });
+}
+
+function setSysInputAbSelectionMode(mode) {
+  const items = sysInputPreviewState.items || [];
+  if (mode === 'all_ab') {
+    for (const it of items) {
+      it.previewUseAbMain = getSysInputRowAbCostInfo(it).targetAbCost > 0;
+    }
+    sysInputPreviewState.showAbPicker = true;
+  } else if (mode === 'online_ab') {
+    for (const it of items) {
+      const isOnline = String(it.supplier || '').toLowerCase().includes('online');
+      if (isOnline && getSysInputRowAbCostInfo(it).targetAbCost > 0) it.previewUseAbMain = true;
+    }
+    sysInputPreviewState.showAbPicker = true;
+  } else if (mode === 'original') {
+    for (const it of items) it.previewUseAbMain = false;
+    sysInputPreviewState.showAbPicker = false;
+  } else if (mode === 'pick') {
+    sysInputPreviewState.showAbPicker = !sysInputPreviewState.showAbPicker;
+  }
+  renderSystemInputPreviewModal();
+  persistSysInputPreviewFormat();
+}
+
+function renderSystemInputPreviewModal() {
+  document.querySelectorAll('#sysInputCostTabs .sysinput-seg-btn').forEach((b) => {
+    b.classList.toggle('active', (b.dataset.cost === '1') === Boolean(sysInputPreviewState.includeCost));
+  });
+  document.querySelectorAll('#sysInputDistTabs .sysinput-seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.dist === sysInputPreviewState.distMode);
+  });
+  const brSel = document.getElementById('sysInputSingleBranchSel');
+  if (brSel) {
+    brSel.value = sysInputPreviewState.singleBranchId || 'br-molave';
+    brSel.classList.toggle('hidden', sysInputPreviewState.distMode !== 'single');
+  }
+  const allocBox = document.getElementById('sysInputAllocBox');
+  if (allocBox) {
+    allocBox.classList.toggle('hidden', sysInputPreviewState.distMode !== 'distributed');
+    if (sysInputPreviewState.distMode === 'distributed') {
+      syncBranchTargetsUi('sysinput', sysInputPreviewState.selectedDistBranches);
+    }
+  }
+  const distinctSups = new Set((sysInputPreviewState.items || []).map((it) => it.supplier || 'A&K'));
+  const groupBlock = document.getElementById('sysInputGroupBlock');
+  if (groupBlock) groupBlock.classList.toggle('hidden', distinctSups.size <= 1);
+  document.querySelectorAll('#sysInputGroupTabs .sysinput-seg-btn').forEach((b) => {
+    b.classList.toggle('active', (b.dataset.supgroup === '1') === Boolean(sysInputPreviewState.splitBySupplier));
+  });
+  syncSysInputAbControlsUi();
+  if (sysInputPreviewState.showAbPicker) renderSystemInputAbPickTable();
+  const backBtn = document.getElementById('sysInputBackToPosBtn');
+  if (backBtn) backBtn.classList.toggle('hidden', sysInputPreviewState.source !== 'pos');
+  const msgEl = document.getElementById('sysInputStatusMsg');
+  if (msgEl) msgEl.innerHTML = sysInputPreviewState.restoredStatusHtml || '';
+
+  if (sysInputPreviewState.distMode === 'distributed') renderSystemInputAllocTable();
+  renderSystemInputSheetsStage();
+}
+
+function renderSystemInputSheetsToCanvas(sheets) {
+  const scale = 2;
+  const fontFamily = 'Calibri, Arial, Helvetica, sans-serif';
+  const rowH = 30;
+  const outerPadX = 16;
+  const outerPadY = 16;
+  const sheetGap = 24;
+  const extraRightColW = 36;
+
+  const tmpCanvas = document.createElement('canvas');
+  const tmpCtx = tmpCanvas.getContext('2d');
+  tmpCtx.font = `16px ${fontFamily}`;
+
+  let maxNameW = 240;
+  for (const sh of sheets) {
+    const titleW = Math.ceil(tmpCtx.measureText(sh.headerTitle || '').width);
+    maxNameW = Math.max(maxNameW, titleW - 70);
+    for (const r of sh.rows || []) {
+      maxNameW = Math.max(maxNameW, Math.ceil(tmpCtx.measureText(String(r.name || '')).width) + 26);
+    }
+  }
+  const colNameW = Math.min(500, Math.max(255, maxNameW));
+  const colPcsW = 92;
+  const colCostW = 120;
+  const colSrpW = 122;
+
+  const hasAnyCost = sheets.some((s) => s.includeCost);
+  const tableW = colNameW + colPcsW + (hasAnyCost ? colCostW : 0) + colSrpW + extraRightColW;
+  const totalCanvasW = tableW + outerPadX * 2;
+
+  const sheetHeights = sheets.map((sh) => (sh.rows.length + 4) * rowH);
+  const totalCanvasH = outerPadY * 2 + sheetHeights.reduce((s, h) => s + h, 0) + Math.max(0, sheets.length - 1) * sheetGap;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = totalCanvasW * scale;
+  canvas.height = totalCanvasH * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(scale, scale);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, totalCanvasW, totalCanvasH);
+
+  let yCursor = outerPadY;
+  for (const sh of sheets) {
+    const cols = sh.includeCost
+      ? [colNameW, colPcsW, colCostW, colSrpW, extraRightColW]
+      : [colNameW, colPcsW, colSrpW, extraRightColW];
+    const colX = [outerPadX];
+    for (let i = 0; i < cols.length; i++) colX.push(colX[i] + cols[i]);
+    const numRows = sh.rows.length + 4;
+
+    ctx.strokeStyle = '#d4d4d4';
+    ctx.lineWidth = 1;
+    for (let r = 0; r <= numRows; r++) {
+      const y = Math.round(yCursor + r * rowH) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(colX[0], y);
+      ctx.lineTo(colX[cols.length], y);
+      ctx.stroke();
+    }
+    for (let c = 0; c <= cols.length; c++) {
+      const x = Math.round(colX[c]) + 0.5;
+      ctx.beginPath();
+      const startY = c === 1 ? yCursor + rowH : yCursor;
+      ctx.moveTo(x, startY);
+      ctx.lineTo(x, yCursor + numRows * rowH);
+      ctx.stroke();
+    }
+
+    const headerBotY = Math.round(yCursor + 2 * rowH);
+    ctx.strokeStyle = '#737373';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(colX[0], headerBotY);
+    ctx.lineTo(colX[cols.length - 1], headerBotY);
+    ctx.stroke();
+
+    ctx.fillStyle = '#000000';
+    ctx.textBaseline = 'middle';
+
+    ctx.font = `700 16.5px ${fontFamily}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(sh.headerTitle, colX[0] + 10, yCursor + rowH * 0.52);
+
+    ctx.font = `700 16px ${fontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.fillText('PIECES', colX[1] + cols[1] / 2, yCursor + rowH * 1.5);
+    ctx.textAlign = 'left';
+    if (sh.includeCost) {
+      ctx.fillText('COST', colX[2] + 10, yCursor + rowH * 1.5);
+      ctx.fillText('SRP', colX[3] + 10, yCursor + rowH * 1.5);
+    } else {
+      ctx.fillText('SRP', colX[2] + 10, yCursor + rowH * 1.5);
+    }
+
+    ctx.font = `400 16px ${fontFamily}`;
+    sh.rows.forEach((row, i) => {
+      const midY = yCursor + (2 + i + 0.52) * rowH;
+      ctx.textAlign = 'left';
+      ctx.fillText(String(row.name || ''), colX[0] + 10, midY, cols[0] - 18);
+      ctx.textAlign = 'center';
+      ctx.fillText(String(row.pieces), colX[1] + cols[1] / 2, midY);
+      ctx.textAlign = 'right';
+      if (sh.includeCost) {
+        ctx.fillText(fmtSheetMoney(row.cost), colX[3] - 10, midY);
+        ctx.fillText(fmtSheetMoney(row.srp), colX[4] - 10, midY);
+      } else {
+        ctx.fillText(fmtSheetMoney(row.srp), colX[3] - 10, midY);
+      }
+    });
+
+    const totTopY = Math.round(yCursor + (2 + sh.rows.length) * rowH) + 0.5;
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(colX[1], totTopY);
+    ctx.lineTo(colX[2], totTopY);
+    ctx.stroke();
+
+    ctx.font = `400 16px ${fontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(String(sh.totalPieces), colX[1] + cols[1] / 2, totTopY + rowH * 0.5);
+
+    yCursor += numRows * rowH + sheetGap;
+  }
+
+  return canvas;
+}
+
+function canvasToPngBlob(canvas) {
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), 'image/png');
+  });
+}
+
+function buildSystemInputFilename(sheets) {
+  const day = todayStr || new Date().toISOString().slice(0, 10);
+  const tag = sheets.length === 1 ? sheets[0].branchLabel : 'ALL_BRANCHES';
+  const modeTag = sysInputPreviewState.includeCost ? 'WITH_COST' : 'SRP_ONLY';
+  return `FOR_SYSTEM_INPUT_${tag}_${modeTag}_${day}.png`;
+}
+
+function buildSystemInputCopyText(sheets) {
+  return sheets
+    .map((sh) => {
+      const lines = [sh.headerTitle];
+      for (const r of sh.rows) {
+        lines.push(
+          sh.includeCost
+            ? `${r.name} — ${r.pieces} pcs | Cost ₱${fmtSheetMoney(r.cost)} | SRP ₱${fmtSheetMoney(r.srp)}`
+            : `${r.name} — ${r.pieces} pcs | SRP ₱${fmtSheetMoney(r.srp)}`
+        );
+      }
+      lines.push(`TOTAL PIECES: ${sh.totalPieces}`);
+      return lines.join('\n');
+    })
+    .join('\n\n');
+}
+
+async function downloadSystemInputPng(branchFilterId = '') {
+  flushSysInputCloudSync();
+  const sheets = getComputedSystemInputSheets(branchFilterId);
+  const msgEl = document.getElementById('sysInputStatusMsg');
+  if (!sheets.length) return;
+  const canvas = renderSystemInputSheetsToCanvas(sheets);
+  const blob = await canvasToPngBlob(canvas);
+  if (!blob) return;
+  const fname = buildSystemInputFilename(sheets);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fname;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  if (msgEl) msgEl.textContent = `✓ Downloaded picture: ${fname}`;
+}
+
+async function shareSystemInputToMessenger(branchFilterId = '') {
+  flushSysInputCloudSync();
+  const sheets = getComputedSystemInputSheets(branchFilterId);
+  const msgEl = document.getElementById('sysInputStatusMsg');
+  if (!sheets.length) return;
+  const canvas = renderSystemInputSheetsToCanvas(sheets);
+  const blob = await canvasToPngBlob(canvas);
+  if (!blob) return;
+  const fname = buildSystemInputFilename(sheets);
+  const shareText = sheets.map((s) => `${s.headerTitle} (${s.totalPieces} pcs)`).join(' • ');
+
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof File === 'function') {
+    try {
+      const pngFile = new File([blob], fname, { type: 'image/png' });
+      if (!navigator.canShare || navigator.canShare({ files: [pngFile] })) {
+        await navigator.share({
+          files: [pngFile],
+          title: sheets[0]?.headerTitle || 'FOR SYSTEM INPUT',
+          text: shareText,
+        });
+        if (msgEl) msgEl.textContent = '✓ Shared picture via device Share Sheet (Messenger ready)!';
+        return;
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+
+  let copiedImage = false;
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem === 'function') {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      copiedImage = true;
+    } catch {
+      copiedImage = false;
+    }
+  }
+
+  if (!copiedImage) {
+    await downloadSystemInputPng(branchFilterId);
+  }
+
+  if (msgEl) {
+    msgEl.innerHTML = copiedImage
+      ? `<span>✓ Sheet picture copied! Press <strong>Ctrl+V</strong> inside Messenger chat to send →</span> <a href="https://www.messenger.com/" target="_blank" rel="noopener noreferrer">Open Messenger ↗</a>`
+      : `<span>✓ PNG picture saved (${escPosHtml(fname)}) — drag &amp; drop it into Messenger →</span> <a href="https://www.messenger.com/" target="_blank" rel="noopener noreferrer">Open Messenger ↗</a>`;
+  }
+}
+
+document.getElementById('openPosOrderModalBtn')?.addEventListener('click', openPosOrderModal);
+document.getElementById('closePosOrderBtn')?.addEventListener('click', () => {
+  document.getElementById('posOrderModal')?.classList.add('hidden');
+});
+document.getElementById('posOrderModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'posOrderModal') e.currentTarget.classList.add('hidden');
+});
+
+document.querySelectorAll('#posSupplierTabs .pos-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    // Switching top Supplier only selects supplier for NEW items added next — preserves existing A&K / Online lines separately!
+    const nextSup = btn.dataset.supplier || 'A&K';
+    posOrderState.supplier = nextSup;
+    document.querySelectorAll('#posSupplierTabs .pos-pill').forEach((b) => b.classList.toggle('active', b === btn));
+    persistPosDraft();
+    renderPosCatalogList();
+    renderPosCartList();
+  });
+});
+
+document.getElementById('posOpenSavedBtn')?.addEventListener('click', () => {
+  const drawer = document.getElementById('posSavedDrawer');
+  if (!drawer) return;
+  const hidden = drawer.classList.toggle('hidden');
+  if (!hidden) renderPosSavedDrawer(false);
+});
+document.getElementById('posCloseSavedBtn')?.addEventListener('click', () => {
+  document.getElementById('posSavedDrawer')?.classList.add('hidden');
+});
+document.getElementById('posSavedSearchInp')?.addEventListener('input', () => renderPosSavedDrawer(false));
+
+document.getElementById('posNewOrderBtn')?.addEventListener('click', () => {
+  if (posOrderState.cart.length > 0 && !posOrderState.activeOrderId && !confirm('Start a new blank POS order (clears current unsaved cart)?')) return;
+  posOrderState.cart = [];
+  posOrderState.activeOrderId = null;
+  posOrderState.previewFormat = null;
+  posOrderState.orderTitle = '';
+  posOrderState.editingCostUid = null;
+  const titleEl = document.getElementById('posOrderTitleInput');
+  if (titleEl) titleEl.value = '';
+  const msgEl = document.getElementById('posCartMsg');
+  if (msgEl) msgEl.textContent = 'Started a new blank order draft.';
+  persistPosDraft();
+  renderPosCatalogList();
+  renderPosCartList();
+});
+
+document.querySelectorAll('#posDistModeTabs .pos-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.dist === 'distributed' ? 'distributed' : 'single';
+    posOrderState.distMode = mode;
+    document.querySelectorAll('#posDistModeTabs .pos-pill').forEach((b) => b.classList.toggle('active', b === btn));
+    document.getElementById('posSingleBranchSel')?.classList.toggle('hidden', mode !== 'single');
+    if (mode === 'distributed') {
+      const tgtBranches = posOrderState.selectedDistBranches?.length ? posOrderState.selectedDistBranches : POS_BRANCH_IDS;
+      for (const r of posOrderState.cart) {
+        if (!r.branchQtys || getItemTotalPieces(r) === 0) {
+          const bid = tgtBranches.includes(posOrderState.singleBranchId) ? posOrderState.singleBranchId : tgtBranches[0];
+          r.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, [bid]: r.qty || 0 };
+        }
+      }
+    }
+    syncPosBranchChangeIntoPreviewFormat();
+    persistPosDraft();
+    renderPosCartList();
+  });
+});
+
+document.querySelectorAll('.pos-dist-br-chk').forEach((chk) => {
+  chk.addEventListener('change', () => {
+    const checked = POS_BRANCH_IDS.filter((bid) => document.querySelector(`.pos-dist-br-chk[value="${bid}"]`)?.checked);
+    if (!checked.length) {
+      chk.checked = true;
+      return;
+    }
+    posOrderState.selectedDistBranches = checked;
+    applySplitModeToItems(posOrderState.cart, 'demand', checked);
+    syncPosBranchChangeIntoPreviewFormat();
+    persistPosDraft();
+    renderPosCartList();
+  });
+});
+
+document.querySelectorAll('.pos-pair-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const list = String(btn.dataset.branches || '').split(',').filter((b) => POS_BRANCH_LABELS[b]);
+    if (!list.length) return;
+    posOrderState.selectedDistBranches = list;
+    applySplitModeToItems(posOrderState.cart, 'demand', list);
+    syncPosBranchChangeIntoPreviewFormat();
+    persistPosDraft();
+    renderPosCartList();
+  });
+});
+
+document.getElementById('posSingleBranchSel')?.addEventListener('change', (e) => {
+  const newBid = e.target.value || 'br-molave';
+  posOrderState.singleBranchId = newBid;
+  if (posOrderState.distMode === 'single') {
+    for (const r of posOrderState.cart) {
+      const tot = getItemTotalPieces(r);
+      r.branchQtys = { 'br-molave': 0, 'br-tambulig': 0, 'br-bonifacio': 0, [newBid]: tot };
+      r.qty = tot;
+    }
+  }
+  syncPosBranchChangeIntoPreviewFormat();
+  persistPosDraft();
+  renderPosCartList();
+});
+
+document.getElementById('posOrderTitleInput')?.addEventListener('input', (e) => {
+  posOrderState.orderTitle = e.target.value;
+  persistPosDraft();
+});
+
+document.querySelectorAll('#posMobilePaneTabs .pos-pane-tab').forEach((btn) => {
+  btn.addEventListener('click', () => setPosMobilePane(btn.dataset.pane));
+});
+
+document.getElementById('posCatalogSearch')?.addEventListener('input', (e) => {
+  posOrderState.search = e.target.value;
+  renderPosCatalogList();
+});
+
+document.querySelectorAll('#posTypeFilterPills .pos-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    posOrderState.productType = btn.dataset.type || 'ALL';
+    document.querySelectorAll('#posTypeFilterPills .pos-pill').forEach((b) => b.classList.toggle('active', b === btn));
+    renderPosCatalogList();
+  });
+});
+
+document.getElementById('posBrandFilterSel')?.addEventListener('change', (e) => {
+  posOrderState.brand = e.target.value || '';
+  renderPosCatalogList();
+});
+
+document.getElementById('posCustomToggleBtn')?.addEventListener('click', () => {
+  const form = document.getElementById('posCustomForm');
+  if (!form) return;
+  const hidden = form.classList.toggle('hidden');
+  if (!hidden) document.getElementById('posCustomName')?.focus();
+});
+
+document.getElementById('posAddCustomBtn')?.addEventListener('click', addCustomItemToPosCart);
+document.getElementById('posCustomSrp')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); addCustomItemToPosCart(); }
+});
+document.querySelectorAll('.pos-quick-split-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const allowed = posOrderState.selectedDistBranches?.length ? posOrderState.selectedDistBranches : POS_BRANCH_IDS;
+    applySplitModeToItems(posOrderState.cart, btn.dataset.mode, allowed);
+    persistPosDraft();
+    renderPosCartList();
+  });
+});
+
+document.getElementById('posClearCartBtn')?.addEventListener('click', () => {
+  if (!posOrderState.cart.length) return;
+  if (!confirm('Clear all items from the POS cart?')) return;
+  posOrderState.cart = [];
+  posOrderState.activeOrderId = null;
+  posOrderState.previewFormat = null;
+  posOrderState.editingCostUid = null;
+  persistPosDraft();
+  renderPosCatalogList();
+  renderPosCartList();
+});
+
+document.getElementById('posSavePendingBtn')?.addEventListener('click', () => savePosCartAsPendingOrder({ asCopy: false }));
+document.getElementById('posSaveCopyBtn')?.addEventListener('click', () => savePosCartAsPendingOrder({ asCopy: true }));
+document.getElementById('posOpenPreviewBtn')?.addEventListener('click', openSystemInputPreviewFromPos);
+
+document.getElementById('reorderSystemInputBtn')?.addEventListener('click', () => {
+  openSystemInputPreviewFromOrder(null);
+});
+document.getElementById('closeSysInputBtn')?.addEventListener('click', () => {
+  flushSysInputCloudSync();
+  document.getElementById('systemInputPreviewModal')?.classList.add('hidden');
+});
+document.getElementById('systemInputPreviewModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'systemInputPreviewModal') {
+    flushSysInputCloudSync();
+    e.currentTarget.classList.add('hidden');
+  }
+});
+document.getElementById('sysInputBackToPosBtn')?.addEventListener('click', () => {
+  flushSysInputCloudSync();
+  document.getElementById('systemInputPreviewModal')?.classList.add('hidden');
+  openPosOrderModal();
+});
+
+document.querySelectorAll('#sysInputCostTabs .sysinput-seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    sysInputPreviewState.includeCost = btn.dataset.cost === '1';
+    renderSystemInputPreviewModal();
+    persistSysInputPreviewFormat();
+  });
+});
+document.querySelectorAll('#sysInputGroupTabs .sysinput-seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    sysInputPreviewState.splitBySupplier = btn.dataset.supgroup === '1';
+    renderSystemInputPreviewModal();
+    persistSysInputPreviewFormat();
+  });
+});
+document.querySelectorAll('#sysInputAbBulkTabs .sysinput-seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    setSysInputAbSelectionMode(btn.dataset.abmode || 'original');
+  });
+});
+document.getElementById('sysInputAbSelectAllBtn')?.addEventListener('click', () => setSysInputAbSelectionMode('all_ab'));
+document.getElementById('sysInputAbSelectOnlineBtn')?.addEventListener('click', () => setSysInputAbSelectionMode('online_ab'));
+document.getElementById('sysInputAbClearAllBtn')?.addEventListener('click', () => {
+  for (const it of sysInputPreviewState.items || []) it.previewUseAbMain = false;
+  syncSysInputAbControlsUi();
+  renderSystemInputAbPickTable();
+  renderSystemInputSheetsStage();
+  persistSysInputPreviewFormat();
+});
+document.getElementById('sysInputAbResetSrpBtn')?.addEventListener('click', () => {
+  for (const it of sysInputPreviewState.items || []) it.previewSrp = null;
+  syncSysInputAbControlsUi();
+  renderSystemInputAbPickTable();
+  renderSystemInputSheetsStage();
+  persistSysInputPreviewFormat();
+});
+document.querySelectorAll('#sysInputDistTabs .sysinput-seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    sysInputPreviewState.distMode = btn.dataset.dist === 'distributed' ? 'distributed' : 'single';
+    renderSystemInputPreviewModal();
+    persistSysInputPreviewFormat();
+  });
+});
+document.getElementById('sysInputSingleBranchSel')?.addEventListener('change', (e) => {
+  sysInputPreviewState.singleBranchId = e.target.value || 'br-molave';
+  renderSystemInputSheetsStage();
+  persistSysInputPreviewFormat();
+});
+document.querySelectorAll('.sysinput-br-chk').forEach((chk) => {
+  chk.addEventListener('change', () => {
+    const checked = POS_BRANCH_IDS.filter((bid) => document.querySelector(`.sysinput-br-chk[value="${bid}"]`)?.checked);
+    if (!checked.length) {
+      chk.checked = true;
+      return;
+    }
+    sysInputPreviewState.selectedDistBranches = checked;
+    if (sysInputPreviewState.source === 'pos') posOrderState.selectedDistBranches = [...checked];
+    applySplitModeToItems(sysInputPreviewState.items, 'demand', checked);
+    syncSysInputBackToPosIfNeeded();
+    renderSystemInputPreviewModal();
+    persistSysInputPreviewFormat();
+  });
+});
+document.querySelectorAll('#sysInputAllocBox [data-branch-set]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const list = String(btn.dataset.branchSet || '').split(',').filter((b) => POS_BRANCH_LABELS[b]);
+    if (!list.length) return;
+    sysInputPreviewState.selectedDistBranches = list;
+    if (sysInputPreviewState.source === 'pos') posOrderState.selectedDistBranches = [...list];
+    applySplitModeToItems(sysInputPreviewState.items, 'demand', list);
+    syncSysInputBackToPosIfNeeded();
+    renderSystemInputPreviewModal();
+    persistSysInputPreviewFormat();
+  });
+});
+document.querySelectorAll('#sysInputAllocBox [data-split]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const allowed = sysInputPreviewState.selectedDistBranches?.length ? sysInputPreviewState.selectedDistBranches : POS_BRANCH_IDS;
+    applySplitModeToItems(sysInputPreviewState.items, btn.dataset.split, allowed);
+    syncSysInputBackToPosIfNeeded();
+    renderSystemInputPreviewModal();
+    persistSysInputPreviewFormat();
+  });
+});
+
+document.getElementById('sysInputDownloadPngBtn')?.addEventListener('click', () => downloadSystemInputPng(''));
+document.getElementById('sysInputMessengerBtn')?.addEventListener('click', () => shareSystemInputToMessenger(''));
+document.getElementById('sysInputCopyTextBtn')?.addEventListener('click', async (e) => {
+  const sheets = getComputedSystemInputSheets();
+  const ok = await copyTextToClipboard(buildSystemInputCopyText(sheets));
+  const btn = e.currentTarget;
+  btn.textContent = ok ? '✓ COPIED' : 'ERR';
+  setTimeout(() => { btn.textContent = '📋 Copy Text'; }, 1400);
+});
+document.getElementById('sysInputPrintBtn')?.addEventListener('click', () => {
+  document.body.classList.add('printing-system-input');
+  const cleanup = () => document.body.classList.remove('printing-system-input');
+  window.addEventListener('afterprint', cleanup, { once: true });
+  window.print();
+  setTimeout(cleanup, 1500);
+});
+
+// =============================================================================
+// ONLINE BIR BOOKS, OR RECEIPT PHOTO UPLOADS & TAX ESTIMATOR
+// =============================================================================
+const BIR_BRANCH_IDS = ['br-molave', 'br-tambulig', 'br-bonifacio'];
+const BIR_BRANCH_NAMES = {
+  'br-molave': 'Molave',
+  'br-tambulig': 'Tambulig',
+  'br-bonifacio': 'Bonifacio',
+};
+const BIR_INDEX_KEY = 'bir_books_index';
+const birPhotoBlobCache = new Map();
+
+const birBooksState = {
+  initialized: false,
+  subView: 'orMatch',
+  loadedBooks: new Map(),
+  booksIndex: [],
+  lastReconcile: null,
+  lastDisbursements: [],
+  lastSyncedExpenses: [],
+  modalPhotoDeleteFlag: false,
+};
+
+function escBirHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function birBookKey(branchId, ym) {
+  return `bir_book_${branchId}_${ym}`;
+}
+
+function normalizeBirBookDoc(raw, branchId, ym) {
+  const base = raw && typeof raw === 'object' ? raw : {};
+  const bt = base.bookTotals && typeof base.bookTotals === 'object' ? base.bookTotals : {};
+  return {
+    branchId: base.branchId || branchId,
+    month: base.month || ym,
+    orRecords: Array.isArray(base.orRecords) ? base.orRecords : [],
+    disbursements: Array.isArray(base.disbursements) ? base.disbursements : [],
+    bookTotals: {
+      orFrom: String(bt.orFrom || ''),
+      orTo: String(bt.orTo || ''),
+      receiptsTotal: Number(bt.receiptsTotal) || 0,
+      purchasesTotal: Number(bt.purchasesTotal) || 0,
+      opexTotal: Number(bt.opexTotal) || 0,
+      disbTotal: Number(bt.disbTotal) || 0,
+      notes: String(bt.notes || ''),
+      receiptsPhotoRef: String(bt.receiptsPhotoRef || ''),
+      receiptsPhotoImgId: String(bt.receiptsPhotoImgId || ''),
+      disbPhotoRef: String(bt.disbPhotoRef || ''),
+      disbPhotoImgId: String(bt.disbPhotoImgId || ''),
+    },
+    status: String(base.status || 'DRAFT'),
+    submittedAt: base.submittedAt || null,
+    submittedByRole: base.submittedByRole || '',
+    reviewedAt: base.reviewedAt || null,
+    updatedAt: base.updatedAt || null,
+  };
+}
+
+function getBirPeriodRange() {
+  const isAdmin = state.userRole === 'ADMIN';
+  const modeEl = document.getElementById('birPeriodMode');
+  const monthEl = document.getElementById('birMonthInput');
+  const yearEl = document.getElementById('birYearSelect');
+  const branchEl = document.getElementById('birBranchFilter');
+
+  const curYm = todayStr.slice(0, 7);
+  if (monthEl && !monthEl.value) monthEl.value = curYm;
+  const periodMode = isAdmin ? (modeEl?.value || 'month') : 'month';
+  const selectedMonth = monthEl?.value || curYm;
+  const selectedYear = yearEl?.value || selectedMonth.slice(0, 4) || todayStr.slice(0, 4);
+  const branchId = isAdmin ? (branchEl?.value || '') : (state.userBranchId || 'br-molave');
+
+  let months = [];
+  let label = selectedMonth;
+  if (periodMode === 'month') {
+    months = [selectedMonth];
+    label = selectedMonth;
+  } else {
+    const qMap = {
+      Q1: ['01', '02', '03'],
+      Q2: ['04', '05', '06'],
+      Q3: ['07', '08', '09'],
+      Q4: ['10', '11', '12'],
+    };
+    const mNums = periodMode === 'year'
+      ? ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12']
+      : (qMap[periodMode] || ['01', '02', '03']);
+    months = mNums.map((m) => `${selectedYear}-${m}`);
+    label = periodMode === 'year' ? `Full Year ${selectedYear}` : `${periodMode} ${selectedYear}`;
+  }
+
+  const firstYm = months[0];
+  const lastYm = months[months.length - 1];
+  const [ly, lm] = lastYm.split('-').map((x) => parseInt(x, 10));
+  const lastDay = new Date(Date.UTC(ly, lm, 0)).getUTCDate();
+  const start = `${firstYm}-01`;
+  const end = `${lastYm}-${String(lastDay).padStart(2, '0')}`;
+  const annualScale = periodMode === 'month' ? 12 : (periodMode === 'year' ? 1 : 4);
+  const targetBranches = branchId ? [branchId] : [...BIR_BRANCH_IDS];
+
+  return {
+    isAdmin,
+    branchId,
+    targetBranches,
+    periodMode,
+    selectedMonth,
+    selectedYear,
+    months,
+    start,
+    end,
+    label,
+    annualScale,
+  };
+}
+
+function syncBirControlsVisibility() {
+  const isAdmin = state.userRole === 'ADMIN';
+  const mode = isAdmin ? (document.getElementById('birPeriodMode')?.value || 'month') : 'month';
+  document.getElementById('birMonthPickerWrap')?.classList.toggle('hidden', mode !== 'month');
+  document.getElementById('birYearPickerWrap')?.classList.toggle('hidden', mode === 'month');
+  if (!isAdmin && state.userBranchId) {
+    const bf = document.getElementById('birBranchFilter');
+    if (bf) bf.value = state.userBranchId;
+    const pm = document.getElementById('birPeriodMode');
+    if (pm) pm.value = 'month';
+  }
+}
+
+async function uploadBirReceiptPhoto(file, meta = {}) {
+  const b64 = await compressImageFileToBase64(file, 1000, 0.72);
+  if (!b64) throw new Error('Could not read compressed image.');
+  const payload = {
+    b64,
+    contentType: 'image/jpeg',
+    branchId: meta.branchId || state.userBranchId || 'all',
+    month: meta.month || todayStr.slice(0, 7),
+    refNo: String(meta.refNo || '').slice(0, 60),
+    category: String(meta.category || 'or').slice(0, 30),
+  };
+  try {
+    const res = await fetchWorkerJson('/api/bir/receipt-photo', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }, 18000);
+    if (res?.imgId) {
+      birPhotoBlobCache.set(res.imgId, `data:image/jpeg;base64,${b64}`);
+      return { imgId: res.imgId, photoRef: `worker:${res.imgId}` };
+    }
+  } catch (err) {
+    const msg = String(err?.message || '');
+    if (!msg.includes('404')) throw err;
+  }
+  const safeBr = String(payload.branchId || 'all').replace(/[^a-z0-9_-]/gi, '').slice(0, 20) || 'all';
+  const imgId = `bir_img_${safeBr}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  await putWorkerState(imgId, { ...payload, uploadedAt: new Date().toISOString() });
+  birPhotoBlobCache.set(imgId, `data:image/jpeg;base64,${b64}`);
+  return { imgId, photoRef: `kv:${imgId}` };
+}
+
+async function deleteBirReceiptPhoto(imgId) {
+  if (!imgId || !String(imgId).startsWith('bir_img_')) return;
+  birPhotoBlobCache.delete(imgId);
+  try {
+    await fetchWorkerJson(`/api/bir/receipt-photo/${encodeURIComponent(imgId)}`, { method: 'DELETE' }, 8000);
+  } catch {
+    await putWorkerState(imgId, { deleted: true, b64: '' }).catch(() => {});
+  }
+}
+
+async function openBirPhotoViewer(photoRef, imgId, title) {
+  const modal = document.getElementById('birPhotoModal');
+  const imgEl = document.getElementById('birPhotoModalImg');
+  const dlEl = document.getElementById('birPhotoDownloadLink');
+  const titleEl = document.getElementById('birPhotoModalTitle');
+  if (!modal || !imgEl) return;
+
+  if (titleEl) titleEl.textContent = `🖼️ ${title || 'BIR Receipt'}`;
+  imgEl.src = '';
+  imgEl.alt = 'Loading receipt photo...';
+  modal.classList.remove('hidden');
+
+  const safeId = imgId || String(photoRef || '').replace(/^(worker:|kv:)/, '');
+  const setSrc = (src) => {
+    imgEl.src = src;
+    imgEl.alt = title || 'Uploaded BIR Receipt';
+    if (dlEl) {
+      dlEl.href = src;
+      dlEl.download = `${String(safeId || 'bir-receipt').replace(/[^a-z0-9_-]/gi, '_')}.jpg`;
+    }
+  };
+
+  if (safeId && birPhotoBlobCache.has(safeId)) {
+    setSrc(birPhotoBlobCache.get(safeId));
+    return;
+  }
+  if (String(photoRef || '').startsWith('data:') || String(photoRef || '').startsWith('http')) {
+    setSrc(photoRef);
+    return;
+  }
+
+  if (safeId) {
+    if (String(photoRef || '').startsWith('worker:')) {
+      try {
+        const directUrl = `${AB_WORKER_URL}/api/bir/receipt-photo/${encodeURIComponent(safeId)}`;
+        const r = await fetch(directUrl);
+        if (r.ok) {
+          const blob = await r.blob();
+          const objUrl = URL.createObjectURL(blob);
+          birPhotoBlobCache.set(safeId, objUrl);
+          setSrc(objUrl);
+          return;
+        }
+      } catch {}
+    }
+    try {
+      const kv = await fetchWorkerState(safeId, false);
+      if (kv?.b64) {
+        const dUrl = `data:${kv.contentType || 'image/jpeg'};base64,${kv.b64}`;
+        birPhotoBlobCache.set(safeId, dUrl);
+        setSrc(dUrl);
+        return;
+      }
+    } catch {}
+  }
+  imgEl.alt = 'Receipt photo not found on server.';
+}
+
+async function fetchBirBookDoc(branchId, ym, force = false) {
+  const k = birBookKey(branchId, ym);
+  if (!force && birBooksState.loadedBooks.has(k)) return birBooksState.loadedBooks.get(k);
+  const raw = await fetchWorkerState(k, force).catch(() => null);
+  const doc = normalizeBirBookDoc(raw, branchId, ym);
+  birBooksState.loadedBooks.set(k, doc);
+  return doc;
+}
+
+async function saveBirBookDoc(doc) {
+  const norm = normalizeBirBookDoc(doc, doc.branchId, doc.month);
+  norm.updatedAt = new Date().toISOString();
+  const k = birBookKey(norm.branchId, norm.month);
+  const res = await putWorkerState(k, norm);
+  if (res?.updatedAt) norm.updatedAt = res.updatedAt;
+  birBooksState.loadedBooks.set(k, norm);
+
+  try {
+    const idxDoc = await fetchWorkerState(BIR_INDEX_KEY, true).catch(() => ({ items: [] }));
+    const list = Array.isArray(idxDoc?.items) ? [...idxDoc.items] : [];
+    const summary = {
+      key: k,
+      branchId: norm.branchId,
+      month: norm.month,
+      status: norm.status,
+      orFrom: norm.bookTotals.orFrom,
+      orTo: norm.bookTotals.orTo,
+      receiptsTotal: norm.bookTotals.receiptsTotal,
+      disbTotal: norm.bookTotals.disbTotal,
+      orCount: norm.orRecords.length,
+      disbCount: norm.disbursements.length,
+      hasReceiptsPhoto: Boolean(norm.bookTotals.receiptsPhotoImgId || norm.bookTotals.receiptsPhotoRef),
+      hasDisbPhoto: Boolean(norm.bookTotals.disbPhotoImgId || norm.bookTotals.disbPhotoRef),
+      receiptsPhotoRef: norm.bookTotals.receiptsPhotoRef,
+      receiptsPhotoImgId: norm.bookTotals.receiptsPhotoImgId,
+      disbPhotoRef: norm.bookTotals.disbPhotoRef,
+      disbPhotoImgId: norm.bookTotals.disbPhotoImgId,
+      submittedAt: norm.submittedAt,
+      reviewedAt: norm.reviewedAt,
+      updatedAt: norm.updatedAt,
+    };
+    const nextList = [summary, ...list.filter((x) => x.key !== k)].sort((a, b) =>
+      String(b.month).localeCompare(String(a.month)) || String(a.branchId).localeCompare(String(b.branchId))
+    );
+    await putWorkerState(BIR_INDEX_KEY, { items: nextList.slice(0, 180) });
+    birBooksState.booksIndex = nextList.slice(0, 180);
+  } catch {}
+  return norm;
+}
+
+function collectBirSystemSales(bundle, branchSet, start, end) {
+  const rows = [];
+  const txList = bundle?.portal_transactions || [];
+  for (let i = 0; i < txList.length; i++) {
+    const t = txList[i];
+    if (!branchSet.has(t.branch_id)) continue;
+    const d = String(t.tx_date || '').slice(0, 10);
+    if (!d || d < start || d > end) continue;
+    const amt = Number(t.amount) || 0;
+    if (amt <= 0) continue;
+    const refNo = String(t.order_no || `TX-${i + 1}`);
+    rows.push({
+      saleKey: `cash::${t.branch_id}::${refNo}`,
+      sourceType: 'cash',
+      branchId: t.branch_id,
+      date: d,
+      refNo,
+      label: `Cash Sale #${refNo}${Number(t.discount) > 0 ? ` (Disc ${fmtCurrency(t.discount)})` : ''}`,
+      amount: amt,
+    });
+  }
+
+  const instList = bundle?.allInstallments || [];
+  for (const inst of instList) {
+    if (!branchSet.has(inst.branch_id)) continue;
+    if (typeof isInstCanceled === 'function' && isInstCanceled(inst.status)) continue;
+    const d = String(inst.sale_date || '').slice(0, 10);
+    if (!d || d < start || d > end) continue;
+    const dp = Number(inst.deposit) || 0;
+    if (dp <= 0) continue;
+    const refNo = String(inst.account_no || `${d}`);
+    rows.push({
+      saleKey: `dp::${inst.branch_id}::${refNo}`,
+      sourceType: 'dp',
+      branchId: inst.branch_id,
+      date: d,
+      refNo,
+      label: `${inst.customer_name || 'Customer'} • Downpayment (${inst.unit || 'Installment'})`,
+      amount: dp,
+    });
+  }
+
+  const payList = bundle?.allPayments || [];
+  for (let i = 0; i < payList.length; i++) {
+    const p = payList[i];
+    if (!branchSet.has(p.branch_id)) continue;
+    const d = String(p.payment_date || '').slice(0, 10);
+    if (!d || d < start || d > end) continue;
+    const amt = Number(p.amount) || 0;
+    if (amt <= 0) continue;
+    const refNo = String(p.pay_id || p.account_no || `PAY-${i + 1}`);
+    rows.push({
+      saleKey: `pay::${p.branch_id}::${refNo}`,
+      sourceType: 'coll',
+      branchId: p.branch_id,
+      date: d,
+      refNo: String(p.account_no || refNo),
+      label: `${p.customer_name || 'Customer'} • Installment Amort`,
+      amount: amt,
+    });
+  }
+
+  rows.sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(a.refNo).localeCompare(String(b.refNo)));
+  return rows;
+}
+
+function setBirSubView(viewName) {
+  const isAdmin = state.userRole === 'ADMIN';
+  const next = !isAdmin && viewName === 'taxEstimator' ? 'orMatch' : (viewName || 'orMatch');
+  birBooksState.subView = next;
+  document.querySelectorAll('#birSubNav .bir-sub-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.birview === next);
+  });
+  document.getElementById('birPaneOrMatch')?.classList.toggle('hidden', next !== 'orMatch');
+  document.getElementById('birPaneDisbursements')?.classList.toggle('hidden', next !== 'disbursements');
+  document.getElementById('birPaneBooksTotals')?.classList.toggle('hidden', next !== 'booksTotals');
+  document.getElementById('birPaneTaxEstimator')?.classList.toggle('hidden', next !== 'taxEstimator' || !isAdmin);
+}
+
+async function loadBirBooksTab(force = false) {
+  syncBirControlsVisibility();
+  const range = getBirPeriodRange();
+  const statusEl = document.getElementById('birStatusBanner');
+  if (statusEl) statusEl.textContent = `Loading Web AB sales & BIR books for ${range.label}...`;
+
+  const b = await getGhBundle(force);
+  const needsHistInst = range.isAdmin && (!range.start || !b.instCutoff || range.start < b.instCutoff);
+  const [, , , live] = await Promise.all([
+    ensureGhChunk(b, 'transactions'),
+    ensureGhChunk(b, 'expenses'),
+    needsHistInst ? ensureGhChunk(b, 'history-installments') : Promise.resolve(),
+    fetchWorkerLiveCashflow(force).catch(() => null),
+  ]);
+  if (live && typeof applyWorkerLiveToBundle === 'function') {
+    applyWorkerLiveToBundle(b, live);
+  }
+
+  const bookPairs = [];
+  for (const bid of range.targetBranches) {
+    for (const ym of range.months) bookPairs.push([bid, ym]);
+  }
+  const [booksLoaded, prefixRes, idxRes] = await Promise.all([
+    Promise.all(bookPairs.map(([bid, ym]) => fetchBirBookDoc(bid, ym, force))),
+    fetchWorkerJson('/api/state-prefix/bir_book_', {}, 9000).catch(() => null),
+    fetchWorkerState(BIR_INDEX_KEY, force).catch(() => null),
+  ]);
+
+  const archiveMap = new Map();
+  for (const doc of booksLoaded) {
+    if (doc.updatedAt || doc.orRecords.length || doc.disbursements.length || doc.bookTotals.receiptsTotal > 0 || doc.bookTotals.disbTotal > 0) {
+      archiveMap.set(birBookKey(doc.branchId, doc.month), {
+        key: birBookKey(doc.branchId, doc.month),
+        branchId: doc.branchId,
+        month: doc.month,
+        status: doc.status,
+        orFrom: doc.bookTotals.orFrom,
+        orTo: doc.bookTotals.orTo,
+        receiptsTotal: doc.bookTotals.receiptsTotal,
+        disbTotal: doc.bookTotals.disbTotal,
+        orCount: doc.orRecords.length,
+        disbCount: doc.disbursements.length,
+        hasReceiptsPhoto: Boolean(doc.bookTotals.receiptsPhotoImgId || doc.bookTotals.receiptsPhotoRef),
+        hasDisbPhoto: Boolean(doc.bookTotals.disbPhotoImgId || doc.bookTotals.disbPhotoRef),
+        receiptsPhotoRef: doc.bookTotals.receiptsPhotoRef,
+        receiptsPhotoImgId: doc.bookTotals.receiptsPhotoImgId,
+        disbPhotoRef: doc.bookTotals.disbPhotoRef,
+        disbPhotoImgId: doc.bookTotals.disbPhotoImgId,
+        submittedAt: doc.submittedAt,
+        reviewedAt: doc.reviewedAt,
+        updatedAt: doc.updatedAt,
+      });
+    }
+  }
+  if (Array.isArray(idxRes?.items)) {
+    for (const row of idxRes.items) {
+      if (row?.key && !archiveMap.has(row.key)) archiveMap.set(row.key, row);
+    }
+  }
+  if (Array.isArray(prefixRes?.items)) {
+    for (const row of prefixRes.items) {
+      if (!row?.key || !row?.data) continue;
+      const d = normalizeBirBookDoc(row.data, row.data.branchId || '', row.data.month || '');
+      if (d.branchId && d.month) {
+        birBooksState.loadedBooks.set(row.key, d);
+        archiveMap.set(row.key, {
+          key: row.key,
+          branchId: d.branchId,
+          month: d.month,
+          status: d.status,
+          orFrom: d.bookTotals.orFrom,
+          orTo: d.bookTotals.orTo,
+          receiptsTotal: d.bookTotals.receiptsTotal,
+          disbTotal: d.bookTotals.disbTotal,
+          orCount: d.orRecords.length,
+          disbCount: d.disbursements.length,
+          hasReceiptsPhoto: Boolean(d.bookTotals.receiptsPhotoImgId || d.bookTotals.receiptsPhotoRef),
+          hasDisbPhoto: Boolean(d.bookTotals.disbPhotoImgId || d.bookTotals.disbPhotoRef),
+          receiptsPhotoRef: d.bookTotals.receiptsPhotoRef,
+          receiptsPhotoImgId: d.bookTotals.receiptsPhotoImgId,
+          disbPhotoRef: d.bookTotals.disbPhotoRef,
+          disbPhotoImgId: d.bookTotals.disbPhotoImgId,
+          submittedAt: d.submittedAt,
+          reviewedAt: d.reviewedAt,
+          updatedAt: d.updatedAt,
+        });
+      }
+    }
+  }
+  birBooksState.booksIndex = [...archiveMap.values()].sort((a, b2) =>
+    String(b2.month).localeCompare(String(a.month)) || String(a.branchId).localeCompare(String(b2.branchId))
+  );
+
+  const allOrRecords = booksLoaded.flatMap((doc) =>
+    doc.orRecords.map((o) => ({ ...o, branchId: o.branchId || doc.branchId, month: o.month || doc.month }))
+  );
+  const allDisbRecords = booksLoaded.flatMap((doc) =>
+    doc.disbursements.map((disb) => ({ ...disb, branchId: disb.branchId || doc.branchId, month: disb.month || doc.month }))
+  );
+  birBooksState.lastDisbursements = allDisbRecords;
+
+  const branchSet = new Set(range.targetBranches);
+  const systemSales = collectBirSystemSales(b, branchSet, range.start, range.end);
+  const rec = window.ABMathCore?.reconcileSalesWithOrRecords
+    ? window.ABMathCore.reconcileSalesWithOrRecords(systemSales, allOrRecords)
+    : {
+        totalSystemSales: systemSales.reduce((s, x) => s + x.amount, 0),
+        totalSystemCount: systemSales.length,
+        matchedOrCount: 0,
+        matchedSystemAmount: 0,
+        matchedOrAmount: 0,
+        pendingOrCount: systemSales.length,
+        pendingOrTotal: systemSales.reduce((s, x) => s + x.amount, 0),
+        standaloneOrCount: allOrRecords.length,
+        standaloneOrTotal: allOrRecords.reduce((s, x) => s + (Number(x.amount) || 0), 0),
+        totalOrIssuedAmount: allOrRecords.reduce((s, x) => s + (Number(x.amount) || 0), 0),
+        recordedPct: 0,
+        matchedRows: [],
+        pendingOrRows: systemSales,
+        standaloneOrRows: allOrRecords,
+      };
+  birBooksState.lastReconcile = rec;
+
+  birBooksState.lastSyncedExpenses = (b?.allExpenses || []).filter(
+    (e) => branchSet.has(e.branch_id) && String(e.expense_date || '').slice(0, 10) >= range.start && String(e.expense_date || '').slice(0, 10) <= range.end
+  );
+
+  renderBirSummaryKpis(range, rec, allDisbRecords, booksLoaded);
+  renderBirOrQueueTable();
+  renderBirDisbTable(range);
+  renderBirBooksFormAndArchive(range);
+  if (range.isAdmin) await renderBirTaxEstimator(range, force);
+  if (statusEl) statusEl.textContent = `Synced ${systemSales.length} Web AB sales rows & ${allOrRecords.length} logged ORs for ${range.label}.`;
+}
+
+function renderBirSummaryKpis(range, rec, disbList, booksLoaded) {
+  const el = document.getElementById('birSummaryKpis');
+  if (!el) return;
+  const orPhotosCount = [...(rec.matchedRows || []).map((x) => x.orEntry), ...(rec.standaloneOrRows || [])].filter((o) => o.photoImgId || o.photoRef).length;
+  const disbPhotosCount = disbList.filter((d) => d.photoImgId || d.photoRef).length;
+  const disbTotal = disbList.reduce((s, d) => s + (Number(d.amount) || 0), 0);
+  const submittedCount = booksLoaded.filter((d) => d.status === 'SUBMITTED' || d.status === 'REVIEWED').length;
+
+  el.innerHTML = `
+    <div class="summary-box">
+      100% ACTUAL SYSTEM SALES (${escBirHtml(range.label)})
+      <strong>${fmtCurrency(rec.totalSystemSales)}</strong>
+      <span class="summary-note">${rec.totalSystemCount} Cash Sales + DP + Collections synced from Web AB</span>
+    </div>
+    <div class="summary-box" style="border-color:rgba(34,197,94,0.45);">
+      OR RECORDED (MATCHED + STANDALONE)
+      <strong style="color:var(--green);">${fmtCurrency(rec.totalOrIssuedAmount)}</strong>
+      <span class="summary-note">${rec.matchedOrCount} matched (${rec.recordedPct}%) • ${rec.standaloneOrCount} walk-in • ${orPhotosCount} OR photo(s)</span>
+    </div>
+    <div class="summary-box" style="border-color:rgba(245,158,11,0.5);">
+      PENDING OR (FOR FUTURE REVIEW / ISSUE)
+      <strong style="color:#fbbf24;">${fmtCurrency(rec.pendingOrTotal)}</strong>
+      <span class="summary-note">${rec.pendingOrCount} Web AB sale(s) not yet matched with an OR #</span>
+    </div>
+    <div class="summary-box">
+      DISBURSEMENTS &amp; BOOKS SUBMISSION
+      <strong>${fmtCurrency(disbTotal)}</strong>
+      <span class="summary-note">${disbList.length} logged vouchers (${disbPhotosCount} w/ photo) • ${submittedCount}/${booksLoaded.length} books submitted</span>
+    </div>
+  `;
+}
+
+function renderBirOrQueueTable() {
+  const rec = birBooksState.lastReconcile;
+  const tbody = document.querySelector('#birOrReconcileTable tbody');
+  const stBody = document.querySelector('#birStandaloneOrTable tbody');
+  const stWrap = document.getElementById('birStandaloneWrap');
+  if (!rec || !tbody) return;
+
+  const qFilter = document.getElementById('birOrQueueFilter')?.value || 'all';
+  const sFilter = document.getElementById('birOrSourceFilter')?.value || 'all';
+  const badgeType = { cash: 'CASH', dp: 'INST DP', coll: 'AMORT COLL' };
+
+  const combined = [
+    ...(rec.pendingOrRows || []).map((sale) => ({ isRecorded: false, sale, orEntry: null })),
+    ...(rec.matchedRows || []).map((m) => ({ isRecorded: true, sale: m.sale, orEntry: m.orEntry })),
+  ].filter((row) => {
+    if (qFilter === 'pending' && row.isRecorded) return false;
+    if (qFilter === 'recorded' && !row.isRecorded) return false;
+    if (sFilter !== 'all' && row.sale.sourceType !== sFilter) return false;
+    return true;
+  }).sort((a, b) => String(b.sale.date).localeCompare(String(a.sale.date)) || Number(b.sale.amount) - Number(a.sale.amount));
+
+  const visible = combined.slice(0, 300);
+  if (!visible.length) {
+    tbody.innerHTML = '<tr><td colspan="8" class="muted" style="text-align:center;padding:18px;">No matching Web AB sales rows in this filter/period.</td></tr>';
+  } else {
+    tbody.innerHTML = visible.map((row) => {
+      const s = row.sale;
+      const o = row.orEntry;
+      const brName = BIR_BRANCH_NAMES[s.branchId] || s.branchId;
+      const hasPhoto = Boolean(o?.photoImgId || o?.photoRef);
+      const statusCell = row.isRecorded
+        ? `<span class="bir-badge-ok">✓ OR #${escBirHtml(o.orNo)}</span><div class="muted small">${escBirHtml(o.date || '')}${Math.abs((Number(o.amount) || 0) - s.amount) > 0.01 ? ` • OR ₱${Number(o.amount).toLocaleString()}` : ''}</div>`
+        : '<span class="bir-badge-warn">⚠ Pending OR</span>';
+      const photoCell = hasPhoto
+        ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(o.photoRef)}" data-img-id="${escBirHtml(o.photoImgId)}" data-title="OR #${escBirHtml(o.orNo)} (${escBirHtml(brName)})">🖼️ View OR</button>`
+        : '<span class="muted small">—</span>';
+      const actionCell = row.isRecorded
+        ? `<div style="display:flex;gap:5px;">
+             <button type="button" class="secondary" style="padding:3px 7px;min-height:0;font-size:11px;" data-bir-edit-or="${escBirHtml(o.id)}" data-branch="${escBirHtml(o.branchId)}" data-month="${escBirHtml(o.month)}">✏️</button>
+             <button type="button" class="secondary" style="padding:3px 7px;min-height:0;font-size:11px;color:#fca5a5;" data-bir-del-or="${escBirHtml(o.id)}" data-branch="${escBirHtml(o.branchId)}" data-month="${escBirHtml(o.month)}">🗑</button>
+           </div>`
+        : `<button type="button" class="gold-btn" style="padding:4px 9px;min-height:0;font-size:11.5px;white-space:nowrap;"
+             data-bir-attach-sale="1"
+             data-sale-key="${escBirHtml(s.saleKey)}"
+             data-ref-no="${escBirHtml(s.refNo)}"
+             data-source-type="${escBirHtml(s.sourceType)}"
+             data-date="${escBirHtml(s.date)}"
+             data-branch="${escBirHtml(s.branchId)}"
+             data-amount="${escBirHtml(s.amount)}"
+             data-label="${escBirHtml(s.label)}">📸 Attach OR</button>`;
+
+      return `
+        <tr>
+          <td>${escBirHtml(s.date)}</td>
+          <td>${escBirHtml(brName)}</td>
+          <td><span class="bir-badge-info">${badgeType[s.sourceType] || 'SALE'}</span> <span class="small">${escBirHtml(s.refNo)}</span></td>
+          <td class="small">${escBirHtml(s.label)}</td>
+          <td class="num"><strong>${fmtCurrency(s.amount)}</strong></td>
+          <td>${statusCell}</td>
+          <td>${photoCell}</td>
+          <td>${actionCell}</td>
+        </tr>`;
+    }).join('') + (combined.length > 300 ? `<tr><td colspan="8" class="muted small" style="text-align:center;">Showing newest 300 of ${combined.length} rows — use filters above to narrow.</td></tr>` : '');
+  }
+
+  const standalone = rec.standaloneOrRows || [];
+  if (stWrap && stBody) {
+    stWrap.classList.toggle('hidden', standalone.length === 0);
+    stBody.innerHTML = standalone.map((o) => {
+      const brName = BIR_BRANCH_NAMES[o.branchId] || o.branchId;
+      const hasPhoto = Boolean(o.photoImgId || o.photoRef);
+      return `
+        <tr>
+          <td>${escBirHtml(o.date)}</td>
+          <td>${escBirHtml(brName)}</td>
+          <td><strong>OR #${escBirHtml(o.orNo)}</strong></td>
+          <td class="small">${escBirHtml(o.customerName || o.itemsDesc || 'Walk-in / Standalone OR')}</td>
+          <td class="num"><strong>${fmtCurrency(o.amount)}</strong></td>
+          <td>${hasPhoto ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(o.photoRef)}" data-img-id="${escBirHtml(o.photoImgId)}" data-title="Standalone OR #${escBirHtml(o.orNo)}">🖼️ View OR</button>` : '<span class="muted small">—</span>'}</td>
+          <td>
+            <div style="display:flex;gap:5px;">
+              <button type="button" class="secondary" style="padding:3px 7px;min-height:0;font-size:11px;" data-bir-edit-or="${escBirHtml(o.id)}" data-branch="${escBirHtml(o.branchId)}" data-month="${escBirHtml(o.month)}">✏️</button>
+              <button type="button" class="secondary" style="padding:3px 7px;min-height:0;font-size:11px;color:#fca5a5;" data-bir-del-or="${escBirHtml(o.id)}" data-branch="${escBirHtml(o.branchId)}" data-month="${escBirHtml(o.month)}">🗑</button>
+            </div>
+          </td>
+        </tr>`;
+    }).join('');
+  }
+}
+
+function getMonthsBetweenDates(startStr, endStr) {
+  const s = String(startStr || todayStr).slice(0, 7);
+  const e = String(endStr || startStr || todayStr).slice(0, 7);
+  const [sy, sm] = s.split('-').map((x) => parseInt(x, 10));
+  const [ey, em] = e.split('-').map((x) => parseInt(x, 10));
+  if (!Number.isFinite(sy) || !Number.isFinite(sm) || !Number.isFinite(ey) || !Number.isFinite(em)) {
+    return [todayStr.slice(0, 7)];
+  }
+  const months = [];
+  let y = sy;
+  let m = sm;
+  for (let i = 0; i < 24; i++) {
+    months.push(`${y}-${String(m).padStart(2, '0')}`);
+    if (y > ey || (y === ey && m >= em)) break;
+    m += 1;
+    if (m > 12) { m = 1; y += 1; }
+  }
+  return months;
+}
+
+async function ensureBirBooksLoadedForRange(branchId, startStr, endStr, force = false) {
+  const branches = branchId ? [branchId] : [...BIR_BRANCH_IDS];
+  const months = getMonthsBetweenDates(startStr, endStr);
+  const pairs = [];
+  for (const bid of branches) {
+    for (const ym of months) pairs.push([bid, ym]);
+  }
+  return Promise.all(pairs.map(([bid, ym]) => fetchBirBookDoc(bid, ym, force)));
+}
+
+function getBirExpenseReceiptLookupForRange(branchId, startStr, endStr) {
+  const branches = branchId ? [branchId] : [...BIR_BRANCH_IDS];
+  const months = getMonthsBetweenDates(startStr, endStr);
+  const disbList = [];
+  for (const bid of branches) {
+    for (const ym of months) {
+      const doc = birBooksState.loadedBooks.get(birBookKey(bid, ym));
+      if (doc?.disbursements?.length) {
+        for (const d of doc.disbursements) disbList.push({ ...d, branchId: d.branchId || bid, month: d.month || ym });
+      }
+    }
+  }
+  return window.ABMathCore?.buildExpenseReceiptLookup
+    ? window.ABMathCore.buildExpenseReceiptLookup(disbList)
+    : { byKey: new Map(), byFallback: new Map(), all: disbList };
+}
+
+function renderBirDisbTable(range) {
+  const tbody = document.querySelector('#birDisbTable tbody');
+  const sumEl = document.getElementById('birDisbSummaryLine');
+  if (!tbody) return;
+  const logged = [...(birBooksState.lastDisbursements || [])];
+  const syncedExps = birBooksState.lastSyncedExpenses || [];
+  const filterMode = document.getElementById('birDisbFilterSelect')?.value || 'all';
+  const lookup = window.ABMathCore?.buildExpenseReceiptLookup
+    ? window.ABMathCore.buildExpenseReceiptLookup(logged)
+    : { byKey: new Map(), byFallback: new Map(), all: logged };
+
+  const pendingSyncRows = syncedExps.filter((e) => {
+    const match = window.ABMathCore?.matchExpenseReceipt ? window.ABMathCore.matchExpenseReceipt(e, lookup) : null;
+    return !match;
+  });
+
+  const tinPhotoTotal = logged.filter((d) => String(d.supplierTin || '').trim() && (d.photoImgId || d.photoRef)).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+  const loggedTotal = logged.reduce((s, d) => s + (Number(d.amount) || 0), 0);
+  const unreceiptedAmt = pendingSyncRows.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  if (sumEl) {
+    sumEl.innerHTML = `Uploaded Receipts: <strong>${fmtCurrency(loggedTotal)}</strong> (${logged.length} vouchers) • Itemized-Ready w/ Supplier TIN &amp; Photo: <strong style="color:var(--green);">${fmtCurrency(tinPhotoTotal)}</strong> • ⚠ Web AB Expenses Needing Receipt Upload: <strong style="color:#fbbf24;">${pendingSyncRows.length} (${fmtCurrency(unreceiptedAmt)})</strong>`;
+  }
+
+  const showLogged = filterMode !== 'missing' ? logged : [];
+  const showPending = filterMode !== 'uploaded' ? pendingSyncRows : [];
+
+  const rowsHtml = [
+    ...showLogged.map((d) => {
+      const brName = BIR_BRANCH_NAMES[d.branchId] || d.branchId;
+      const hasTin = Boolean(String(d.supplierTin || '').trim());
+      const hasPhoto = Boolean(d.photoImgId || d.photoRef);
+      const badge = hasTin && hasPhoto
+        ? '<span class="bir-badge-ok">✓ TIN + Photo Ready</span>'
+        : `<span class="bir-badge-warn">⚠ ${!hasPhoto ? 'No Photo' : 'Missing TIN'}</span>`;
+      return `
+        <tr>
+          <td>${escBirHtml(d.date)}</td>
+          <td>${escBirHtml(brName)}</td>
+          <td>${escBirHtml(d.category)}</td>
+          <td><strong>${escBirHtml(d.docNo || '—')}</strong></td>
+          <td class="small"><div>${escBirHtml(d.supplierName || '—')}</div><div class="muted">${hasTin ? `TIN: ${escBirHtml(d.supplierTin)}` : 'No Supplier TIN'}</div></td>
+          <td class="num"><strong>${fmtCurrency(d.amount)}</strong></td>
+          <td>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              ${badge}
+              ${hasPhoto ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(d.photoRef)}" data-img-id="${escBirHtml(d.photoImgId)}" data-title="${escBirHtml(d.category)} (${escBirHtml(d.docNo)})">🖼️ Receipt</button>` : ''}
+            </div>
+          </td>
+          <td>
+            <div style="display:flex;gap:5px;">
+              <button type="button" class="secondary" style="padding:3px 7px;min-height:0;font-size:11px;" data-bir-edit-disb="${escBirHtml(d.id)}" data-branch="${escBirHtml(d.branchId)}" data-month="${escBirHtml(d.month)}">✏️</button>
+              <button type="button" class="secondary" style="padding:3px 7px;min-height:0;font-size:11px;color:#fca5a5;" data-bir-del-disb="${escBirHtml(d.id)}" data-branch="${escBirHtml(d.branchId)}" data-month="${escBirHtml(d.month)}">🗑</button>
+            </div>
+          </td>
+        </tr>`;
+    }),
+    ...showPending.slice(0, 140).map((e) => {
+      const ek = window.ABMathCore?.makeExpenseReceiptKey ? window.ABMathCore.makeExpenseReceiptKey(e) : `exp::${e.branch_id}::${e.expense_date}::${e.expense_type}::${e.amount}`;
+      const smartCat = window.ABMathCore?.classifySmartExpenseCategory ? window.ABMathCore.classifySmartExpenseCategory(e) : (e.expense_type || 'General');
+      const brName = BIR_BRANCH_NAMES[e.branch_id] || e.branch_id;
+      return `
+        <tr style="opacity:0.9;">
+          <td>${escBirHtml(e.expense_date)}</td>
+          <td>${escBirHtml(brName)}</td>
+          <td><span class="bir-badge-info">${escBirHtml(smartCat)}</span><div class="small muted">${escBirHtml(e.expense_type)}</div></td>
+          <td class="muted small">Pending Upload</td>
+          <td class="small">${escBirHtml(e.particular || e.expense_type)}</td>
+          <td class="num">${fmtCurrency(e.amount)}</td>
+          <td><span class="bir-badge-warn">⚠ Needs Receipt &amp; TIN</span></td>
+          <td>
+            <button type="button" class="gold-btn" style="padding:4px 9px;min-height:0;font-size:11px;white-space:nowrap;"
+              data-bir-attach-exp="1"
+              data-exp-key="${escBirHtml(ek)}"
+              data-date="${escBirHtml(e.expense_date)}"
+              data-branch="${escBirHtml(e.branch_id)}"
+              data-category="${escBirHtml(smartCat)}"
+              data-party="${escBirHtml(e.particular || e.expense_type)}"
+              data-amount="${escBirHtml(e.amount)}">📸 Attach Receipt</button>
+          </td>
+        </tr>`;
+    }),
+  ];
+
+  tbody.innerHTML = rowsHtml.length
+    ? rowsHtml.join('')
+    : `<tr><td colspan="8" class="muted" style="text-align:center;padding:18px;">No disbursements or synced Web AB expenses found for ${escBirHtml(range.label)}.</td></tr>`;
+}
+
+function getActiveSingleBookTarget(range) {
+  const bid = range.branchId || (state.userRole === 'CASHIER' ? state.userBranchId : 'br-molave') || 'br-molave';
+  const ym = range.months[range.months.length - 1] || todayStr.slice(0, 7);
+  return { branchId: bid, month: ym };
+}
+
+function renderBirBooksFormAndArchive(range) {
+  const target = getActiveSingleBookTarget(range);
+  const doc = birBooksState.loadedBooks.get(birBookKey(target.branchId, target.month)) || normalizeBirBookDoc(null, target.branchId, target.month);
+  const brName = BIR_BRANCH_NAMES[target.branchId] || target.branchId;
+
+  const lbl = document.getElementById('birBooksTargetLabel');
+  if (lbl) lbl.textContent = `${brName} • ${target.month} (${doc.status})`;
+
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  setVal('birBookOrFrom', doc.bookTotals.orFrom || '');
+  setVal('birBookOrTo', doc.bookTotals.orTo || '');
+  setVal('birBookReceiptsTotal', doc.bookTotals.receiptsTotal ? String(doc.bookTotals.receiptsTotal) : '');
+  const matchedOrSum = (doc.orRecords || []).reduce((s, o) => s + (Number(o.amount) || 0), 0);
+  setVal('birBookMatchedRef', fmtCurrency(matchedOrSum));
+  setVal('birBookPurchasesTotal', doc.bookTotals.purchasesTotal ? String(doc.bookTotals.purchasesTotal) : '');
+  setVal('birBookOpexTotal', doc.bookTotals.opexTotal ? String(doc.bookTotals.opexTotal) : '');
+  setVal('birBookDisbTotal', doc.bookTotals.disbTotal ? String(doc.bookTotals.disbTotal) : '');
+  setVal('birBookNotes', doc.bookTotals.notes || '');
+
+  const recBadge = document.getElementById('birBookReceiptsPhotoBadge');
+  if (recBadge) {
+    recBadge.innerHTML = (doc.bookTotals.receiptsPhotoImgId || doc.bookTotals.receiptsPhotoRef)
+      ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(doc.bookTotals.receiptsPhotoRef)}" data-img-id="${escBirHtml(doc.bookTotals.receiptsPhotoImgId)}" data-title="${escBirHtml(brName)} ${escBirHtml(target.month)} Cash Receipts Book">🖼️ View Uploaded Page</button>`
+      : 'No photo attached';
+  }
+  const disbBadge = document.getElementById('birBookDisbPhotoBadge');
+  if (disbBadge) {
+    disbBadge.innerHTML = (doc.bookTotals.disbPhotoImgId || doc.bookTotals.disbPhotoRef)
+      ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(doc.bookTotals.disbPhotoRef)}" data-img-id="${escBirHtml(doc.bookTotals.disbPhotoImgId)}" data-title="${escBirHtml(brName)} ${escBirHtml(target.month)} Cash Disbursements Book">🖼️ View Uploaded Page</button>`
+      : 'No photo attached';
+  }
+
+  const archBody = document.querySelector('#birBooksArchiveTable tbody');
+  if (archBody) {
+    const isAdmin = state.userRole === 'ADMIN';
+    const items = (birBooksState.booksIndex || []).filter((x) => isAdmin || x.branchId === target.branchId);
+    if (!items.length) {
+      archBody.innerHTML = '<tr><td colspan="9" class="muted" style="text-align:center;padding:16px;">No monthly BIR book submissions saved yet.</td></tr>';
+    } else {
+      archBody.innerHTML = items.map((x) => {
+        const bNm = BIR_BRANCH_NAMES[x.branchId] || x.branchId;
+        const stBadge = x.status === 'REVIEWED'
+          ? '<span class="bir-badge-ok">✓ Owner Reviewed</span>'
+          : x.status === 'SUBMITTED'
+            ? '<span class="bir-badge-info">📤 Submitted</span>'
+            : '<span class="bir-badge-warn">Draft</span>';
+        const pageBtns = [
+          x.hasReceiptsPhoto ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(x.receiptsPhotoRef)}" data-img-id="${escBirHtml(x.receiptsPhotoImgId)}" data-title="${escBirHtml(bNm)} ${escBirHtml(x.month)} Receipts Book">📖 Rec.</button>` : '',
+          x.hasDisbPhoto ? `<button type="button" class="bir-thumb-btn" data-bir-view-photo="1" data-photo-ref="${escBirHtml(x.disbPhotoRef)}" data-img-id="${escBirHtml(x.disbPhotoImgId)}" data-title="${escBirHtml(bNm)} ${escBirHtml(x.month)} Disbursements Book">📘 Disb.</button>` : '',
+        ].filter(Boolean).join(' ') || '<span class="muted small">—</span>';
+
+        return `
+          <tr>
+            <td><strong>${escBirHtml(x.month)}</strong></td>
+            <td>${escBirHtml(bNm)}</td>
+            <td class="small">${x.orFrom || x.orTo ? `${escBirHtml(x.orFrom || '?')} – ${escBirHtml(x.orTo || '?')}` : '—'}</td>
+            <td class="num">${fmtCurrency(x.receiptsTotal || 0)}</td>
+            <td class="num">${fmtCurrency(x.disbTotal || 0)}</td>
+            <td class="num">${Number(x.orCount) || 0} OR / ${Number(x.disbCount) || 0} Exp</td>
+            <td>${pageBtns}</td>
+            <td>${stBadge}</td>
+            <td class="admin-only-el">
+              ${isAdmin && x.status !== 'REVIEWED'
+                ? `<button type="button" class="secondary" style="padding:3px 8px;min-height:0;font-size:11px;" data-bir-mark-reviewed="1" data-branch="${escBirHtml(x.branchId)}" data-month="${escBirHtml(x.month)}">✓ Mark Reviewed</button>`
+                : (isAdmin ? '<span class="muted small">Verified</span>' : '')}
+            </td>
+          </tr>`;
+      }).join('');
+    }
+  }
+}
+
+async function renderBirTaxEstimator(range, forceRefresh = false) {
+  if (state.userRole !== 'ADMIN' || !window.ABMathCore?.computePhpNonVatTaxComparison) return;
+  const cardsEl = document.getElementById('birTaxCardsGrid');
+  const tbody = document.querySelector('#birTaxCompareTable tbody');
+  const advEl = document.getElementById('birTaxAdvisoryBox');
+  if (!cardsEl || !tbody) return;
+
+  await loadSalesSummary(forceRefresh).catch(() => {});
+  const cache = state.salesFullCache;
+  if (!cache) return;
+  const sd = {
+    start: range.start,
+    end: range.end,
+    transactions: cache.transactions || [],
+    allMovements: cache.allMovements || [],
+    finance: buildScopedFinanceFromCache(cache.histFinance, range.start, range.end),
+    histFinance: cache.histFinance,
+    receivables: cache.receivables,
+  };
+  const pnl = computeConsolidatedPnlMetrics(sd, range.start, range.end);
+  const col = (range.branchId && pnl?.byBranch?.[range.branchId]) ? pnl.byBranch[range.branchId] : pnl.total;
+  const basis = document.getElementById('birTaxBasisSelect')?.value || 'cashInflow';
+
+  let grossSales100Pct = 0;
+  let cogsTotal = 0;
+  if (basis === 'accrualNoInt') {
+    grossSales100Pct = Math.max(0, (col.cashNet || 0) + (col.instRev || 0));
+    cogsTotal = Math.max(0, (col.cashCogs || 0) + (col.instCogs || 0));
+  } else {
+    grossSales100Pct = Math.max(0, col.abWebCashInflow || ((col.cashNet || 0) + (col.downpayments || 0) + (col.collections || 0)));
+    const collCostRatio = col.instRev > 0 ? Math.min(1, (col.instCogs || 0) / col.instRev) : 0.80;
+    const estCollectedCogs = ((col.downpayments || 0) + (col.collections || 0)) * collCostRatio;
+    cogsTotal = Math.max(0, (col.cashCogs || 0) + estCollectedCogs);
+  }
+  const opexTotal = Math.max(0, col.expenses || 0);
+
+  const loggedDisb = birBooksState.lastDisbursements || [];
+  const docTinPurchase = loggedDisb.filter((d) => String(d.category || '').toLowerCase().includes('purchase') && String(d.supplierTin || '').trim() && (d.photoImgId || d.photoRef)).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+  const docTinOpex = loggedDisb.filter((d) => !String(d.category || '').toLowerCase().includes('purchase') && String(d.supplierTin || '').trim() && (d.photoImgId || d.photoRef)).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+
+  const cmp = window.ABMathCore.computePhpNonVatTaxComparison({
+    grossSales100Pct,
+    cogsTotal,
+    opexTotal,
+    annualScale: range.annualScale,
+    documentedCogs: docTinPurchase > 0 ? Math.max(docTinPurchase, cogsTotal * 0) : undefined,
+    documentedOpex: loggedDisb.length ? docTinOpex : undefined,
+  });
+
+  const recOpt = cmp.recommendedOption;
+  cardsEl.innerHTML = `
+    <div class="bir-tax-card ${recOpt === 'OSD' ? 'recommended' : ''}">
+      <div class="small muted">OPTION 1 • 40% OSD + 3% % TAX ${recOpt === 'OSD' ? '<span class="bir-badge-ok">LOWEST</span>' : ''}</div>
+      <strong style="font-size:20px;display:block;margin:6px 0;">${fmtCurrency(cmp.osd.totalTaxProjected)}</strong>
+      <div class="small">Income Tax: ${fmtCurrency(cmp.osd.incomeTaxProjected)} (${escBirHtml(cmp.osd.bracketLabel)})</div>
+      <div class="small">3% PT (2551Q): ${fmtCurrency(cmp.osd.pctTax)}</div>
+    </div>
+    <div class="bir-tax-card ${recOpt === 'ITEMIZED' ? 'recommended' : ''}">
+      <div class="small muted">OPTION 2 • ITEMIZED (Q1 2027) + 3% PT ${recOpt === 'ITEMIZED' ? '<span class="bir-badge-ok">RECOMMENDED</span>' : ''}</div>
+      <strong style="font-size:20px;display:block;margin:6px 0;color:var(--green);">${fmtCurrency(cmp.itemized.totalTaxProjected)}</strong>
+      <div class="small">Savings vs OSD: <strong>${fmtCurrency(cmp.itemizedSavingsVsOsdProjected)}</strong>/period</div>
+      <div class="small">Deductions (COGS + OpEx + 3% PT): ${fmtCurrency(cmp.itemized.deductions)}</div>
+    </div>
+    <div class="bir-tax-card ${cmp.is8PctEligible ? (recOpt === 'FLAT_8' ? 'recommended' : '') : 'ineligible'}">
+      <div class="small muted">OPTION 3 • 8% FLAT TAX REF ${cmp.is8PctEligible ? '<span class="bir-badge-ok">ELIGIBLE</span>' : '<span class="bir-badge-warn">&gt; ₱3M/YR INELIGIBLE</span>'}</div>
+      <strong style="font-size:20px;display:block;margin:6px 0;">${fmtCurrency(cmp.flat8.totalTaxProjected)}</strong>
+      <div class="small">Annualized Gross: ${fmtCurrency(cmp.annualizedGross)}</div>
+      <div class="small">${cmp.is8PctEligible ? 'Replaces Graduated + 3% PT' : 'Consolidated annual run-rate exceeds ₱3,000,000 Non-VAT 8% cap'}</div>
+    </div>
+  `;
+
+  tbody.innerHTML = `
+    <tr>
+      <td><strong>Graduated + 40% OSD + 3% PT</strong></td>
+      <td class="num">${fmtCurrency(cmp.grossSales100Pct)}</td>
+      <td class="num">${fmtCurrency(cmp.osd.deductions)}</td>
+      <td class="num">${fmtCurrency(cmp.osd.taxablePeriod)}</td>
+      <td class="num">${fmtCurrency(cmp.osd.incomeTaxProjected)}</td>
+      <td class="num">${fmtCurrency(cmp.osd.pctTax)}</td>
+      <td class="num"><strong>${fmtCurrency(cmp.osd.totalTaxProjected)}</strong></td>
+    </tr>
+    <tr>
+      <td><strong>Graduated + Itemized + 3% PT</strong></td>
+      <td class="num">${fmtCurrency(cmp.grossSales100Pct)}</td>
+      <td class="num">${fmtCurrency(cmp.itemized.deductions)}</td>
+      <td class="num">${fmtCurrency(cmp.itemized.taxablePeriod)}</td>
+      <td class="num">${fmtCurrency(cmp.itemized.incomeTaxProjected)}</td>
+      <td class="num">${fmtCurrency(cmp.itemized.pctTax)}</td>
+      <td class="num"><strong style="color:var(--green);">${fmtCurrency(cmp.itemized.totalTaxProjected)}</strong></td>
+    </tr>
+    <tr style="${cmp.is8PctEligible ? '' : 'opacity:0.6;'}">
+      <td><strong>8% Flat Rate (Reference Only)</strong></td>
+      <td class="num">${fmtCurrency(cmp.grossSales100Pct)}</td>
+      <td class="num">${fmtCurrency(Math.min(cmp.grossSales100Pct, 250000 / Math.max(1, cmp.annualScale)))} (₱250k/yr)</td>
+      <td class="num">${fmtCurrency(cmp.flat8.taxablePeriod)}</td>
+      <td class="num">${fmtCurrency(cmp.flat8.incomeTaxProjected)}</td>
+      <td class="num">₱0.00</td>
+      <td class="num"><strong>${fmtCurrency(cmp.flat8.totalTaxProjected)}</strong> ${cmp.is8PctEligible ? '' : '(Ineligible >₱3M)'}</td>
+    </tr>
+  `;
+
+  if (advEl) {
+    const recGap = birBooksState.lastReconcile?.pendingOrTotal || 0;
+    const itemSave = cmp.itemizedSavingsVsOsdProjected;
+    advEl.innerHTML = `
+      <strong>Q1 2027 Preparation Summary (${escBirHtml(range.label)}):</strong>
+      Switching from 40% OSD to <strong>Itemized Deductions</strong> saves an estimated <strong>${fmtCurrency(itemSave)}</strong> this period (${fmtCurrency(itemSave * range.annualScale)}/yr annualized) because retail gadget COGS + store expenses exceed 40% of sales.
+      ${cmp.exceedsVatThreshold ? '<br>⚠️ <strong>VAT Threshold Note:</strong> Consolidated annualized gross sales exceed ₱3,000,000 — ensure your CPA reviews separate DTI/entity vs. consolidated VAT threshold registration requirements.' : ''}
+      ${recGap > 0 ? `<br>🧾 <strong>OR Queue Note:</strong> ${fmtCurrency(recGap)} of system sales in this period are currently marked <em>Pending OR</em> for future review/issuance (100% included in tax calculations above).` : ''}
+    `;
+  }
+}
+
+function openBirEntryModal(opts = {}) {
+  const modal = document.getElementById('birEntryModal');
+  if (!modal) return;
+  const isDisb = opts.kind === 'disb';
+  const isAdmin = state.userRole === 'ADMIN';
+  const defaultBranch = opts.branchId || (isAdmin ? (document.getElementById('birBranchFilter')?.value || 'br-molave') : (state.userBranchId || 'br-molave'));
+
+  document.getElementById('birEntryKind').value = isDisb ? 'disb' : 'or';
+  document.getElementById('birEntryId').value = opts.id || '';
+  document.getElementById('birEntrySaleKey').value = opts.saleKey || '';
+  document.getElementById('birEntryRefNo').value = opts.refNo || '';
+  document.getElementById('birEntrySourceType').value = opts.sourceType || (isDisb ? 'disb' : 'standalone');
+  document.getElementById('birEntryExistingPhotoUrl').value = opts.photoImgId || opts.photoRef || '';
+  birBooksState.modalPhotoDeleteFlag = false;
+
+  document.getElementById('birEntryModalTitle').textContent = isDisb
+    ? (opts.id ? '✏️ Edit Disbursement & Receipt' : '💸 Add Disbursement + Receipt Photo')
+    : (opts.saleKey ? '📸 Attach OR # & Photo to Sale' : (opts.id ? '✏️ Edit OR Record' : '🧾 Upload Standalone OR Photo'));
+
+  const banner = document.getElementById('birEntryLinkedBanner');
+  if (banner) {
+    if (opts.linkedLabel) {
+      banner.classList.remove('hidden');
+      banner.innerHTML = `<strong>Linked Web AB Row:</strong> ${escBirHtml(opts.linkedLabel)}`;
+    } else {
+      banner.classList.add('hidden');
+      banner.textContent = '';
+    }
+  }
+
+  document.getElementById('birEntryDisbFields')?.classList.toggle('hidden', !isDisb);
+  document.getElementById('birEntryDocNoLabel').childNodes[0].textContent = isDisb ? 'Supplier SI / OR # (optional) ' : 'OR / SI Number * ';
+  const docInp = document.getElementById('birEntryDocNo');
+  if (docInp) {
+    docInp.required = !isDisb;
+    docInp.placeholder = isDisb ? 'e.g. SI-1234 (or leave blank)' : 'e.g. OR-000142';
+  }
+  document.getElementById('birEntryPartyLabel').childNodes[0].textContent = isDisb ? 'Supplier / Payee Name * ' : 'Customer / Item Description ';
+
+  document.getElementById('birEntryDate').value = opts.date || todayStr;
+  const brSel = document.getElementById('birEntryBranch');
+  if (brSel) {
+    brSel.value = defaultBranch;
+    brSel.disabled = !isAdmin && Boolean(state.userBranchId);
+  }
+  document.getElementById('birEntryDocNo').value = opts.orNo || opts.docNo || '';
+  document.getElementById('birEntryAmount').value = opts.amount != null ? String(opts.amount) : '';
+  document.getElementById('birEntryParty').value = opts.party || '';
+  if (isDisb) {
+    const catSel = document.getElementById('birEntryCategory');
+    const rawCat = String(opts.category || '').toLowerCase();
+    let mappedCat = 'Repairs & Misc';
+    if (catSel && [...catSel.options].some((o) => o.value === opts.category)) mappedCat = opts.category;
+    else if (rawCat.includes('purchase') || rawCat.includes('cogs') || rawCat.includes('inv')) mappedCat = 'Purchases/COGS';
+    else if (rawCat.includes('rent')) mappedCat = 'Rent';
+    else if (rawCat.includes('elect') || rawCat.includes('water') || rawCat.includes('internet') || rawCat.includes('util')) mappedCat = 'Utilities';
+    else if (rawCat.includes('suppl')) mappedCat = 'Supplies';
+    else if (rawCat.includes('pay') || rawCat.includes('sal') || rawCat.includes('wage')) mappedCat = 'Payroll';
+    else if (rawCat.includes('sss') || rawCat.includes('phil') || rawCat.includes('pag') || rawCat.includes('gov')) mappedCat = 'Govt Benefits';
+    else if (rawCat.includes('tax') || rawCat.includes('permit') || rawCat.includes('bir')) mappedCat = 'Taxes & Permits';
+    if (catSel) catSel.value = mappedCat;
+    document.getElementById('birEntryTin').value = opts.supplierTin || '';
+  }
+
+  const fileInp = document.getElementById('birEntryPhotoFile');
+  if (fileInp) fileInp.value = '';
+  const prevWrap = document.getElementById('birEntryPhotoPreviewWrap');
+  const prevImg = document.getElementById('birEntryPhotoPreviewImg');
+  const prevSt = document.getElementById('birEntryPhotoStatus');
+  if (opts.photoImgId || opts.photoRef) {
+    prevWrap?.classList.remove('hidden');
+    if (prevSt) prevSt.textContent = 'Existing photo uploaded (choose new file to replace)';
+    if (prevImg) prevImg.src = birPhotoBlobCache.get(opts.photoImgId) || '';
+  } else {
+    prevWrap?.classList.add('hidden');
+    if (prevImg) prevImg.src = '';
+    if (prevSt) prevSt.textContent = '';
+  }
+  modal.classList.remove('hidden');
+}
+
+function initBirBooksBindings() {
+  if (birBooksState.initialized) return;
+  birBooksState.initialized = true;
+
+  const monthEl = document.getElementById('birMonthInput');
+  if (monthEl && !monthEl.value) monthEl.value = todayStr.slice(0, 7);
+
+  document.querySelectorAll('#birSubNav .bir-sub-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setBirSubView(btn.dataset.birview));
+  });
+
+  ['birBranchFilter', 'birPeriodMode', 'birMonthInput', 'birYearSelect'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('change', () => loadBirBooksTab(false));
+  });
+  document.getElementById('birTaxBasisSelect')?.addEventListener('change', () => renderBirTaxEstimator(getBirPeriodRange(), false));
+  document.getElementById('birRefreshBtn')?.addEventListener('click', () => loadBirBooksTab(true));
+  document.getElementById('birOrQueueFilter')?.addEventListener('change', renderBirOrQueueTable);
+  document.getElementById('birOrSourceFilter')?.addEventListener('change', renderBirOrQueueTable);
+  document.getElementById('birDisbFilterSelect')?.addEventListener('change', () => renderBirDisbTable(getBirPeriodRange()));
+
+  document.getElementById('birAddStandaloneOrBtn')?.addEventListener('click', () => {
+    openBirEntryModal({ kind: 'or', date: todayStr });
+  });
+  document.getElementById('birAddDisbBtn')?.addEventListener('click', () => {
+    openBirEntryModal({ kind: 'disb', date: todayStr, category: 'Purchases/COGS' });
+  });
+
+  document.getElementById('birEntryCloseBtn')?.addEventListener('click', () => document.getElementById('birEntryModal')?.classList.add('hidden'));
+  document.getElementById('birEntryCancelBtn')?.addEventListener('click', () => document.getElementById('birEntryModal')?.classList.add('hidden'));
+  document.getElementById('birPhotoCloseBtn')?.addEventListener('click', () => document.getElementById('birPhotoModal')?.classList.add('hidden'));
+  document.getElementById('birPhotoModal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'birPhotoModal') e.currentTarget.classList.add('hidden');
+  });
+
+  document.getElementById('birEntryPhotoFile')?.addEventListener('change', (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    birBooksState.modalPhotoDeleteFlag = false;
+    const reader = new FileReader();
+    reader.onload = () => {
+      document.getElementById('birEntryPhotoPreviewImg').src = String(reader.result || '');
+      document.getElementById('birEntryPhotoStatus').textContent = `${f.name} (${Math.round(f.size / 1024)} KB — auto-compressed on upload)`;
+      document.getElementById('birEntryPhotoPreviewWrap')?.classList.remove('hidden');
+    };
+    reader.readAsDataURL(f);
+  });
+
+  document.getElementById('birEntryRemovePhotoBtn')?.addEventListener('click', () => {
+    birBooksState.modalPhotoDeleteFlag = true;
+    const fileInp = document.getElementById('birEntryPhotoFile');
+    if (fileInp) fileInp.value = '';
+    document.getElementById('birEntryPhotoPreviewWrap')?.classList.add('hidden');
+    document.getElementById('birEntryPhotoPreviewImg').src = '';
+  });
+
+  document.getElementById('birEntryForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const saveBtn = document.getElementById('birEntrySaveBtn');
+    const kind = document.getElementById('birEntryKind').value;
+    const entryId = document.getElementById('birEntryId').value;
+    const date = document.getElementById('birEntryDate').value || todayStr;
+    const ym = date.slice(0, 7);
+    const branchId = document.getElementById('birEntryBranch').value || 'br-molave';
+    const docNoRaw = document.getElementById('birEntryDocNo').value.trim();
+    if (kind === 'or' && !docNoRaw) {
+      alert('Enter the Official Receipt / Sales Invoice number.');
+      document.getElementById('birEntryDocNo')?.focus();
+      return;
+    }
+    const docNo = docNoRaw || 'VOUCHER';
+    const amount = Number(document.getElementById('birEntryAmount').value) || 0;
+    const party = document.getElementById('birEntryParty').value.trim();
+    const file = document.getElementById('birEntryPhotoFile').files?.[0] || null;
+
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '⏳ Uploading...'; }
+    try {
+      const book = await fetchBirBookDoc(branchId, ym, true);
+      const list = kind === 'disb' ? book.disbursements : book.orRecords;
+      const idx = entryId ? list.findIndex((x) => x.id === entryId) : -1;
+      const existing = idx >= 0 ? list[idx] : {};
+
+      let photoRef = existing.photoRef || '';
+      let photoImgId = existing.photoImgId || '';
+      if (birBooksState.modalPhotoDeleteFlag) {
+        if (photoImgId) await deleteBirReceiptPhoto(photoImgId);
+        photoRef = '';
+        photoImgId = '';
+      }
+      if (file) {
+        if (photoImgId) await deleteBirReceiptPhoto(photoImgId);
+        const up = await uploadBirReceiptPhoto(file, { branchId, month: ym, refNo: docNo, category: kind });
+        photoRef = up.photoRef;
+        photoImgId = up.imgId;
+      }
+
+      const id = entryId || `${kind}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const record = kind === 'disb'
+        ? {
+            id,
+            branchId,
+            month: ym,
+            date,
+            docNo,
+            category: document.getElementById('birEntryCategory').value || 'Repairs & Misc',
+            supplierName: party,
+            supplierTin: document.getElementById('birEntryTin').value.trim(),
+            amount,
+            expKey: document.getElementById('birEntrySaleKey').value || existing.expKey || '',
+            photoRef,
+            photoImgId,
+            uploadedAt: existing.uploadedAt || new Date().toISOString(),
+            uploadedByRole: state.userRole || 'CASHIER',
+          }
+        : {
+            id,
+            branchId,
+            month: ym,
+            date,
+            orNo: docNo,
+            saleKey: document.getElementById('birEntrySaleKey').value || existing.saleKey || '',
+            refNo: document.getElementById('birEntryRefNo').value || existing.refNo || '',
+            sourceType: document.getElementById('birEntrySourceType').value || existing.sourceType || 'standalone',
+            customerName: party,
+            amount,
+            photoRef,
+            photoImgId,
+            uploadedAt: existing.uploadedAt || new Date().toISOString(),
+            uploadedByRole: state.userRole || 'CASHIER',
+          };
+
+      if (idx >= 0) list[idx] = record;
+      else list.unshift(record);
+
+      await saveBirBookDoc(book);
+      document.getElementById('birEntryModal')?.classList.add('hidden');
+      if (state.activeTab === 'birBooks') await loadBirBooksTab(false);
+      if (state.activeTab === 'finance') await loadFinance(false);
+      const drillModal = document.getElementById('salesDrilldownModal');
+      if (drillModal && !drillModal.classList.contains('hidden') && state._lastSalesDrillArgs) {
+        const dArgs = state._lastSalesDrillArgs;
+        state.finReceiptLookup = getBirExpenseReceiptLookupForRange(
+          document.getElementById('finBranchFilter')?.value ?? (document.getElementById('globalBranch')?.value || ''),
+          document.getElementById('finStart')?.value || monthStartStr,
+          document.getElementById('finEnd')?.value || todayStr
+        );
+        openSalesDrilldown(dArgs.kind, dArgs.branchId, dArgs.label, dArgs.periodFilter, dArgs.modeOverride, dArgs.sdOverride);
+      }
+    } catch (err) {
+      alert(`Could not save BIR record: ${err.message}`);
+    } finally {
+      if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = '💾 Save & Upload to Cloud'; }
+    }
+  });
+
+  document.getElementById('birAutoFillBookBtn')?.addEventListener('click', () => {
+    const range = getBirPeriodRange();
+    const target = getActiveSingleBookTarget(range);
+    const doc = birBooksState.loadedBooks.get(birBookKey(target.branchId, target.month));
+    if (!doc) return;
+    const orList = doc.orRecords || [];
+    const orSum = orList.reduce((s, o) => s + (Number(o.amount) || 0), 0);
+    const disbList = doc.disbursements || [];
+    const purchSum = disbList.filter((d) => String(d.category || '').toLowerCase().includes('purchase')).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+    const opexSum = disbList.filter((d) => !String(d.category || '').toLowerCase().includes('purchase')).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+    const orNums = orList.map((o) => String(o.orNo || '').trim()).filter(Boolean).sort();
+
+    if (orNums.length) {
+      document.getElementById('birBookOrFrom').value = orNums[0];
+      document.getElementById('birBookOrTo').value = orNums[orNums.length - 1];
+    }
+    document.getElementById('birBookReceiptsTotal').value = orSum.toFixed(2);
+    document.getElementById('birBookPurchasesTotal').value = purchSum.toFixed(2);
+    document.getElementById('birBookOpexTotal').value = opexSum.toFixed(2);
+    document.getElementById('birBookDisbTotal').value = (purchSum + opexSum).toFixed(2);
+  });
+
+  document.getElementById('birBooksTotalsForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('birSubmitBookBtn');
+    const st = document.getElementById('birBookSubmitStatus');
+    const range = getBirPeriodRange();
+    const target = getActiveSingleBookTarget(range);
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Uploading & Submitting...'; }
+    if (st) st.textContent = '';
+
+    try {
+      const book = await fetchBirBookDoc(target.branchId, target.month, true);
+      const recFile = document.getElementById('birBookReceiptsPhotoInput')?.files?.[0] || null;
+      const disbFile = document.getElementById('birBookDisbPhotoInput')?.files?.[0] || null;
+
+      if (recFile) {
+        if (book.bookTotals.receiptsPhotoImgId) await deleteBirReceiptPhoto(book.bookTotals.receiptsPhotoImgId);
+        const up = await uploadBirReceiptPhoto(recFile, { branchId: target.branchId, month: target.month, refNo: 'CASH_REC_BOOK', category: 'book_rec' });
+        book.bookTotals.receiptsPhotoRef = up.photoRef;
+        book.bookTotals.receiptsPhotoImgId = up.imgId;
+      }
+      if (disbFile) {
+        if (book.bookTotals.disbPhotoImgId) await deleteBirReceiptPhoto(book.bookTotals.disbPhotoImgId);
+        const up = await uploadBirReceiptPhoto(disbFile, { branchId: target.branchId, month: target.month, refNo: 'CASH_DISB_BOOK', category: 'book_disb' });
+        book.bookTotals.disbPhotoRef = up.photoRef;
+        book.bookTotals.disbPhotoImgId = up.imgId;
+      }
+
+      book.bookTotals.orFrom = document.getElementById('birBookOrFrom').value.trim();
+      book.bookTotals.orTo = document.getElementById('birBookOrTo').value.trim();
+      book.bookTotals.receiptsTotal = Number(document.getElementById('birBookReceiptsTotal').value) || 0;
+      book.bookTotals.purchasesTotal = Number(document.getElementById('birBookPurchasesTotal').value) || 0;
+      book.bookTotals.opexTotal = Number(document.getElementById('birBookOpexTotal').value) || 0;
+      book.bookTotals.disbTotal = Number(document.getElementById('birBookDisbTotal').value) || 0;
+      book.bookTotals.notes = document.getElementById('birBookNotes').value.trim();
+      book.status = state.userRole === 'ADMIN' ? 'REVIEWED' : 'SUBMITTED';
+      book.submittedAt = new Date().toISOString();
+      book.submittedByRole = state.userRole || 'CASHIER';
+
+      await saveBirBookDoc(book);
+      document.getElementById('birBookReceiptsPhotoInput').value = '';
+      document.getElementById('birBookDisbPhotoInput').value = '';
+      if (st) st.innerHTML = '<span style="color:var(--green);">✓ Monthly BIR Books saved &amp; submitted to Owner!</span>';
+      await loadBirBooksTab(false);
+    } catch (err) {
+      if (st) st.innerHTML = `<span style="color:var(--danger);">Error: ${escBirHtml(err.message)}</span>`;
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '📤 Save & Submit Monthly Books to Owner'; }
+    }
+  });
+
+  document.addEventListener('click', async (e) => {
+    const viewBtn = e.target.closest('[data-bir-view-photo]');
+    if (viewBtn) {
+      await openBirPhotoViewer(viewBtn.dataset.photoRef, viewBtn.dataset.imgId, viewBtn.dataset.title);
+      return;
+    }
+
+    const attachExpBtn = e.target.closest('[data-bir-attach-exp]');
+    if (attachExpBtn) {
+      openBirEntryModal({
+        kind: 'disb',
+        saleKey: attachExpBtn.dataset.expKey,
+        date: attachExpBtn.dataset.date,
+        branchId: attachExpBtn.dataset.branch,
+        category: attachExpBtn.dataset.category,
+        party: attachExpBtn.dataset.party,
+        amount: Number(attachExpBtn.dataset.amount) || 0,
+        linkedLabel: `Web AB Expense • ${attachExpBtn.dataset.category} (${fmtCurrency(Number(attachExpBtn.dataset.amount) || 0)})`,
+      });
+      return;
+    }
+
+    const editDisbBtn = e.target.closest('[data-bir-edit-disb]');
+    if (editDisbBtn) {
+      const book = await fetchBirBookDoc(editDisbBtn.dataset.branch, editDisbBtn.dataset.month, false);
+      const d = book?.disbursements?.find((x) => x.id === editDisbBtn.dataset.birEditDisb);
+      if (d) openBirEntryModal({ ...d, kind: 'disb', party: d.supplierName || '', saleKey: d.expKey || '' });
+      return;
+    }
+  });
+
+  document.getElementById('tab-birBooks')?.addEventListener('click', async (e) => {
+    const attachSaleBtn = e.target.closest('[data-bir-attach-sale]');
+    if (attachSaleBtn) {
+      openBirEntryModal({
+        kind: 'or',
+        saleKey: attachSaleBtn.dataset.saleKey,
+        refNo: attachSaleBtn.dataset.refNo,
+        sourceType: attachSaleBtn.dataset.sourceType,
+        date: attachSaleBtn.dataset.date,
+        branchId: attachSaleBtn.dataset.branch,
+        amount: Number(attachSaleBtn.dataset.amount) || 0,
+        party: attachSaleBtn.dataset.label,
+        linkedLabel: `${attachSaleBtn.dataset.date} • ${attachSaleBtn.dataset.label} (${fmtCurrency(Number(attachSaleBtn.dataset.amount) || 0)})`,
+      });
+      return;
+    }
+
+    const editOrBtn = e.target.closest('[data-bir-edit-or]');
+    if (editOrBtn) {
+      const book = birBooksState.loadedBooks.get(birBookKey(editOrBtn.dataset.branch, editOrBtn.dataset.month));
+      const rec = book?.orRecords?.find((x) => x.id === editOrBtn.dataset.birEditOr);
+      if (rec) openBirEntryModal({ ...rec, kind: 'or', party: rec.customerName || rec.itemsDesc || '' });
+      return;
+    }
+
+    const delOrBtn = e.target.closest('[data-bir-del-or]');
+    if (delOrBtn) {
+      if (!window.confirm('Delete this OR record and its photo?')) return;
+      const book = await fetchBirBookDoc(delOrBtn.dataset.branch, delOrBtn.dataset.month, true);
+      const targetOr = book.orRecords.find((x) => x.id === delOrBtn.dataset.birDelOr);
+      if (targetOr?.photoImgId) await deleteBirReceiptPhoto(targetOr.photoImgId);
+      book.orRecords = book.orRecords.filter((x) => x.id !== delOrBtn.dataset.birDelOr);
+      await saveBirBookDoc(book);
+      await loadBirBooksTab(false);
+      return;
+    }
+
+    const delDisbBtn = e.target.closest('[data-bir-del-disb]');
+    if (delDisbBtn) {
+      if (!window.confirm('Delete this disbursement record and receipt photo?')) return;
+      const book = await fetchBirBookDoc(delDisbBtn.dataset.branch, delDisbBtn.dataset.month, true);
+      const targetD = book.disbursements.find((x) => x.id === delDisbBtn.dataset.birDelDisb);
+      if (targetD?.photoImgId) await deleteBirReceiptPhoto(targetD.photoImgId);
+      book.disbursements = book.disbursements.filter((x) => x.id !== delDisbBtn.dataset.birDelDisb);
+      await saveBirBookDoc(book);
+      await loadBirBooksTab(false);
+      return;
+    }
+
+    const revBtn = e.target.closest('[data-bir-mark-reviewed]');
+    if (revBtn && state.userRole === 'ADMIN') {
+      const book = await fetchBirBookDoc(revBtn.dataset.branch, revBtn.dataset.month, true);
+      book.status = 'REVIEWED';
+      book.reviewedAt = new Date().toISOString();
+      await saveBirBookDoc(book);
+      await loadBirBooksTab(false);
+    }
+  });
+}
+
+initBirBooksBindings();
 
 // --- #4: Register Offline-First Service Worker (0ms impact on first paint) ---
 if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && window.location.protocol === 'https:') {
