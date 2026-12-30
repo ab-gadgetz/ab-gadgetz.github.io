@@ -21033,14 +21033,32 @@ function buildCashFlowEntries() {
     const dt = String(inst.sale_date || '').slice(0, 10);
     const amt = Number(inst.deposit) || 0;
     if (!dt || !bNames[inst.branch_id] || amt === 0) continue;
-    entries.push({ date: dt, branchId: inst.branch_id, kind: 'downpayment', label: `Downpayment • ${inst.customer_name || inst.unit || ''}`, amount: amt });
+    entries.push({
+      date: dt,
+      branchId: inst.branch_id,
+      kind: 'downpayment',
+      label: `Downpayment • ${inst.customer_name || inst.unit || ''}`,
+      amount: amt,
+      accountKey: String(inst.account_no || inst.customer_name || inst.id || '').trim().toUpperCase(),
+    });
   }
   for (const p of c.histFinance?.recentPayments || []) {
     const dt = String(p.payment_date || '').slice(0, 10);
     const pen = Number(p.penalties) || 0;
+    const reb = Number(p.rebates) || 0;
     const amt = (Number(p.amount) || 0) + pen;
     if (!dt || !bNames[p.branch_id] || amt === 0) continue;
-    entries.push({ date: dt, branchId: p.branch_id, kind: 'collection', label: `Installment Payment • ${p.customer_name || p.account_no || ''}${pen > 0 ? ` (incl. ₱${pen} penalty)` : ''}`, amount: amt });
+    entries.push({
+      date: dt,
+      branchId: p.branch_id,
+      kind: 'collection',
+      label: `Installment Payment • ${p.customer_name || p.account_no || ''}${pen > 0 ? ` (incl. ₱${pen} penalty)` : ''}${reb > 0 ? ` (rebate ₱${reb})` : ''}`,
+      amount: amt,
+      baseAmount: Number(p.amount) || 0,
+      penalties: pen,
+      rebates: reb,
+      accountKey: String(p.account_no || p.customer_name || p.pay_id || '').trim().toUpperCase(),
+    });
   }
   for (const e of c.histFinance?.recentExpenses || []) {
     const dt = String(e.expense_date || '').slice(0, 10);
@@ -21371,31 +21389,139 @@ function openCashFlowDrilldown(branchId, periodFilter, label) {
 
   document.getElementById('salesDrilldownTitle').textContent = `${label} — ${bNames[branchId] || branchId}`;
   document.getElementById('salesDrilldownSub').textContent = periodFilter ? `Period: ${periodFilter}` : `Period: ${start} → ${end}`;
-  document.getElementById('salesDrilldownFormula').innerHTML = `<strong>Cash Flow Formula (Cash Money Only):</strong> Total In (<code>${fmtCurrency(tIn)}</code>) − Online &amp; Outflows (<code>${fmtCurrency(tOut)}</code>) = <strong style="color:${tNet >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(tNet)}</strong> (${rows.length} entries).`;
-  document.querySelector('#salesDrilldownTable thead').innerHTML = '<tr><th>Date</th><th>Branch</th><th>Type</th><th>Description</th><th>Cash In</th><th>Online / Out</th></tr>';
+  const formulaEl = document.getElementById('salesDrilldownFormula');
+  const thead = document.querySelector('#salesDrilldownTable thead');
   const tbody = document.querySelector('#salesDrilldownTable tbody');
+
+  const cashSaleRows = rows.filter((r) => r.kind === 'cash_sale');
+  const dpRows = rows.filter((r) => r.kind === 'downpayment');
+  const collRows = rows.filter((r) => r.kind === 'collection');
+  const penRows = collRows.filter((r) => (Number(r.penalties) || 0) > 0);
+  const rebRows = collRows.filter((r) => (Number(r.rebates) || 0) > 0);
+  const onlineRows = rows.filter((r) => r.kind === 'online_out');
+  const expRows = rows.filter((r) => r.kind === 'expense');
+  const stockRows = rows.filter((r) => r.kind === 'stock');
+
+  const sumAmt = (arr) => arr.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const countUniqueAccts = (arr) => new Set(arr.map((r, idx) => r.accountKey || r.label || String(idx))).size;
+
+  const cashSaleAmt = sumAmt(cashSaleRows);
+  const dpAmt = sumAmt(dpRows);
+  const collAmt = sumAmt(collRows);
+  const collAcctCnt = countUniqueAccts(collRows);
+  const penAmt = penRows.reduce((s, r) => s + (Number(r.penalties) || 0), 0);
+  const penAcctCnt = countUniqueAccts(penRows);
+  const rebAmt = rebRows.reduce((s, r) => s + (Number(r.rebates) || 0), 0);
+  const rebAcctCnt = countUniqueAccts(rebRows);
+  const onlineAmt = sumAmt(onlineRows);
+  const expAmt = sumAmt(expRows);
+  const stockAmt = sumAmt(stockRows);
+
   const CHUNK = 120;
-  let shown = Math.min(CHUNK, rows.length);
-  const draw = () => {
-    const bodyHtml = rows.length
-      ? rows
-          .slice(0, shown)
-          .map((r) => {
-            const isOut = r.kind === 'expense' || r.kind === 'stock' || r.kind === 'online_out';
-            const outClr = r.kind === 'online_out' ? '#60a5fa' : 'var(--danger)';
-            return `<tr><td>${r.date}</td><td>${bNames[r.branchId] || r.branchId}</td><td>${kindLabels[r.kind] || r.kind}</td><td>${r.label}</td><td style="color:var(--green);">${isOut ? '—' : fmtCurrency(r.amount)}</td><td style="color:${outClr};">${isOut ? fmtCurrency(r.amount) : '—'}</td></tr>`;
-          })
-          .join('')
-      : '<tr><td colspan="6" class="muted">No cash flow entries in this period.</td></tr>';
-    const moreHtml =
-      shown < rows.length
-        ? `<tr><td colspan="6" style="text-align:center;padding:8px;"><button type="button" class="secondary" id="cfDrillMoreBtn" style="padding:5px 10px;font-size:11px;min-height:30px;">Load ${Math.min(CHUNK, rows.length - shown)} more (${shown} / ${rows.length})</button> <button type="button" class="secondary" id="cfDrillAllBtn" style="padding:5px 10px;font-size:11px;min-height:30px;">Show All (${rows.length})</button></td></tr>`
-        : '';
-    tbody.innerHTML = bodyHtml + moreHtml + `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="4">TOTAL (${rows.length} entries) • Net: ${fmtCurrency(tNet)}</td><td style="color:var(--green);">${fmtCurrency(tIn)}</td><td style="color:var(--danger);">${fmtCurrency(tOut)}</td></tr>`;
-    document.getElementById('cfDrillMoreBtn')?.addEventListener('click', () => { shown = Math.min(rows.length, shown + CHUNK); draw(); });
-    document.getElementById('cfDrillAllBtn')?.addEventListener('click', () => { shown = rows.length; draw(); });
+  let activeCategory = '';
+
+  const renderSummaryView = () => {
+    formulaEl.innerHTML = `<strong>Cash Flow Formula (Cash Money Only):</strong> Total In (<code>${fmtCurrency(tIn)}</code>) − Online &amp; Outflows (<code>${fmtCurrency(tOut)}</code>) = <strong style="color:${tNet >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(tNet)}</strong> <span class="muted small">• Click any sub-summary row to view itemized transactions.</span>`;
+    thead.innerHTML = '<tr><th>Category</th><th>Count / Units</th><th style="text-align:right;">Cash In</th><th style="text-align:right;">Online / Out</th></tr>';
+    const subRows = [
+      { key: 'cash_sale', label: '📱 Units Sold in Cash (Cash Sales)', count: `${cashSaleRows.length} unit${cashSaleRows.length === 1 ? '' : 's'}`, inAmt: cashSaleAmt, outAmt: 0, show: true },
+      { key: 'downpayment', label: '📝 Installment Units (Downpayments)', count: `${dpRows.length} unit${dpRows.length === 1 ? '' : 's'}`, inAmt: dpAmt, outAmt: 0, show: true },
+      { key: 'collection', label: '💵 Account Payments (Installment Collections)', count: `${collAcctCnt} account${collAcctCnt === 1 ? '' : 's'}${collRows.length !== collAcctCnt ? ` (${collRows.length} pmts)` : ''}`, inAmt: collAmt, outAmt: 0, show: true },
+      { key: 'penalties', label: '↳ Penalties (Included in Payments)', count: `${penAcctCnt} account${penAcctCnt === 1 ? '' : 's'}`, inAmt: penAmt, outAmt: 0, isSub: true, note: 'incl.', show: true },
+      { key: 'rebates', label: '↳ Rebates Granted (On Payments)', count: `${rebAcctCnt} account${rebAcctCnt === 1 ? '' : 's'}`, inAmt: rebAmt, outAmt: 0, isSub: true, note: 'rebate', show: true },
+      { key: 'online_out', label: '💳 Online Payments (Not Cash on Hand)', count: `${onlineRows.length} entr${onlineRows.length === 1 ? 'y' : 'ies'}`, inAmt: 0, outAmt: onlineAmt, show: onlineRows.length > 0 },
+      { key: 'expense', label: '🧾 Operating Expenses', count: `${expRows.length} entr${expRows.length === 1 ? 'y' : 'ies'}`, inAmt: 0, outAmt: expAmt, show: expRows.length > 0 },
+      { key: 'stock', label: '📦 Stock Paid / Deliveries', count: `${stockRows.length} entr${stockRows.length === 1 ? 'y' : 'ies'}`, inAmt: 0, outAmt: stockAmt, show: stockRows.length > 0 },
+    ].filter((r) => r.show);
+
+    tbody.innerHTML = subRows.map((sr) => `
+      <tr class="cf-subsum-row" data-cat="${sr.key}" style="cursor:pointer;${sr.isSub ? 'background:rgba(255,255,255,0.02);font-size:12px;' : ''}" title="Click to view itemized transactions">
+        <td style="${sr.isSub ? 'padding-left:22px;color:#cbd5e1;' : 'font-weight:600;'}">${sr.label} <span class="muted small">▸</span></td>
+        <td>${sr.count}</td>
+        <td style="text-align:right;color:${sr.note === 'rebate' ? '#dfd09b' : 'var(--green)'};font-weight:${sr.isSub ? '600' : '700'};">${sr.inAmt > 0 || !sr.outAmt ? `${sr.note ? `(${sr.note}) ` : ''}${fmtCurrency(sr.inAmt)}` : '—'}</td>
+        <td style="text-align:right;color:${sr.key === 'online_out' ? '#60a5fa' : 'var(--danger)'};font-weight:600;">${sr.outAmt > 0 ? fmtCurrency(sr.outAmt) : '—'}</td>
+      </tr>
+    `).join('') + `
+      <tr class="cf-subsum-row" data-cat="all" style="cursor:pointer;background:rgba(255,255,255,0.06);font-weight:700;" title="Click to view all itemized transactions">
+        <td>GRAND TOTAL (Net Cash Flow) <span class="muted small">▸</span></td>
+        <td>${rows.length} entries</td>
+        <td style="text-align:right;color:var(--green);">${fmtCurrency(tIn)}</td>
+        <td style="text-align:right;color:var(--danger);">${fmtCurrency(tOut)} <span style="color:${tNet >= 0 ? 'var(--green)' : 'var(--danger)'};">• Net ${fmtCurrency(tNet)}</span></td>
+      </tr>
+    `;
+
+    tbody.querySelectorAll('.cf-subsum-row').forEach((tr) => {
+      tr.addEventListener('click', () => {
+        activeCategory = tr.dataset.cat || 'all';
+        renderItemsView(activeCategory);
+      });
+    });
   };
-  draw();
+
+  const renderItemsView = (cat) => {
+    const catTitles = {
+      all: 'All Entries',
+      cash_sale: 'Units Sold in Cash (Cash Sales)',
+      downpayment: 'Installment Units (Downpayments)',
+      collection: 'Account Payments (Installment Collections)',
+      penalties: 'Accounts with Penalties',
+      rebates: 'Accounts with Rebates',
+      online_out: 'Online Payments (Not Cash)',
+      expense: 'Operating Expenses',
+      stock: 'Stock Paid / Deliveries',
+    };
+    const filtered = cat === 'all' ? rows
+      : cat === 'penalties' ? penRows
+      : cat === 'rebates' ? rebRows
+      : rows.filter((r) => r.kind === cat);
+
+    let fIn = 0, fOut = 0;
+    for (const r of filtered) {
+      if (cat === 'penalties') fIn += Number(r.penalties) || 0;
+      else if (cat === 'rebates') fIn += Number(r.rebates) || 0;
+      else if (r.kind === 'expense' || r.kind === 'stock' || r.kind === 'online_out') fOut += r.amount;
+      else fIn += r.amount;
+    }
+    const fNet = fIn - fOut;
+
+    formulaEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div><strong>${catTitles[cat] || 'Itemized Transactions'}:</strong> ${filtered.length} entr${filtered.length === 1 ? 'y' : 'ies'} • ${cat === 'penalties' || cat === 'rebates' ? `Total: <strong>${fmtCurrency(fIn)}</strong>` : `In <code>${fmtCurrency(fIn)}</code> − Out <code>${fmtCurrency(fOut)}</code> = <strong style="color:${fNet >= 0 ? 'var(--green)' : 'var(--danger)'};">${fmtCurrency(fNet)}</strong>`}</div>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="secondary" id="cfDrillBackSummaryBtn" style="padding:4px 9px;font-size:11px;min-height:0;">← Back to Sub-Summary</button>
+          ${cat !== 'all' ? '<button type="button" class="secondary" id="cfDrillShowAllCatBtn" style="padding:4px 9px;font-size:11px;min-height:0;">Show All Entries</button>' : ''}
+        </div>
+      </div>
+    `;
+    document.getElementById('cfDrillBackSummaryBtn')?.addEventListener('click', renderSummaryView);
+    document.getElementById('cfDrillShowAllCatBtn')?.addEventListener('click', () => renderItemsView('all'));
+
+    thead.innerHTML = '<tr><th>Date</th><th>Branch</th><th>Type</th><th>Description</th><th>Cash In</th><th>Online / Out</th></tr>';
+    let shown = Math.min(CHUNK, filtered.length);
+    const draw = () => {
+      const bodyHtml = filtered.length
+        ? filtered
+            .slice(0, shown)
+            .map((r) => {
+              const isOut = r.kind === 'expense' || r.kind === 'stock' || r.kind === 'online_out';
+              const outClr = r.kind === 'online_out' ? '#60a5fa' : 'var(--danger)';
+              const inVal = cat === 'penalties' ? (Number(r.penalties) || 0) : cat === 'rebates' ? (Number(r.rebates) || 0) : r.amount;
+              return `<tr><td>${r.date}</td><td>${bNames[r.branchId] || r.branchId}</td><td>${kindLabels[r.kind] || r.kind}</td><td>${r.label}</td><td style="color:var(--green);">${isOut ? '—' : fmtCurrency(inVal)}</td><td style="color:${outClr};">${isOut ? fmtCurrency(r.amount) : '—'}</td></tr>`;
+            })
+            .join('')
+        : '<tr><td colspan="6" class="muted">No cash flow entries in this category.</td></tr>';
+      const moreHtml =
+        shown < filtered.length
+          ? `<tr><td colspan="6" style="text-align:center;padding:8px;"><button type="button" class="secondary" id="cfDrillMoreBtn" style="padding:5px 10px;font-size:11px;min-height:30px;">Load ${Math.min(CHUNK, filtered.length - shown)} more (${shown} / ${filtered.length})</button> <button type="button" class="secondary" id="cfDrillAllBtn" style="padding:5px 10px;font-size:11px;min-height:30px;">Show All (${filtered.length})</button></td></tr>`
+          : '';
+      tbody.innerHTML = bodyHtml + moreHtml + `<tr style="background:rgba(255,255,255,0.05);font-weight:700;"><td colspan="4">TOTAL (${filtered.length} entries) • Net: ${fmtCurrency(fNet)}</td><td style="color:var(--green);">${fmtCurrency(fIn)}</td><td style="color:var(--danger);">${fmtCurrency(fOut)}</td></tr>`;
+      document.getElementById('cfDrillMoreBtn')?.addEventListener('click', () => { shown = Math.min(filtered.length, shown + CHUNK); draw(); });
+      document.getElementById('cfDrillAllBtn')?.addEventListener('click', () => { shown = filtered.length; draw(); });
+    };
+    draw();
+  };
+
+  renderSummaryView();
   modal.classList.remove('hidden');
 }
 
