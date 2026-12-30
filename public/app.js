@@ -15809,6 +15809,10 @@ function renderQuotas() {
   if (activeQuotaSubTab === 'summary') renderQuotaCiSummary();
   if (activeQuotaSubTab === 'calls') renderAdminCallSummary(ym);
   if (activeQuotaSubTab === 'audit') renderQuotaAuditCommand();
+  if (isAdmin && Date.now() - _lastPartialSyncAt > 30000) {
+    _lastPartialSyncAt = Date.now();
+    try { publishPartialIncentivesToCloud(ym); } catch {}
+  }
 }
 
 let activeQuotaSubTab = 'quotas';
@@ -19430,6 +19434,11 @@ function renderBelow30kSharingPanel() {
   }).join('');
 
   cardGrid.innerHTML = cardsHtml;
+
+  if (isAdmin && Date.now() - _lastPartialSyncAt > 30000) {
+    _lastPartialSyncAt = Date.now();
+    try { publishPartialIncentivesToCloud(); } catch {}
+  }
 
   if (isAdmin) {
     cardGrid.querySelectorAll('.b30k-claim-pill').forEach((btn) => {
