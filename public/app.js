@@ -16720,7 +16720,9 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
             ? `<span style="font-size:9.5px;font-weight:700;color:#8ecfb0;">✓ ${fmtWhole(maxTotal)} (0.50%${ctx.ciCount > 1 ? ` • ${fmtWhole(maxEach)}/CI` : ''})</span>`
             : achievedMin
               ? `<span style="font-size:9.5px;font-weight:700;color:#ecd899;">✓ ${fmtWhole(minTotal)} (0.35%${ctx.ciCount > 1 ? ` • ${fmtWhole(minEach)}/CI` : ''})</span>`
-              : `<span style="font-size:9.5px;font-weight:700;color:#fca5a5;">No Incentive (₱0) • Need ${!hitMin && !hitQuota ? 'Both Targets' : !hitQuota ? 'Collection Quota' : 'Min Release'}</span>`)
+              : (hitMin && !hitQuota
+                ? `<span style="font-size:9.5px;font-weight:700;color:#fde68a;">⏳ ${hitMax ? 'Max 0.50%' : 'Min 0.35%'} Orders Hit (Partial ${fmtWhole(ctx.actColl * (hitMax ? 0.005 : 0.0035))}) • Need Collection</span>`
+                : `<span style="font-size:9.5px;font-weight:700;color:#fca5a5;">No Incentive (₱0) • Need ${!hitMin && !hitQuota ? 'Both Targets' : !hitQuota ? 'Collection Quota' : 'Min Release'}</span>`))
           : `<span style="font-size:9.5px;font-weight:600;color:#8ecfb0;">Max ${fmtWhole(maxTotal)} • Min ${fmtWhole(minTotal)}</span>`}
       </button>
       <div class="q-inc-body hidden" style="margin-top:7px;">
@@ -19431,6 +19433,21 @@ function buildIncentivePayslipData() {
   const monthlyRoleRaw = pickRole(colShare);
   const monthlyPayable = monthlyAlreadyPaid ? 0 : monthlyRoleRaw.amount;
 
+  let partialInfo = null;
+  if (!qReport.isPastMonth && !qReport.hitQuota && qReport.hitMin) {
+    const pRate = qReport.hitMax ? 0.005 : 0.0035;
+    const pPoolMtd = qReport.actColl * pRate;
+    const pPoolTarget = Math.max(qReport.effectiveBomQuota, qReport.actColl) * pRate;
+    const shMtd = ABMathCore.computeIncentiveSharing(pPoolMtd, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
+    const shTgt = ABMathCore.computeIncentiveSharing(pPoolTarget, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
+    partialInfo = {
+      rate: pRate,
+      tierLabel: qReport.hitMax ? 'Max 0.50%' : 'Min 0.35%',
+      mtdRoleAmount: pickRole(shMtd).amount,
+      targetRoleAmount: pickRole(shTgt).amount,
+    };
+  }
+
   const bs = b30k.branchSummary[branchId] || { byBracket: {} };
   const bracketRows = [30000, 20000, 10000, 5000, 1].map((th) => {
     const info = bs.byBracket?.[th] || { count: 0, amount: 0 };
@@ -19454,7 +19471,7 @@ function buildIncentivePayslipData() {
 
   return {
     branchId, branchName, ym, monthLabel: qReport.monthLabel, role, roleLabel: monthlyRoleRaw.label, empId, empPosition, empName,
-    effCi, qReport, monthlyKey, monthlyAlreadyPaid, monthlyRole: { ...monthlyRoleRaw, payable: monthlyPayable },
+    effCi, qReport, monthlyKey, monthlyAlreadyPaid, monthlyRole: { ...monthlyRoleRaw, payable: monthlyPayable }, partialInfo,
     b30kPool: b30k.grandTotalToPay, bracketRows, b30kRoleTotal, grandTotal, toClaimKeys, ledgerRecords: ledger.records,
   };
 }
@@ -19495,7 +19512,7 @@ function renderIncentivePayslipModal() {
         <div>
           <div style="font-size:10px;font-weight:800;letter-spacing:0.8px;color:#475569;text-transform:uppercase;">AB-GADGETZ ELECTRONIC GADGETS TRADING</div>
           <div style="font-size:17px;font-weight:900;color:#0f172a;">INCENTIVE PAYSLIP</div>
-          <div style="font-size:11px;color:#475569;">Memo 0125-110926 &amp; 0122-091726 • ${escHtml(d.monthLabel)}</div>
+          <div style="font-size:11px;color:#475569;">Memo 0125-110926 &amp; 0122-091726 • ${escHtml(d.monthLabel)}${!d.qReport.isPastMonth ? ' • <strong style="color:#b45309;">PARTIAL PREVIEW</strong>' : ''}</div>
         </div>
       </div>
       <div style="text-align:right;">
@@ -19538,6 +19555,11 @@ function renderIncentivePayslipModal() {
           <td style="padding:3px 0;">Branch Incentive Pool (Cash ${fmtCurrency(d.qReport.actColl)} × ${(d.qReport.commRate * 100).toFixed(2)}%) • Share ${Math.round(d.monthlyRole.pct * 100)}%${d.role === 'collector' && d.effCi > 1 ? ` ÷ ${d.effCi} CIs` : ''}</td>
           <td style="text-align:right;font-weight:800;color:#0f172a;">Pool: ${fmtCurrency(d.qReport.branchCommission)}</td>
         </tr>
+        ${d.partialInfo ? `
+        <tr style="border-top:1px dashed #f59e0b;background:#fffbeb;">
+          <td style="padding:4px 4px;color:#92400e;font-weight:700;">⏳ Partial Incentive (${d.partialInfo.tierLabel} Orders Hit • Needs Collection)</td>
+          <td style="padding:4px 4px;text-align:right;font-weight:800;color:#b45309;">${fmtCurrency(d.partialInfo.mtdRoleAmount)} MTD <span style="font-weight:600;color:#78350f;">(Target: ${fmtCurrency(d.partialInfo.targetRoleAmount)})</span></td>
+        </tr>` : ''}
       </table>
     </div>
 
@@ -19596,9 +19618,17 @@ async function openIncentivePayslipModal() {
   if (moInp && !moInp.value) moInp.value = document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
   populateIpsEmployeeDropdown(brSel?.value || 'br-molave');
   modal.classList.remove('hidden');
+  renderIncentivePayslipModal();
   await ensureBelow30kDataReady();
   renderIncentivePayslipModal();
 }
+
+document.getElementById('quotaTopPayslipBtn')?.addEventListener('click', () => {
+  const br = document.getElementById('globalBranch')?.value;
+  const brSel = document.getElementById('ipsBranchSel');
+  if (brSel && br && br !== 'ALL') brSel.value = br;
+  openIncentivePayslipModal();
+});
 
 document.getElementById('below30kToggleBtn')?.addEventListener('click', async () => {
   const body = document.getElementById('below30kBody');
@@ -19643,9 +19673,17 @@ document.getElementById('ipsBranchSel')?.addEventListener('change', (e) => {
   populateIpsEmployeeDropdown(e.currentTarget.value);
   renderIncentivePayslipModal();
 });
-document.getElementById('ipsEmployeeSel')?.addEventListener('change', () => {
-  syncIpsSelectionFields();
-  renderIncentivePayslipModal();
+['change', 'input'].forEach((ev) => {
+  document.getElementById('ipsEmployeeSel')?.addEventListener(ev, () => {
+    syncIpsSelectionFields();
+    renderIncentivePayslipModal();
+  });
+});
+document.getElementById('incentivePayslipModal')?.addEventListener('change', (e) => {
+  if (e.target?.id === 'ipsEmployeeSel') {
+    syncIpsSelectionFields();
+    renderIncentivePayslipModal();
+  }
 });
 document.getElementById('ipsRoleSel')?.addEventListener('change', () => {
   const inp = document.getElementById('ipsNameInp');
