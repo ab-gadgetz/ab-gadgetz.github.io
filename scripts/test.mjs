@@ -1682,8 +1682,9 @@ assert(
   appJs.includes('AB_PAYROLL_ROSTER') &&
   indexHtml.includes('id="ipsEmployeeSel"') &&
   indexHtml.includes('id="ipsExportCsvBtn"') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v61'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Payroll-Matched Payslip + SW v61 wired end-to-end'
+  appJs.includes('monthlyComputation') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v62'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Payroll-Matched Payslip + SW v62 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

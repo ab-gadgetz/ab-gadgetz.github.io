@@ -19512,13 +19512,33 @@ function renderIncentivePayslipModal() {
     </div>
 
     <div style="border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;margin-bottom:10px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;gap:6px;flex-wrap:wrap;">
-        <strong style="font-size:12px;color:#0f172a;">1. Monthly Target Quota Hit (${d.qReport.commRate > 0 ? `${(d.qReport.commRate * 100).toFixed(2)}%` : 'Not Hit'})</strong>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <strong style="font-size:12px;color:#0f172a;">1. Monthly Target Quota Hit (${d.qReport.commRate > 0 ? `${(d.qReport.commRate * 100).toFixed(2)}%` : 'Not Hit'})</strong>
+          <span style="font-size:9.5px;font-weight:700;padding:1px 6px;border-radius:999px;background:${d.qReport.isPastMonth ? '#dcfce7' : '#fef3c7'};color:${d.qReport.isPastMonth ? '#166534' : '#92400e'};">${d.qReport.isPastMonth ? 'FINAL CLOSED (EOM)' : `MTD AS OF ${todayStr}`}</span>
+        </div>
         ${d.monthlyAlreadyPaid
           ? `<span style="font-size:11px;font-weight:800;color:#b91c1c;">🔒 PAID (${String(d.monthlyAlreadyPaid.finalizedAt || '').slice(0, 10)})</span>`
           : `<strong style="font-size:13.5px;color:${d.monthlyRole.payable > 0 ? '#047857' : '#64748b'};">${fmtCurrency(d.monthlyRole.payable)}</strong>`}
       </div>
-      <div style="font-size:11px;color:#475569;">Branch Pool: ${fmtCurrency(d.qReport.branchCommission)} (${d.qReport.verdictTitle}) • Share: ${Math.round(d.monthlyRole.pct * 100)}%${d.role === 'collector' && d.effCi > 1 ? ` ÷ ${d.effCi} CIs` : ''}</div>
+      <table style="width:100%;font-size:11px;border-collapse:collapse;color:#334155;">
+        <tr style="border-bottom:1px dashed #e2e8f0;">
+          <td style="padding:3px 0;">Final Target Quota${d.qReport.repoDed > 0 ? ` (Init ${fmtCurrency(d.qReport.rawBomQuota)} − ${fmtCurrency(d.qReport.repoDed)} repo)` : ''}</td>
+          <td style="text-align:right;font-weight:700;">${fmtCurrency(d.qReport.effectiveBomQuota)}</td>
+        </tr>
+        <tr style="border-bottom:1px dashed #e2e8f0;">
+          <td style="padding:3px 0;">Total Credited to Quota (Cash ${fmtCurrency(d.qReport.actColl)} + Rebates ${fmtCurrency(d.qReport.rebateCredit)})</td>
+          <td style="text-align:right;font-weight:700;color:${d.qReport.hitQuota ? '#047857' : '#b91c1c'};">${fmtCurrency(d.qReport.collForQuota)} (${d.qReport.hitQuota ? '✓ HIT' : '✕ SHORT'})</td>
+        </tr>
+        <tr style="border-bottom:1px dashed #e2e8f0;">
+          <td style="padding:3px 0;">Installment Releases (Min ${fmtNum(d.qReport.minRel)} / Max ${fmtNum(d.qReport.maxRel)})</td>
+          <td style="text-align:right;font-weight:700;color:${d.qReport.hitMin ? '#047857' : '#b91c1c'};">${fmtNum(d.qReport.actRel)} orders (${d.qReport.hitMax ? '✓ MAX 0.50%' : d.qReport.hitMin ? '✓ MIN 0.35%' : '✕ BELOW MIN'})</td>
+        </tr>
+        <tr>
+          <td style="padding:3px 0;">Branch Incentive Pool (Cash ${fmtCurrency(d.qReport.actColl)} × ${(d.qReport.commRate * 100).toFixed(2)}%) • Share ${Math.round(d.monthlyRole.pct * 100)}%${d.role === 'collector' && d.effCi > 1 ? ` ÷ ${d.effCi} CIs` : ''}</td>
+          <td style="text-align:right;font-weight:800;color:#0f172a;">Pool: ${fmtCurrency(d.qReport.branchCommission)}</td>
+        </tr>
+      </table>
     </div>
 
     <div style="border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;margin-bottom:12px;">
@@ -19663,6 +19683,21 @@ document.getElementById('ipsFinalizeBtn')?.addEventListener('click', () => {
     empId: d.empId,
     empName: d.empName,
     monthlyAmount: d.monthlyRole.payable,
+    monthlyComputation: {
+      isClosed: Boolean(d.qReport.isPastMonth),
+      targetQuota: d.qReport.effectiveBomQuota,
+      actualCash: d.qReport.actColl,
+      rebateCredit: d.qReport.rebateCredit,
+      totalCredited: d.qReport.collForQuota,
+      hitQuota: d.qReport.hitQuota,
+      actRel: d.qReport.actRel,
+      minRel: d.qReport.minRel,
+      maxRel: d.qReport.maxRel,
+      commRate: d.qReport.commRate,
+      branchPool: d.qReport.branchCommission,
+      rolePct: d.monthlyRole.pct,
+      effCi: d.effCi,
+    },
     b30kAmount: d.b30kRoleTotal,
     totalAmount: d.grandTotal,
     claimedKeys: d.toClaimKeys,
