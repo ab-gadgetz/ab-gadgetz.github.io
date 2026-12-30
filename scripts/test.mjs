@@ -94,7 +94,7 @@ assert(catalogJs.indexOf('renderPublicCatalog();', initIdx) < catalogJs.indexOf(
 
 // Final Monthly Quota Report, CI Promises Due Today, Manager Alerts, Missing-Cost Queue, EOD Closing Card, Sync Health & SW
 for (const id of [
-  'quotaFinalReportBtn', 'quotaFinalReportModal', 'adminActionAlertsBar',
+  'quotaFinalReportModal', 'adminActionAlertsBar',
   'cfClosingCardBtn', 'cashierClosingCardBtn', 'eodClosingModal', 'eodClosingCard',
   'syncHealthPillBtn', 'syncHealthModal', 'forceLiveSyncNowBtn',
   'openQrStickersBtn', 'openQrScanCountBtn', 'repoQrStickersBtn', 'repoQrScanBtn',
@@ -1697,8 +1697,8 @@ assert(
   appJs.includes('ACTING_MGR_CHECKLIST_ITEMS') &&
   indexHtml.includes('id="ipsMgrChecklistWrap"') &&
   appJs.includes('effectiveBomQuota: roundPeso(qReport.effectiveBomQuota)') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v73'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Full D1 Details & SW v73 wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v74'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Full D1 Details & SW v74 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

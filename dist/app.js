@@ -25531,7 +25531,7 @@ document.getElementById('toggleCatalogViewsBtn')?.addEventListener('click', () =
   if (arrow) arrow.textContent = willOpen ? '▲' : '▼';
 });
 document.getElementById('syncNowBtn')?.addEventListener('click', () => api('/api/sync/now', { method: 'POST' }));
-document.getElementById('toggleSyncBtn').addEventListener('click', async () => {
+document.getElementById('toggleSyncBtn')?.addEventListener('click', async () => {
   const res = await api('/api/sync/toggle', { method: 'POST', body: JSON.stringify({ paused: !state.syncState?.paused }) });
   updateSyncPill(res.state);
 });
