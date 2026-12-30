@@ -1691,8 +1691,11 @@ assert(
   appJs.includes('INCENTIVE PAYSLIP OF EMPLOYEES') &&
   appJs.includes('incentive_partial_preview') &&
   appJs.includes('__ALL_BRANCH__') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v66'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + SW v66 wired end-to-end'
+  appJs.includes('4. Per-100 Accounts') &&
+  appJs.includes('b30kBranchWrap') &&
+  indexHtml.includes('id="b30kOpenPayslipBtn" class="admin-only-el"') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v67'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Collector Branch Lock & SW v67 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

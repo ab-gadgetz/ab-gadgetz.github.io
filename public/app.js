@@ -19011,6 +19011,52 @@ function renderQuotaFinalReportModal() {
       })()}
     </div>
 
+    ${(() => {
+      const b30kCfg = getBelow30kConfig();
+      const b30kInst = getAllInstallmentsForAccountGroups();
+      const b30kWeb = getWebAccountGroupsMap();
+      const b30kRes = (typeof ABMathCore !== 'undefined' && ABMathCore.summarize100AccountGroups)
+        ? ABMathCore.summarize100AccountGroups(b30kInst, { branchId: qfrState.branchId, claimedMap: b30kCfg.claimed, webAccountGroups: b30kWeb })
+        : null;
+      const bs = b30kRes?.branchSummary?.[qfrState.branchId] || { toClaimCount: 0, totalToPay: 0 };
+      const claimGroups = (b30kRes?.groups || []).filter((g) => g.branchId === qfrState.branchId && g.toClaimCount > 0);
+      const b30kSh = (typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing)
+        ? ABMathCore.computeIncentiveSharing(bs.totalToPay, { scheme: 'below30k', ciCount: r.ciCount, soloOrNoManager: r.soloOrNoManager })
+        : { collectorPool: bs.totalToPay * 0.75, perCollector: (bs.totalToPay * 0.75) / r.ciCount, manager: bs.totalToPay * 0.15, cashier: bs.totalToPay * 0.05, supervisor: bs.totalToPay * 0.05, combinedMgrCashier: bs.totalToPay * 0.20, soloOrNoManager: r.soloOrNoManager };
+      const collMonthlyEach = r.ciCount > 0 ? (r.branchCommission * 0.70) / r.ciCount : 0;
+      const totalCiEach = roundPeso(collMonthlyEach + b30kSh.perCollector);
+      const claimLines = claimGroups.length
+        ? claimGroups.map((g) => {
+            const brks = g.brackets.filter((b) => b.status === 'to_claim').map((b) => `${b.label} (${fmtPeso(b.reward)})`).join(', ');
+            return `<div class="qfr-kv-row"><span style="color:#cbd5e1;">${escHtml(g.groupLabel)}</span><span style="font-weight:700;color:#fde68a;">${escHtml(brks)}</span></div>`;
+          }).join('')
+        : `<div class="small muted">No claimable Per-100 Account brackets (&lt; ₱30,000) right now.</div>`;
+      return `
+        <div class="qfr-incentive-box" style="margin-top:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+            <span style="font-size:10.5px;font-weight:800;letter-spacing:0.6px;color:#f3e2a2;text-transform:uppercase;">4. Per-100 Accounts (&lt; ₱30,000) To Claim</span>
+            <span style="font-size:11px;font-weight:800;color:${bs.totalToPay > 0 ? '#6ee7b7' : '#94a3b8'};">${bs.toClaimCount} bracket${bs.toClaimCount === 1 ? '' : 's'} • ${fmtPeso(bs.totalToPay)}</span>
+          </div>
+          <div style="display:grid;gap:3px;margin-bottom:6px;">${claimLines}</div>
+          <div style="padding-top:6px;border-top:1px dashed rgba(214,190,122,0.28);display:grid;gap:3px;">
+            <div class="qfr-kv-row">
+              <span style="color:#cbd5e1;">Collector (75%)${r.ciCount > 1 ? ` • ÷ ${r.ciCount} CIs = <strong style="color:#86efac;">${fmtPeso(b30kSh.perCollector)}</strong> ea` : ''}</span>
+              <span style="font-weight:800;color:#86efac;">${fmtPeso(b30kSh.collectorPool)}</span>
+            </div>
+            ${b30kSh.soloOrNoManager ? `
+              <div class="qfr-kv-row"><span style="color:#fde68a;">Mgr + Cashier Combined (20%)</span><span style="font-weight:800;color:#fde68a;">${fmtPeso(b30kSh.combinedMgrCashier)}</span></div>
+            ` : `
+              <div class="qfr-kv-row"><span style="color:#cbd5e1;">Manager (15%) / Cashier (5%)</span><span style="font-weight:800;color:#f3e2a2;">${fmtPeso(b30kSh.manager)} / ${fmtPeso(b30kSh.cashier)}</span></div>
+            `}
+            <div class="qfr-kv-row"><span style="color:#cbd5e1;">Supervisor (5%)</span><span style="font-weight:800;color:#cbd5e1;">${fmtPeso(b30kSh.supervisor)}</span></div>
+            <div class="qfr-kv-row" style="margin-top:4px;padding-top:5px;border-top:1px solid rgba(214,190,122,0.25);">
+              <span style="color:#f8fafc;font-weight:800;">Total Collector Incentive (Monthly + Per-100)</span>
+              <span style="font-size:14px;font-weight:900;color:#6ee7b7;">${fmtPeso(totalCiEach)}${r.ciCount > 1 ? ' ea' : ''}</span>
+            </div>
+          </div>
+        </div>`;
+    })()}
+
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid #1f2835;font-size:9.5px;color:#64748b;">
       <span>AB-Gadgetz Official Branch Scorecard</span>
       <span>${todayStr}</span>
@@ -19249,10 +19295,17 @@ function renderBelow30kSharingPanel() {
   if (!cardGrid || !sumGrid) return;
   try {
 
+  const isAdmin = state.userRole === 'ADMIN';
+  const isBranchLocked = !isAdmin && state.userRole !== 'AUDITOR' && Boolean(state.userBranchId);
   const cfg = getBelow30kConfig();
-  const branchId = document.getElementById('b30kBranchSel')?.value || 'ALL';
+  const b30kBrSel = document.getElementById('b30kBranchSel');
+  if (b30kBrSel && isBranchLocked) {
+    b30kBrSel.value = state.userBranchId;
+    b30kBrSel.disabled = true;
+  }
+  const branchId = isBranchLocked ? state.userBranchId : (b30kBrSel?.value || 'ALL');
   const filterMode = document.getElementById('b30kFilterSel')?.value || 'TO_CLAIM';
-  const soloOrNoManager = Boolean(document.getElementById('b30kNoMgrChk')?.checked);
+  const soloOrNoManager = isAdmin ? Boolean(document.getElementById('b30kNoMgrChk')?.checked) : false;
   const installments = getAllInstallmentsForAccountGroups();
   const webAccountGroups = getWebAccountGroupsMap();
 
@@ -19319,6 +19372,9 @@ function renderBelow30kSharingPanel() {
               ? `claimed${b.claimedNote ? ` (${escHtml(b.claimedNote)})` : ''}`
               : (b.status === 'to_claim' ? (b.threshold === 1 && b.reward === 0 ? 'Bugas' : 'to claim') : 'no');
             const syncWarn = b.syncStatus === 'LOCAL_PAID_WAIT_WEB' ? ' title="Finalized in Portal — mark claimed in Web AB"' : '';
+            if (!isAdmin) {
+              return `<span class="b30k-claim-pill-ro" style="display:inline-block;padding:2px 6px;font-size:10px;border-radius:6px;border:1px solid;${style}">${b.label}: ${lbl}${b.syncStatus === 'LOCAL_PAID_WAIT_WEB' ? ' ⏳' : ''}</span>`;
+            }
             return `<button type="button" class="secondary b30k-claim-pill" data-ck="${escHtml(b.claimKey)}"${syncWarn} style="padding:2px 6px;font-size:10px;min-height:0;border-radius:6px;${style}">${b.label}: ${lbl}${b.syncStatus === 'LOCAL_PAID_WAIT_WEB' ? ' ⏳' : ''}</button>`;
           }).join(' ');
           return `
@@ -19358,7 +19414,7 @@ function renderBelow30kSharingPanel() {
           </div>
           <div style="text-align:right;">
             <div style="font-size:15px;font-weight:900;color:${bs.totalToPay > 0 ? '#fde68a' : '#94a3b8'};">${fmtCurrency(bs.totalToPay)}</div>
-            <button type="button" class="secondary b30k-branch-payslip-btn" data-bid="${bid}" style="padding:2px 8px;font-size:10.5px;min-height:0;margin-top:2px;">🧾 Payslip</button>
+            ${isAdmin ? `<button type="button" class="secondary b30k-branch-payslip-btn" data-bid="${bid}" style="padding:2px 8px;font-size:10.5px;min-height:0;margin-top:2px;">🧾 Payslip</button>` : ''}
           </div>
         </div>
         ${yearBoxHtml}
@@ -19375,26 +19431,28 @@ function renderBelow30kSharingPanel() {
 
   cardGrid.innerHTML = cardsHtml;
 
-  cardGrid.querySelectorAll('.b30k-claim-pill').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const ck = btn.dataset.ck;
-      if (!ck) return;
-      const curCfg = getBelow30kConfig();
-      const nextClaimed = { ...curCfg.claimed };
-      if (nextClaimed[ck]) delete nextClaimed[ck];
-      else nextClaimed[ck] = new Date().toISOString().slice(0, 10);
-      saveBelow30kConfig({ ...curCfg, claimed: nextClaimed });
-      renderBelow30kSharingPanel();
+  if (isAdmin) {
+    cardGrid.querySelectorAll('.b30k-claim-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ck = btn.dataset.ck;
+        if (!ck) return;
+        const curCfg = getBelow30kConfig();
+        const nextClaimed = { ...curCfg.claimed };
+        if (nextClaimed[ck]) delete nextClaimed[ck];
+        else nextClaimed[ck] = new Date().toISOString().slice(0, 10);
+        saveBelow30kConfig({ ...curCfg, claimed: nextClaimed });
+        renderBelow30kSharingPanel();
+      });
     });
-  });
 
-  cardGrid.querySelectorAll('.b30k-branch-payslip-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const brSel = document.getElementById('ipsBranchSel');
-      if (brSel && btn.dataset.bid) brSel.value = btn.dataset.bid;
-      openIncentivePayslipModal();
+    cardGrid.querySelectorAll('.b30k-branch-payslip-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const brSel = document.getElementById('ipsBranchSel');
+        if (brSel && btn.dataset.bid) brSel.value = btn.dataset.bid;
+        openIncentivePayslipModal();
+      });
     });
-  });
+  }
   } catch (err) {
     if (syncPill) syncPill.textContent = 'Error';
     cardGrid.innerHTML = `<div class="error-msg" style="padding:12px;">Could not render Per-100 Accounts: ${err?.message || err}</div>`;
@@ -19741,6 +19799,7 @@ function renderIncentivePayslipModal() {
 }
 
 async function openIncentivePayslipModal() {
+  if (state.userRole !== 'ADMIN') return;
   const modal = document.getElementById('incentivePayslipModal');
   if (!modal) return;
   ipsCleanMode = false;
@@ -26503,6 +26562,19 @@ function applyRolePermissions() {
       btn.classList.remove('hidden');
       btn.classList.toggle('active', btn.dataset.branch === state.catalogBranchId);
     });
+  }
+
+  const b30kBrWrap = document.getElementById('b30kBranchWrap');
+  const b30kBrSel = document.getElementById('b30kBranchSel');
+  if (b30kBrSel) {
+    if (!isAdmin && role !== 'AUDITOR' && branchId) {
+      b30kBrSel.value = branchId;
+      b30kBrSel.disabled = true;
+      b30kBrWrap?.classList.add('hidden');
+    } else {
+      b30kBrSel.disabled = false;
+      b30kBrWrap?.classList.remove('hidden');
+    }
   }
 
   if (!allowedTabs.includes(state.activeTab)) {
