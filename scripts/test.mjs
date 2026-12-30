@@ -1694,8 +1694,10 @@ assert(
   appJs.includes('4. Per-100 Accounts') &&
   appJs.includes('b30kBranchWrap') &&
   indexHtml.includes('id="b30kOpenPayslipBtn" class="admin-only-el"') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v68'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Collector Branch Lock + Auto Partial D1 Sync & SW v68 wired end-to-end'
+  appJs.includes('ACTING_MGR_CHECKLIST_ITEMS') &&
+  indexHtml.includes('id="ipsMgrChecklistWrap"') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v69'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist & SW v69 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

@@ -19078,10 +19078,24 @@ const escHtml = (v) => String(v == null ? '' : v)
 const B30K_STORAGE_KEY = 'ab_below30k_config_v1';
 const IPS_LEDGER_KEY = 'ab_incentive_payout_ledger_v1';
 const IPS_ROSTER_KEY = 'ab_branch_staff_roster_v1';
+const ACTING_MGR_KEY = 'ab_acting_mgr_checklist_v1';
+const ACTING_MGR_CHECKLIST_ITEMS = [
+  { id: 'eod_recon', pillar: 'Cash & Sales', label: 'EOD Cash & GCash Reconciled (0 Shortage)' },
+  { id: 'expense_gate', pillar: 'Cash & Sales', label: 'Expense Receipts Verified & Flagged' },
+  { id: 'bir_or', pillar: 'Cash & Sales', label: 'BIR OR/SI & Receipt Photos Up-to-Date' },
+  { id: 'inv_count', pillar: 'Inventory', label: 'Daily Physical Stock & QR/IMEI Verified' },
+  { id: 'stock_out', pillar: 'Inventory', label: 'Zero Unapproved Damaged / Free Stock-Outs' },
+  { id: 'stockswap', pillar: 'Inventory', label: 'Monday Stockswap & Low-Stock Flagged' },
+  { id: 'ci_track', pillar: 'Receivables', label: 'CI Daily Follow-Ups & Promises Monitored' },
+  { id: 'repo_log', pillar: 'Receivables', label: 'Deposit Dates & Repo Units Properly Logged' },
+  { id: 'quota_pace', pillar: 'Leadership', label: 'Mid-Month Quota & Release Pacing Led' },
+  { id: 'attendance', pillar: 'Discipline', label: 'Zero Audit Flags & Branch Punctuality' },
+];
 const DEFAULT_CI_BY_BRANCH = { 'br-molave': 2, 'br-tambulig': 2, 'br-bonifacio': 1 };
 let below30kConfigCache = null;
 let payoutLedgerCache = null;
 let staffRosterCache = null;
+let actingMgrCache = null;
 let ipsCleanMode = false;
 
 function getBranchDtiInfo(branchId) {
@@ -19284,11 +19298,129 @@ function getWebAccountGroupsMap() {
   return state.quotasData?.webAccountGroups || ghBundleCache?.webAccountGroups || {};
 }
 
+function getActingMgrChecklistMap() {
+  if (actingMgrCache) return actingMgrCache;
+  let local = null;
+  try { local = JSON.parse(localStorage.getItem(ACTING_MGR_KEY) || 'null'); } catch {}
+  actingMgrCache = local && typeof local === 'object' ? local : {};
+  return actingMgrCache;
+}
+
+async function syncActingMgrChecklist(force = false) {
+  const cur = getActingMgrChecklistMap();
+  if (typeof fetchWorkerState !== 'function') return cur;
+  try {
+    const cloud = await fetchWorkerState('acting_manager_checklist', force);
+    if (cloud && typeof cloud === 'object') {
+      actingMgrCache = { ...cur, ...cloud };
+      try { localStorage.setItem(ACTING_MGR_KEY, JSON.stringify(actingMgrCache)); } catch {}
+    }
+  } catch {}
+  return actingMgrCache;
+}
+
+function saveActingMgrChecklistEntry(branchId, ym, entry) {
+  const cur = getActingMgrChecklistMap();
+  const key = `${branchId}::${ym}`;
+  actingMgrCache = { ...cur, [key]: { ...entry, updatedAt: new Date().toISOString() } };
+  try { localStorage.setItem(ACTING_MGR_KEY, JSON.stringify(actingMgrCache)); } catch {}
+  if (typeof putWorkerState === 'function') {
+    putWorkerState('acting_manager_checklist', actingMgrCache).catch(() => {});
+  }
+}
+
+function resolveCashierActingMgrShare(branchId, ym) {
+  const map = getActingMgrChecklistMap();
+  const ent = map[`${branchId}::${ym}`] || { checks: {}, mode: 'standard' };
+  const checks = ent.checks && typeof ent.checks === 'object' ? ent.checks : {};
+  const score = ACTING_MGR_CHECKLIST_ITEMS.filter((it) => Boolean(checks[it.id])).length;
+  const mode = ent.mode || 'standard';
+  let tier = 'standard';
+  let cashierPct = 0.05;
+  let label = 'Standard (5% Cashier / 15% Mgr)';
+  if (mode === 'full20' || (mode === 'auto' && score >= 10)) {
+    tier = 'full20';
+    cashierPct = 0.20;
+    label = `Full 20% (${score}/10 ✓ Acting Mgr)`;
+  } else if (mode === 'partial125' || (mode === 'auto' && score >= 8)) {
+    tier = 'partial125';
+    cashierPct = 0.125;
+    label = `Partial 12.5% (${score}/10 Acting Mgr)`;
+  } else if (mode === 'base5' || mode === 'auto') {
+    tier = 'base5';
+    cashierPct = 0.05;
+    label = `Base 5% (${score}/10 • 0% Mgr)`;
+  }
+  return { mode, tier, score, totalItems: ACTING_MGR_CHECKLIST_ITEMS.length, cashierPct, checks, label };
+}
+
+function renderActingMgrChecklistPanel(branchId, ym) {
+  const body = document.getElementById('ipsMgrChecklistBody');
+  const badge = document.getElementById('ipsMgrChecklistBadge');
+  const r = resolveCashierActingMgrShare(branchId, ym);
+  if (badge) {
+    badge.textContent = r.label;
+    badge.style.color = r.tier === 'full20' ? '#86efac' : r.tier === 'partial125' ? '#fde68a' : '#94a3b8';
+  }
+  if (!body) return;
+  body.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <label class="small muted" for="ipsMgrModeSel">PAYOUT RULE</label>
+        <select id="ipsMgrModeSel" style="padding:4px 8px;font-size:11.5px;">
+          <option value="standard" ${r.mode === 'standard' ? 'selected' : ''}>Standard (5% Cashier / 15% Mgr)</option>
+          <option value="auto" ${r.mode === 'auto' ? 'selected' : ''}>Auto from Checklist (10/10=20%, 8-9=12.5%, &lt;8=5%)</option>
+          <option value="full20" ${r.mode === 'full20' ? 'selected' : ''}>Override: Full 20% (5% + 15% Acting Mgr)</option>
+          <option value="partial125" ${r.mode === 'partial125' ? 'selected' : ''}>Override: Partial 12.5% (5% + 7.5% Acting Mgr)</option>
+          <option value="base5" ${r.mode === 'base5' ? 'selected' : ''}>Override: Base 5% Only (0% Mgr)</option>
+        </select>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <span class="small" style="font-weight:700;color:#e2e8f0;">Score: ${r.score}/${r.totalItems}</span>
+        <button type="button" id="ipsMgrCheckAllBtn" class="secondary" style="padding:3px 8px;font-size:11px;min-height:0;">✓ Check All</button>
+        <button type="button" id="ipsMgrClearAllBtn" class="secondary" style="padding:3px 8px;font-size:11px;min-height:0;">✕ Clear</button>
+      </div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:5px 10px;">
+      ${ACTING_MGR_CHECKLIST_ITEMS.map((it) => `
+        <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:#cbd5e1;cursor:pointer;padding:3px 5px;border-radius:6px;background:rgba(255,255,255,0.02);">
+          <input type="checkbox" class="ips-mgr-chk" data-item="${it.id}" ${r.checks[it.id] ? 'checked' : ''} style="margin:0;cursor:pointer;" />
+          <span><strong style="color:#d6be7a;font-size:10px;">[${it.pillar}]</strong> ${escHtml(it.label)}</span>
+        </label>
+      `).join('')}
+    </div>
+  `;
+  body.querySelector('#ipsMgrModeSel')?.addEventListener('change', (e) => {
+    saveActingMgrChecklistEntry(branchId, ym, { checks: r.checks, mode: e.currentTarget.value });
+    renderIncentivePayslipModal();
+  });
+  body.querySelector('#ipsMgrCheckAllBtn')?.addEventListener('click', () => {
+    const next = {};
+    ACTING_MGR_CHECKLIST_ITEMS.forEach((it) => { next[it.id] = true; });
+    saveActingMgrChecklistEntry(branchId, ym, { checks: next, mode: r.mode === 'standard' ? 'auto' : r.mode });
+    renderIncentivePayslipModal();
+  });
+  body.querySelector('#ipsMgrClearAllBtn')?.addEventListener('click', () => {
+    saveActingMgrChecklistEntry(branchId, ym, { checks: {}, mode: r.mode === 'standard' ? 'auto' : r.mode });
+    renderIncentivePayslipModal();
+  });
+  body.querySelectorAll('.ips-mgr-chk').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      const next = { ...r.checks, [chk.dataset.item]: chk.checked };
+      saveActingMgrChecklistEntry(branchId, ym, { checks: next, mode: r.mode === 'standard' ? 'auto' : r.mode });
+      renderIncentivePayslipModal();
+    });
+  });
+}
+
 async function ensureBelow30kDataReady() {
   if (IS_STATIC_GH && ghBundleCache && !ghBundleCache._historyInstLoaded) {
     await ensureGhChunk(ghBundleCache, 'history-installments').catch(() => {});
   }
-  await syncBelow30kConfig(false);
+  await Promise.all([
+    syncBelow30kConfig(false),
+    syncActingMgrChecklist(false),
+  ]);
 }
 
 function renderBelow30kSharingPanel() {
@@ -19499,10 +19631,14 @@ function publishPartialIncentivesToCloud(ym) {
       }))
       .filter((b) => b.count > 0);
 
-    const pickRoleAmt = (sh, rCode) => {
+    const actingMgr = resolveCashierActingMgrShare(bid, targetYm);
+    const pickRoleAmt = (sh, rCode, poolBase) => {
       if (rCode === 'collector') return roundPeso(sh.perCollector);
       if (rCode === 'manager') return roundPeso(sh.manager);
-      if (rCode === 'cashier') return roundPeso(sh.cashier);
+      if (rCode === 'cashier') {
+        if (actingMgr.mode !== 'standard') return roundPeso((Number(poolBase) || 0) * actingMgr.cashierPct);
+        return roundPeso(sh.cashier);
+      }
       if (rCode === 'supervisor') return roundPeso(sh.supervisor);
       return roundPeso(sh.combinedMgrCashier);
     };
@@ -19511,17 +19647,19 @@ function publishPartialIncentivesToCloud(ym) {
     const employees = roster.map((emp) => {
       const mKey = `M::${bid}::${targetYm}::${emp.role}::${emp.empId}`;
       const mPaid = Boolean(ledger.records.find((r) => r.monthlyKey === mKey));
-      const monthlyPayable = mPaid ? 0 : pickRoleAmt(colShare, emp.role);
+      const monthlyPayable = mPaid ? 0 : pickRoleAmt(colShare, emp.role, qReport.branchCommission);
       let partialRoleAmt = 0;
       let partialTargetAmt = 0;
       if (!qReport.isPastMonth && !qReport.hitQuota && qReport.hitMin) {
         const pRate = qReport.hitMax ? 0.005 : 0.0035;
-        partialRoleAmt = pickRoleAmt(ABMathCore.computeIncentiveSharing(qReport.actColl * pRate, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager }), emp.role);
-        partialTargetAmt = pickRoleAmt(ABMathCore.computeIncentiveSharing(Math.max(qReport.effectiveBomQuota, qReport.actColl) * pRate, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager }), emp.role);
+        const mtdPool = qReport.actColl * pRate;
+        const tgtPool = Math.max(qReport.effectiveBomQuota, qReport.actColl) * pRate;
+        partialRoleAmt = pickRoleAmt(ABMathCore.computeIncentiveSharing(mtdPool, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager }), emp.role, mtdPool);
+        partialTargetAmt = pickRoleAmt(ABMathCore.computeIncentiveSharing(tgtPool, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager }), emp.role, tgtPool);
       }
       const b30kTotal = activeBrackets.reduce((s, bd) => {
         const sh = ABMathCore.computeIncentiveSharing(bd.pool, { scheme: 'below30k', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
-        return s + pickRoleAmt(sh, emp.role);
+        return s + pickRoleAmt(sh, emp.role, bd.pool);
       }, 0);
       return {
         empId: emp.empId,
@@ -19586,16 +19724,23 @@ function buildIncentivePayslipData() {
     webAccountGroups,
   });
 
+  const actingMgr = resolveCashierActingMgrShare(branchId, ym);
   const colShare = ABMathCore.computeIncentiveSharing(qReport.branchCommission, {
     scheme: 'collection',
     ciCount: effCi,
     soloOrNoManager: qReport.soloOrNoManager,
   });
 
-  const pickRoleFor = (sh, rCode, posLabel) => {
+  const pickRoleFor = (sh, rCode, posLabel, poolBase) => {
     if (rCode === 'collector') return { label: `${posLabel}${effCi > 1 ? ` (÷ ${effCi})` : ''}`, pct: sh.collectorPct / effCi, pctText: effCi > 1 ? `${Math.round(sh.collectorPct * 100)}% ÷ ${effCi}` : `${Math.round(sh.collectorPct * 100)}%`, amount: roundPeso(sh.perCollector) };
     if (rCode === 'manager') return { label: posLabel, pct: sh.managerPct, pctText: `${Math.round(sh.managerPct * 100)}%`, amount: roundPeso(sh.manager) };
-    if (rCode === 'cashier') return { label: posLabel, pct: sh.cashierPct, pctText: `${Math.round(sh.cashierPct * 100)}%`, amount: roundPeso(sh.cashier) };
+    if (rCode === 'cashier') {
+      if (actingMgr.mode !== 'standard') {
+        const pctStr = `${+(actingMgr.cashierPct * 100).toFixed(1)}%`;
+        return { label: posLabel, pct: actingMgr.cashierPct, pctText: pctStr, amount: roundPeso((Number(poolBase) || 0) * actingMgr.cashierPct) };
+      }
+      return { label: posLabel, pct: sh.cashierPct, pctText: `${Math.round(sh.cashierPct * 100)}%`, amount: roundPeso(sh.cashier) };
+    }
     if (rCode === 'supervisor') return { label: posLabel, pct: sh.supervisorPct, pctText: `${Math.round(sh.supervisorPct * 100)}%`, amount: roundPeso(sh.supervisor) };
     return { label: posLabel, pct: sh.combinedMgrCashierPct, pctText: `${Math.round(sh.combinedMgrCashierPct * 100)}%`, amount: roundPeso(sh.combinedMgrCashier) };
   };
@@ -19603,9 +19748,14 @@ function buildIncentivePayslipData() {
   // Build list of employee columns to display (all branch employees + Supervisor/Manager, or single selected)
   const colSpecs = isAllBranch
     ? [
-        ...branchRoster.map((e) => ({ empId: e.empId, empName: e.name, empPosition: e.position, role: e.role })),
+        ...branchRoster.map((e) => ({
+          empId: e.empId,
+          empName: e.name,
+          empPosition: (e.role === 'cashier' && actingMgr.cashierPct > 0.05) ? `${e.position} / Acting Mgr` : e.position,
+          role: e.role,
+        })),
         { empId: 'SUP', empName: 'Supervisor', empPosition: 'Supervisor', role: 'supervisor' },
-        ...(qReport.soloOrNoManager ? [] : [{ empId: 'MGR', empName: 'Branch Manager', empPosition: 'Manager (15%)', role: 'manager' }]),
+        ...(qReport.soloOrNoManager || actingMgr.mode !== 'standard' ? [] : [{ empId: 'MGR', empName: 'Branch Manager', empPosition: 'Manager (15%)', role: 'manager' }]),
       ]
     : [{ empId, empName: empName || empPosition, empPosition, role }];
 
@@ -19625,22 +19775,24 @@ function buildIncentivePayslipData() {
   const columns = colSpecs.map((spec) => {
     const mKey = `M::${branchId}::${ym}::${spec.role}::${spec.empId || spec.empName || 'ROLE'}`;
     const mPaid = ledger.records.find((r) => r.monthlyKey === mKey);
-    const mRaw = pickRoleFor(colShare, spec.role, spec.empPosition);
+    const mRaw = pickRoleFor(colShare, spec.role, spec.empPosition, qReport.branchCommission);
     const mPayable = mPaid ? 0 : mRaw.amount;
 
     let partialRoleAmt = 0;
     let partialTargetAmt = 0;
     if (!qReport.isPastMonth && !qReport.hitQuota && qReport.hitMin) {
       const pRate = qReport.hitMax ? 0.005 : 0.0035;
-      const shMtd = ABMathCore.computeIncentiveSharing(qReport.actColl * pRate, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
-      const shTgt = ABMathCore.computeIncentiveSharing(Math.max(qReport.effectiveBomQuota, qReport.actColl) * pRate, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
-      partialRoleAmt = pickRoleFor(shMtd, spec.role, spec.empPosition).amount;
-      partialTargetAmt = pickRoleFor(shTgt, spec.role, spec.empPosition).amount;
+      const mtdPool = qReport.actColl * pRate;
+      const tgtPool = Math.max(qReport.effectiveBomQuota, qReport.actColl) * pRate;
+      const shMtd = ABMathCore.computeIncentiveSharing(mtdPool, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
+      const shTgt = ABMathCore.computeIncentiveSharing(tgtPool, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
+      partialRoleAmt = pickRoleFor(shMtd, spec.role, spec.empPosition, mtdPool).amount;
+      partialTargetAmt = pickRoleFor(shTgt, spec.role, spec.empPosition, tgtPool).amount;
     }
 
     const bracketShares = activeBracketDefs.map((bd) => {
       const sh = ABMathCore.computeIncentiveSharing(bd.pool, { scheme: 'below30k', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
-      const rPick = pickRoleFor(sh, spec.role, spec.empPosition);
+      const rPick = pickRoleFor(sh, spec.role, spec.empPosition, bd.pool);
       return { threshold: bd.threshold, pctText: rPick.pctText, amount: rPick.amount };
     });
     const b30kTotal = bracketShares.reduce((s, r) => s + r.amount, 0);
@@ -19696,6 +19848,7 @@ function renderIncentivePayslipModal() {
   if (cleanBtn) cleanBtn.textContent = ipsCleanMode ? '↩ Controls' : '📸 Screenshot View';
 
   const d = buildIncentivePayslipData();
+  renderActingMgrChecklistPanel(d.branchId, d.ym);
   const cols = d.columns;
   const thStyle = 'border:1px solid #334155;padding:5px 7px;text-align:center;font-weight:800;font-size:11.5px;background:#f8fafc;color:#0f172a;';
   const tdLbl = 'border:1px solid #cbd5e1;padding:4px 7px;font-size:11px;color:#0f172a;';
@@ -19870,6 +20023,9 @@ document.getElementById('ipsExitCleanBtn')?.addEventListener('click', () => {
   ipsCleanMode = false;
   renderIncentivePayslipModal();
 });
+document.getElementById('ipsMgrChecklistToggleBtn')?.addEventListener('click', () => {
+  document.getElementById('ipsMgrChecklistBody')?.classList.toggle('hidden');
+});
 document.getElementById('ipsBranchSel')?.addEventListener('change', (e) => {
   populateIpsEmployeeDropdown(e.currentTarget.value);
   renderIncentivePayslipModal();
@@ -19906,6 +20062,7 @@ document.getElementById('ipsSaveRosterBtn')?.addEventListener('click', () => {
 });
 document.getElementById('ipsFinalizeBtn')?.addEventListener('click', () => {
   const d = buildIncentivePayslipData();
+  renderActingMgrChecklistPanel(d.branchId, d.ym);
   if (d.grandTotal <= 0) return;
   const nowIso = new Date().toISOString();
   const todayIso = nowIso.slice(0, 10);
@@ -19984,6 +20141,7 @@ document.getElementById('ipsPrintBtn')?.addEventListener('click', () => {
 document.getElementById('ipsCopyBtn')?.addEventListener('click', async () => {
   const btn = document.getElementById('ipsCopyBtn');
   const d = buildIncentivePayslipData();
+  renderActingMgrChecklistPanel(d.branchId, d.ym);
   const lines = [
     `${d.dtiName} (${d.branchLocation})`,
     `INCENTIVE PAYSLIP — ${d.branchName} (${d.monthLabel})`,
