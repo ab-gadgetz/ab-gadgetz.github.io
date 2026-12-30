@@ -15454,6 +15454,8 @@ function renderQuotas() {
       repoCount: a.repoCount,
       verifiedRepoCount,
       repoAmount: a.repoAmount,
+      pendingRepoCount: a.pendingRepoCount || 0,
+      pendingRepoDed: Math.round(a.pendingRepoDed || 0),
       liveQuota: ws.liveQuota || 0,
       isEstBom,
     }, { includeMtd: true });
