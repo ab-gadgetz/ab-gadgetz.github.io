@@ -21042,10 +21042,12 @@ function buildCashFlowEntries() {
       accountKey: String(inst.account_no || inst.customer_name || inst.id || '').trim().toUpperCase(),
     });
   }
-  for (const p of c.histFinance?.recentPayments || []) {
+  const cfPayments = c.histFinance?.recentPayments || [];
+  const cfRebMap = typeof buildRebateMap === 'function' ? buildRebateMap(cfPayments) : null;
+  for (const p of cfPayments) {
     const dt = String(p.payment_date || '').slice(0, 10);
     const pen = Number(p.penalties) || 0;
-    const reb = Number(p.rebates) || 0;
+    const reb = Math.round((cfRebMap ? (cfRebMap.get(p) || 0) : 0) || (Number(p.rebates) || 0));
     const amt = (Number(p.amount) || 0) + pen;
     if (!dt || !bNames[p.branch_id] || amt === 0) continue;
     entries.push({
