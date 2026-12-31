@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>AB Store QR Scanner</title>
+  <meta name="theme-color" content="#0d1117" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="AB Scanner" />
+  <link rel="manifest" href="/scan-manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="/ab-logo-square.png" />
+  <link rel="apple-touch-icon" href="/ab-logo-square.png" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0d1117;
+      --card: #151b23;
+      --border: #26303d;
+      --gold: #d6be7a;
+      --green: #86efac;
+      --red: #fca5a5;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: #f8fafc;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      background: #11161d;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 800;
+      font-size: 14px;
+      color: var(--gold);
+    }
+    .brand img { width: 26px; height: 26px; border-radius: 6px; }
+    .pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #18202a;
+      color: var(--muted);
+    }
+    .pill.ok { color: var(--green); border-color: rgba(134,239,172,0.45); }
+    .wrap {
+      width: 100%;
+      max-width: 540px;
+      margin: 0 auto;
+      padding: 10px 12px 24px;
+      display: grid;
+      gap: 10px;
+    }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    select, input, button {
+      font: inherit;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: #f8fafc;
+      padding: 8px 10px;
+      font-size: 13px;
+    }
+    button { cursor: pointer; font-weight: 700; }
+    button.primary {
+      background: linear-gradient(135deg, #d6be7a, #b89446);
+      color: #11161d;
+      border-color: #d6be7a;
+    }
+    .modes {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .mode-btn {
+      padding: 8px 6px;
+      font-size: 11.5px;
+      text-align: center;
+      background: var(--card);
+      color: var(--muted);
+    }
+    .mode-btn.active {
+      background: rgba(214,190,122,0.16);
+      border-color: var(--gold);
+      color: var(--gold);
+    }
+    .cam-box {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: #05070a;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 2px solid var(--border);
+    }
+    .cam-box video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .cam-reticle {
+      position: absolute;
+      inset: 16%;
+      border: 2px solid rgba(214,190,122,0.85);
+      border-radius: 14px;
+      box-shadow: 0 0 0 9999px rgba(0,0,0,0.32);
+      pointer-events: none;
+    }
+    .cam-status {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      background: rgba(13,17,23,0.85);
+      padding: 6px 10px;
+      border-radius: 10px;
+      font-size: 11.5px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      display: grid;
+      gap: 8px;
+    }
+    .feedback {
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 12.5px;
+      line-height: 1.4;
+      border: 1px solid var(--border);
+      background: #11161d;
+    }
+    .feedback.ok { border-color: rgba(134,239,172,0.5); background: rgba(20,83,45,0.28); }
+    .feedback.err { border-color: rgba(252,165,165,0.5); background: rgba(127,29,29,0.28); }
+    .hidden { display: none !important; }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      text-align: center;
+    }
+    .kpi {
+      background: #11161d;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 7px 6px;
+    }
+    .kpi .n { font-size: 17px; font-weight: 900; color: var(--gold); }
+    .kpi .l { font-size: 10px; color: var(--muted); text-transform: uppercase; }
+    .log-item {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      padding: 5px 0;
+      border-bottom: 1px dashed var(--border);
+    }
+  </style>
+</head>
+<body>
+  <header class="top-bar">
+    <div class="brand">
+      <img src="/ab-logo-square.png" alt="AB" />
+      <span>AB STORE QR SCANNER</span>
+    </div>
+    <div style="display:flex;gap:6px;align-items:center;">
+      <button type="button" id="installAppBtn" class="primary hidden" style="padding:4px 9px;font-size:11px;">📲 Install App</button>
+      <span id="cloudPill" class="pill">Syncing...</span>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div id="iosInstallTip" class="card hidden" style="font-size:11.5px;color:#fde68a;border-color:rgba(214,190,122,0.45);">
+      <span>📲 <strong>Install as App:</strong> Tap <strong>Share</strong> → <strong>Add to Home Screen</strong> on iPhone, or Chrome menu <strong>⋮ → Install App</strong> on Android.</span>
+    </div>
+
+    <div class="row">
+      <select id="scanBranchSel" aria-label="Branch">
+        <option value="br-molave">Molave Branch</option>
+        <option value="br-tambulig">Tambulig Branch</option>
+        <option value="br-bonifacio">Bonifacio Branch</option>
+      </select>
+      <input type="text" id="scanStaffInp" placeholder="Staff Name (e.g. Syra)" aria-label="Staff Name" />
+    </div>
+
+    <div class="modes">
+      <button type="button" class="mode-btn active" data-mode="count">📦 Physical Count</button>
+      <button type="button" class="mode-btn" data-mode="sell">💸 Scan-to-Sell</button>
+      <button type="button" class="mode-btn" data-mode="warranty">🔎 Warranty / IMEI</button>
+    </div>
+
+    <div class="cam-box">
+      <video id="scanVideo" playsinline autoplay muted></video>
+      <canvas id="scanCanvas" class="hidden"></canvas>
+      <div class="cam-reticle"></div>
+      <div class="cam-status">
+        <span id="camStateTxt">Starting back camera...</span>
+        <button type="button" id="camRestartBtn" class="primary" style="padding:4px 10px;font-size:11px;">📷 Camera</button>
+      </div>
+    </div>
+
+    <div id="scanFeedback" class="feedback hidden"></div>
+
+    <div id="manualLookupRow" class="card hidden">
+      <div style="font-size:11.5px;font-weight:700;color:var(--gold);">Manual IMEI / Serial Lookup</div>
+      <div style="display:flex;gap:6px;">
+        <input type="text" id="manualImeiInp" placeholder="Type IMEI or Unit Key..." style="flex:1;min-width:0;" />
+        <button type="button" id="manualLookupBtn" class="primary">Search</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="kpis">
+        <div class="kpi"><div class="n" id="kpiScanned">0</div><div class="l">Scanned Today</div></div>
+        <div class="kpi"><div class="n" id="kpiSold">0</div><div class="l">Marked Sold</div></div>
+        <div class="kpi"><div class="n" id="kpiCloud">0</div><div class="l">Cloud Units</div></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong style="font-size:12px;color:var(--gold);">Recent Scans (This Device)</strong>
+        <button type="button" id="pushAuditBtn" style="padding:4px 9px;font-size:11px;">☁️ Sync Now</button>
+      </div>
+      <div id="scanLogList" style="max-height:180px;overflow-y:auto;">
+        <div style="font-size:11.5px;color:var(--muted);">Point camera at any AB Gadgetz QR sticker to auto-scan.</div>
+      </div>
+    </div>
+  </main>
+
+  <script src="/vendor/jsQR.min.js"></script>
+  <script src="/qr-inventory.js?v=82"></script>
+  <script>
+    (function () {
+      const WORKER_URL = 'https://ab-gadgetz-worker.ab-gadgetz-worker.workers.dev';
+      const BR_NAMES = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
+      const brSel = document.getElementById('scanBranchSel');
+      const staffInp = document.getElementById('scanStaffInp');
+      const video = document.getElementById('scanVideo');
+      const canvas = document.getElementById('scanCanvas');
+      const camStateTxt = document.getElementById('camStateTxt');
+      const feedbackEl = document.getElementById('scanFeedback');
+      const cloudPill = document.getElementById('cloudPill');
+      const manualRow = document.getElementById('manualLookupRow');
+      const logListEl = document.getElementById('scanLogList');
+
+      let mode = 'count';
+      let stream = null;
+      let rafId = 0;
+      let lastRaw = '';
+      let lastScanAt = 0;
+      let stickerReg = { entries: {} };
+      let unitReg = { entries: {} };
+      let scanLogs = [];
+      let soldCount = 0;
+      let deferredPrompt = null;
+
+      try {
+        const savedBr = localStorage.getItem('ab_scan_branch');
+        if (savedBr && BR_NAMES[savedBr]) brSel.value = savedBr;
+        staffInp.value = localStorage.getItem('ab_scan_staff') || '';
+        scanLogs = JSON.parse(localStorage.getItem('ab_scan_logs_v1') || '[]') || [];
+      } catch {}
+
+      brSel.addEventListener('change', () => {
+        try { localStorage.setItem('ab_scan_branch', brSel.value); } catch {}
+      });
+      staffInp.addEventListener('input', () => {
+        try { localStorage.setItem('ab_scan_staff', staffInp.value.trim()); } catch {}
+      });
+
+      const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+      if (!isStandalone && /iphone|ipad|ipod/i.test(navigator.userAgent)) {
+        document.getElementById('iosInstallTip')?.classList.remove('hidden');
+      }
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredPrompt = e;
+        document.getElementById('installAppBtn')?.classList.remove('hidden');
+      });
+      document.getElementById('installAppBtn')?.addEventListener('click', async () => {
+        if (!deferredPrompt) return;
+        deferredPrompt.prompt();
+        await deferredPrompt.userChoice;
+        deferredPrompt = null;
+        document.getElementById('installAppBtn')?.classList.add('hidden');
+      });
+
+      document.querySelectorAll('.mode-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          mode = btn.dataset.mode;
+          document.querySelectorAll('.mode-btn').forEach((b) => b.classList.toggle('active', b === btn));
+          manualRow.classList.toggle('hidden', mode !== 'warranty');
+        });
+      });
+
+      async function fetchState(key) {
+        const res = await fetch(`${WORKER_URL}/api/state/${encodeURIComponent(key)}`, { cache: 'no-store' });
+        if (!res.ok) return null;
+        return res.json();
+      }
+      async function putState(key, val) {
+        const res = await fetch(`${WORKER_URL}/api/state/${encodeURIComponent(key)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(val),
+        });
+        return res.ok;
+      }
+
+      async function syncCloud() {
+        cloudPill.textContent = 'Syncing...';
+        cloudPill.classList.remove('ok');
+        try {
+          const [sr, ur] = await Promise.all([
+            fetchState('qr_sticker_registry').catch(() => null),
+            fetchState('qr_unit_imei_registry').catch(() => null),
+          ]);
+          if (sr && sr.entries) stickerReg = sr;
+          if (ur && ur.entries) unitReg = ur;
+          cloudPill.textContent = '● Cloud Ready';
+          cloudPill.classList.add('ok');
+          renderStats();
+        } catch {
+          cloudPill.textContent = 'Offline';
+        }
+      }
+
+      function renderStats() {
+        const today = new Date().toISOString().slice(0, 10);
+        const todayLogs = scanLogs.filter((l) => String(l.at || '').slice(0, 10) === today);
+        document.getElementById('kpiScanned').textContent = String(todayLogs.length);
+        document.getElementById('kpiSold').textContent = String(soldCount);
+        document.getElementById('kpiCloud').textContent = String(Object.keys(unitReg.entries || {}).length);
+        if (!scanLogs.length) return;
+        logListEl.innerHTML = scanLogs.slice(0, 25).map((l) =>
+          `<div class="log-item"><span><strong>${l.mode.toUpperCase()}</strong> • ${l.label}</span><span style="color:var(--muted);">${String(l.at || '').slice(11, 19)}</span></div>`
+        ).join('');
+      }
+
+      function showFeedback(ok, html) {
+        feedbackEl.className = `feedback ${ok ? 'ok' : 'err'}`;
+        feedbackEl.innerHTML = html;
+        feedbackEl.classList.remove('hidden');
+      }
+
+      function beep() {
+        try {
+          const ctx = new (window.AudioContext || window.webkitAudioContext)();
+          const osc = ctx.createOscillator();
+          osc.frequency.value = 880;
+          osc.connect(ctx.destination);
+          osc.start();
+          setTimeout(() => { osc.stop(); ctx.close(); }, 90);
+        } catch {}
+      }
+
+      async function handleDecodedQr(raw) {
+        const qr = window.ABQrInventory;
+        if (!qr) return;
+        const parsed = qr.parseQrPayload(raw);
+        if (!parsed || parsed.kind === 'unknown') {
+          showFeedback(false, `<strong>Unrecognized QR</strong><br/><code>${String(raw).slice(0, 60)}</code>`);
+          return;
+        }
+        const sec = await qr.verifyQrSecurity(parsed, stickerReg);
+        if (!sec.ok) {
+          showFeedback(false, `<strong>Security Check Failed</strong><br/>${sec.reason || 'Invalid or voided QR sticker.'}`);
+          return;
+        }
+        beep();
+        const unitKey = qr.buildUnitRegistryKey(parsed);
+        const rec = (unitReg.entries && unitReg.entries[unitKey]) || {};
+        const brName = BR_NAMES[parsed.branchId || brSel.value] || (parsed.branchId || brSel.value);
+        const label = rec.model || parsed.productId || parsed.accountNo || unitKey || raw.slice(0, 24);
+        const staff = staffInp.value.trim() || 'Store Staff';
+
+        if (mode === 'warranty') {
+          const sup = rec.supplier || 'Not tagged';
+          const imei = rec.imei || 'Not bound';
+          const status = rec.status || 'ON_HAND';
+          showFeedback(true, `
+            <strong>🔎 Warranty &amp; Unit Lookup</strong><br/>
+            Unit: <strong>${label}</strong> (${brName})<br/>
+            IMEI: <strong>${imei}</strong> • Supplier: <strong>${sup}</strong><br/>
+            Status: <strong>${status}</strong>${rec.soldDate ? ` (Sold ${rec.soldDate})` : ''}
+          `);
+        } else if (mode === 'sell') {
+          const res = qr.markUnitRegistrySold(unitReg, {
+            unitKey,
+            parsed,
+            soldBy: staff,
+            soldDate: new Date().toISOString().slice(0, 10),
+          });
+          if (!res.ok) {
+            showFeedback(false, `<strong>Scan-to-Sell Error</strong><br/>${res.reason}`);
+            return;
+          }
+          unitReg = res.registry;
+          soldCount++;
+          await putState('qr_unit_imei_registry', unitReg).catch(() => {});
+          showFeedback(true, `
+            <strong>💸 Marked SOLD &amp; Synced</strong><br/>
+            Unit: <strong>${label}</strong> (${brName})<br/>
+            IMEI: <strong>${rec.imei || 'Unbound'}</strong> • Staff: ${staff}
+          `);
+        } else {
+          const curSession = (await fetchState('qr_scan_session').catch(() => null)) || {
+            sessionId: `S${Date.now()}`,
+            startedAt: new Date().toISOString(),
+            verifiedRepos: {},
+            verifiedDeps: {},
+            verifiedUnits: {},
+            shelfCounts: {},
+          };
+          if (parsed.kind === 'repo' && parsed.repoKey) curSession.verifiedRepos[parsed.repoKey] = { at: new Date().toISOString(), by: staff };
+          else if (parsed.kind === 'deposited' && parsed.depKey) curSession.verifiedDeps[parsed.depKey] = { at: new Date().toISOString(), by: staff };
+          else if (unitKey) curSession.verifiedUnits[unitKey] = { at: new Date().toISOString(), by: staff, branchId: parsed.branchId || brSel.value };
+          await putState('qr_scan_session', curSession).catch(() => {});
+          showFeedback(true, `
+            <strong>✅ Counted &amp; Pushed to Portal</strong><br/>
+            Unit: <strong>${label}</strong> (${brName})<br/>
+            Key: <code>${unitKey || parsed.repoKey || parsed.depKey}</code>
+          `);
+        }
+
+        scanLogs.unshift({ mode, label, at: new Date().toISOString() });
+        scanLogs = scanLogs.slice(0, 50);
+        try { localStorage.setItem('ab_scan_logs_v1', JSON.stringify(scanLogs)); } catch {}
+        renderStats();
+      }
+
+      async function startCamera() {
+        if (stream) {
+          stream.getTracks().forEach((t) => t.stop());
+          stream = null;
+        }
+        if (rafId) cancelAnimationFrame(rafId);
+        if (!navigator.mediaDevices?.getUserMedia) {
+          camStateTxt.textContent = 'Camera API unavailable on this browser.';
+          return;
+        }
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+          video.srcObject = stream;
+          await video.play();
+          camStateTxt.textContent = 'Camera active — aim at QR sticker';
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          const tick = () => {
+            if (video.readyState === video.HAVE_ENOUGH_DATA && window.jsQR) {
+              canvas.width = video.videoWidth;
+              canvas.height = video.videoHeight;
+              ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+              const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+              const code = window.jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
+              if (code && code.data) {
+                const now = Date.now();
+                if (code.data !== lastRaw || now - lastScanAt > 2800) {
+                  lastRaw = code.data;
+                  lastScanAt = now;
+                  handleDecodedQr(code.data);
+                }
+              }
+            }
+            rafId = requestAnimationFrame(tick);
+          };
+          rafId = requestAnimationFrame(tick);
+        } catch (err) {
+          camStateTxt.textContent = 'Tap 📷 Camera to allow camera permission.';
+        }
+      }
+
+      document.getElementById('camRestartBtn')?.addEventListener('click', startCamera);
+      document.getElementById('pushAuditBtn')?.addEventListener('click', syncCloud);
+      document.getElementById('manualLookupBtn')?.addEventListener('click', () => {
+        const q = document.getElementById('manualImeiInp')?.value.trim();
+        if (!q || !window.ABQrInventory) return;
+        const hits = window.ABQrInventory.lookupUnitRegistry(unitReg, q);
+        if (!hits.length) {
+          showFeedback(false, `No unit found matching <strong>${q}</strong>.`);
+        } else {
+          const r = hits[0];
+          showFeedback(true, `<strong>🔎 Found:</strong> ${r.model || r.productId} • IMEI: <strong>${r.imei || '—'}</strong> • Supplier: <strong>${r.supplier || '—'}</strong> • Status: <strong>${r.status || 'ON_HAND'}</strong>`);
+        }
+      });
+
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+      }
+      renderStats();
+      syncCloud();
+      startCamera();
+    })();
+  </script>
+</body>
+</html>

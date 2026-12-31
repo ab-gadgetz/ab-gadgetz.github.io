@@ -2028,7 +2028,7 @@ async function main() {
   fs.rmSync(distDir, { recursive: true, force: true });
   fs.mkdirSync(path.join(distDir, 'data'), { recursive: true });
 
-  for (const file of ['styles.css', 'math-core.js', 'sw.js', 'qr-inventory.js', 'catalog.js', 'app.js', 'ab-logo.png', 'ab-logo-square.png', 'og-catalog-preview.jpg', 'og-android-catalog.jpg', 'manifest.webmanifest']) {
+  for (const file of ['styles.css', 'math-core.js', 'sw.js', 'qr-inventory.js', 'catalog.js', 'app.js', 'ab-logo.png', 'ab-logo-square.png', 'og-catalog-preview.jpg', 'og-android-catalog.jpg', 'manifest.webmanifest', 'scan-manifest.webmanifest']) {
     if (fs.existsSync(path.join(publicDir, file))) {
       fs.copyFileSync(path.join(publicDir, file), path.join(distDir, file));
     }
@@ -2812,6 +2812,10 @@ async function main() {
       .replace('id="loginBranchWrap" class="hidden"', 'id="loginBranchWrap"');
     fs.writeFileSync(path.join(distDir, 'admin', 'index.html'), adminHtmlWithMode);
     fs.writeFileSync(path.join(distDir, 'staff', 'index.html'), staffHtml);
+    if (fs.existsSync(path.join(publicDir, 'scan.html'))) {
+      fs.mkdirSync(path.join(distDir, 'scan'), { recursive: true });
+      fs.copyFileSync(path.join(publicDir, 'scan.html'), path.join(distDir, 'scan', 'index.html'));
+    }
     console.log(`Built Full Admin & Staff Portals: ${inventoryItems.length} products, ${adminBundle.allPayments.length} payments, ${adminBundle.allInstallments.length} installments`);
   }
 

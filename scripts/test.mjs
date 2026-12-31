@@ -1702,8 +1702,10 @@ assert(
   indexHtml.includes('id="quotaWebReconToolBtn"') &&
   appJs.includes('computeBranchCleanlinessReport') &&
   indexHtml.includes('id="quotaCleanlinessToolBtn"') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v81'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Web AB Target Recon + Cleanliness Gate & SW v81 wired end-to-end'
+  fs.existsSync(path.join(rootDir, 'public/scan.html')) &&
+  fs.existsSync(path.join(rootDir, 'public/scan-manifest.webmanifest')) &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v82'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Web AB Target Recon + Cleanliness Gate + Standalone /scan/ PWA & SW v82 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

@@ -1,0 +1,19 @@
+{
+  "name": "AB Store QR Scanner",
+  "short_name": "AB Scanner",
+  "description": "Camera-only store QR scanner for AB Gadgetz physical inventory, Scan-to-Sell & warranty lookup.",
+  "start_url": "/scan/",
+  "scope": "/scan/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117",
+  "icons": [
+    {
+      "src": "/ab-logo-square.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
