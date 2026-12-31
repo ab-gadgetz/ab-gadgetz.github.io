@@ -18547,7 +18547,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     const items = info.items;
     const unpaidItems = items.filter((x) => !x.isPaid).sort((a, b) => b.days - a.days);
     const paidItems = items.filter((x) => x.isPaid).sort((a, b) => (b.days - a.days) || String(b.lastDate).localeCompare(String(a.lastDate)));
-    const unpaidDueTot = unpaidItems.reduce((s, x) => s + x.dueAmt, 0);
+    const unpaidDueTot = unpaidItems.reduce((s, x) => s + x.bal, 0);
     const paidTot = paidItems.reduce((s, x) => s + x.paidAmt, 0);
     if (titleEl) titleEl.textContent = `${brName} — Daily Due & Paid Status (${selDay})`;
     if (subEl) subEl.textContent = `Daily Due: ${fmtCurrency(info.dailyTargetAmt)} • Unpaid: ${unpaidItems.length} (${fmtCurrency(unpaidDueTot)}) • Paid: ${paidItems.length} (${fmtCurrency(paidTot)})`;
@@ -18744,6 +18744,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     renderCashBody();
   } else if (kind === 'target') {
     const fulfilledMap = state.followupsData?.targetFulfilled || {};
+    const rebMapModal = buildRebateMap(pays);
     const paidByAcct = new Map();
     for (const p of pays) {
       const acctRaw = String(p.account_no || p.customer_name || '').trim();
@@ -18752,11 +18753,19 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       const cur = paidByAcct.get(acctKey) || { account_no: acctRaw, customer_name: p.customer_name || '', contact_no: p.contact_no || '', paid: 0, rebates: 0, lastDate: '' };
       if (!cur.contact_no && p.contact_no) cur.contact_no = p.contact_no;
       cur.paid += Number(p.amount) || 0;
-      cur.rebates += Number(p.rebates) || 0;
+      cur.rebates += (Number(p.rebates) || 0) || (rebMapModal.get(p) || 0);
       if (!cur.lastDate || String(p.payment_date || '') > cur.lastDate) cur.lastDate = String(p.payment_date || '');
       paidByAcct.set(acctKey, cur);
     }
     const repoAccts = new Set(repos.map((r) => String(r.account_no || r.customer_name || '').trim().toUpperCase()).filter(Boolean));
+    const depSrcM = (Array.isArray(state.quotasData?.deposits) && state.quotasData.deposits.length) ? state.quotasData.deposits : (ghBundleCache?.allDeposits || []);
+    if (typeof buildDepositedRepoRows === 'function' && depSrcM.length) {
+      for (const dr of buildDepositedRepoRows(depSrcM, branchId, '', depDatesMapForModal, new Map(), new Map(), {})) {
+        if (!dr.isSubjectForRepo) continue;
+        const k = String(dr.account_no || dr.customer_name || '').trim().toUpperCase();
+        if (k) repoAccts.add(k);
+      }
+    }
     const items = [];
     const seen = new Set();
     const [tY, tM] = String(ym || todayStr.slice(0, 7)).split('-').map(Number);
@@ -18787,7 +18796,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       const pm = paidByAcct.get(acctKey);
       const paidPlusReb = (pm?.paid || 0) + (pm?.rebates || 0);
       const isRepo = repoAccts.has(acctKey);
-      const isPaid = isRepo || Boolean(pm && paidPlusReb >= mon - 1);
+      const isPaid = isRepo || Boolean(pm && (paidPlusReb >= mon - 1 || pm.paid >= mon * 0.975 - 5));
       const dueDay = Math.min(rd || 1, lastDayM);
       const dueIso = `${ym}-${String(dueDay).padStart(2, '0')}`;
       const daysDiff = Math.max(0, Math.round((Date.parse(liveTodayIsoM) - Date.parse(dueIso)) / 86400000));
@@ -18822,7 +18831,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     }
     const unpaidItems = items.filter((x) => !x.isPaid).sort((a, b) => b.days - a.days);
     const paidItems = items.filter((x) => x.isPaid).sort((a, b) => (b.days - a.days) || String(b.lastDate).localeCompare(String(a.lastDate)));
-    const unpaidDueTot = unpaidItems.reduce((s, x) => s + x.dueAmt, 0);
+    const unpaidDueTot = unpaidItems.reduce((s, x) => s + x.bal, 0);
     const paidTot = paidItems.reduce((s, x) => s + x.paidAmt, 0);
     if (titleEl) titleEl.textContent = `${brName} — Monthly Due & Paid Status (${ym})`;
     if (subEl) subEl.textContent = `Target: ${fmtCurrency(row.effectiveBomQuota)} • Unpaid: ${unpaidItems.length} (${fmtCurrency(unpaidDueTot)}) • Paid: ${paidItems.length} (${fmtCurrency(paidTot)})`;
