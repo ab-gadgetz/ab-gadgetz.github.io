@@ -15175,8 +15175,16 @@ function renderQuotas() {
     if (inst.account_no && !quotaInstByAcct.has(k)) quotaInstByAcct.set(k, inst);
   }
   const quotaAmortOverrides = getRepoAmortOverrides();
+  const depDatesMap = typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {};
+  const resolveRepoDeductionYm = (r) => {
+    const repoYm = String(r?.repo_date || '').slice(0, 7);
+    const depKey = typeof getDepositLifecycleKey === 'function' ? getDepositLifecycleKey(r) : '';
+    const depYm = depKey && depDatesMap?.[depKey]?.depositDate ? String(depDatesMap[depKey].depositDate).slice(0, 7) : '';
+    if (/^\d{4}-\d{2}$/.test(depYm) && (!repoYm || depYm < repoYm)) return depYm;
+    return repoYm;
+  };
   for (const r of data.repos || []) {
-    const dt = String(r.repo_date || '').slice(0, 7);
+    const dt = resolveRepoDeductionYm(r);
     if (dt !== ym || !actuals[r.branch_id]) continue;
     const a = actuals[r.branch_id];
     a.repoCount++;
@@ -15184,12 +15192,19 @@ function renderQuotas() {
     const { ciAmort } = resolveRepoCiAmortization(r, pdByAcct, quotaInstByAcct, quotaAmortOverrides);
     a.repoMonthlyDed += ciAmort;
   }
-  const depDatesMap = typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {};
+  const curTodayYm = todayStr.slice(0, 7);
+  const prevTodayYm = typeof addMonthsIsoClient === 'function' ? addMonthsIsoClient(`${curTodayYm}-01`, -1).slice(0, 7) : '';
   const depositsSrc = (Array.isArray(data.deposits) && data.deposits.length) ? data.deposits : (state.quotasData?.deposits || ghBundleCache?.allDeposits || []);
   if (typeof buildDepositedRepoRows === 'function' && depositsSrc.length) {
     const depRows = buildDepositedRepoRows(depositsSrc, 'ALL', '', depDatesMap, pdByAcct, quotaInstByAcct, quotaAmortOverrides);
     for (const dr of depRows) {
       if (!dr || !dr.isSubjectForRepo || !actuals[dr.branch_id]) continue;
+      const depYm = dr.depositDate ? dr.depositDate.slice(0, 7) : '';
+      const relYm = String(dr.release_date || '').slice(0, 7);
+      const belongsToYm = depYm
+        ? depYm === ym
+        : ((ym === curTodayYm && (!relYm || relYm <= ym)) || (ym === prevTodayYm && (!relYm || relYm <= ym)));
+      if (!belongsToYm) continue;
       const a = actuals[dr.branch_id];
       a.pendingRepoCount = (a.pendingRepoCount || 0) + 1;
       a.pendingRepoDed = (a.pendingRepoDed || 0) + Math.round(Number(dr.ciAmort || 0));
@@ -15245,9 +15260,8 @@ function renderQuotas() {
     const estBom712 = isCurMonth && liveTot > 0 ? Math.max(0, Math.round(live712 + a.collAmount * (1 - share46) - a.rel712)) : 0;
     const estBomQ = realSchedQuota > 0 ? realSchedQuota : Number((estBom46 * 0.275 + estBom712 * 0.11).toFixed(2));
     const webAbBomQ = Number((estBom46 * 0.275 + estBom712 * 0.11).toFixed(2));
-    const webAbStartQuota = (bom46 > 0 || bom712 > 0) ? Number((bom46 * 0.275 + bom712 * 0.11).toFixed(2)) : webAbBomQ;
     const rawBomQuota = savedBomQuota > 0 ? savedBomQuota : estBomQ;
-    const repoDed = Math.round(a.repoMonthlyDed || 0);
+    const repoDed = Math.round(a.repoMonthlyDed || 0) + Math.round(a.pendingRepoDed || 0);
     const effectiveBomQuota = rawBomQuota > 0 ? Math.max(0, rawBomQuota - repoDed) : 0;
     const rebateCredit = Math.round(a.detectedRebateCredit || 0);
     const collForQuota = a.collAmount + rebateCredit;
@@ -15268,7 +15282,7 @@ function renderQuotas() {
     totActColl += a.collAmount;
     totLiveQuota += Number(ws.liveQuota) || 0;
     totCommission += branchCommission;
-    return { b, t, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, realSchedQuota, webAbBomQ, webAbStartQuota, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission };
+    return { b, t, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, realSchedQuota, webAbBomQ, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission };
   });
 
   const relPctMin = totMinRel > 0 ? Math.min(999, (totActRel / totMinRel) * 100) : 0;
@@ -15428,7 +15442,7 @@ function renderQuotas() {
     </div>
   `;
 
-  cardsEl.innerHTML = branchRows.map(({ b, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, estBomQ, webAbStartQuota, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission }) => {
+  cardsEl.innerHTML = branchRows.map(({ b, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission }) => {
     const repoVerifiedMap = state.followupsData?.repoVerified || {};
     const verifiedRepoCount = (data.repos || []).filter((r) => {
       if (r.branch_id !== b.id || String(r.repo_date || '').slice(0, 7) !== ym) return false;
@@ -15457,7 +15471,6 @@ function renderQuotas() {
       repoAmount: a.repoAmount,
       pendingRepoCount: a.pendingRepoCount || 0,
       pendingRepoDed: Math.round(a.pendingRepoDed || 0),
-      webAbStartQuota: webAbStartQuota || 0,
       liveQuota: ws.liveQuota || 0,
       isEstBom,
     }, { includeMtd: true });
@@ -15724,7 +15737,6 @@ function renderQuotas() {
       branchId: r.b.id, branchName: r.b.name, ym, minRel: r.minRel, maxRel: r.maxRel, ciCount: r.ciCount, soloOrNoManager: r.soloOrNoManager,
       bomQuota: r.effectiveBomQuota, rawBomQuota: r.rawBomQuota, repoDed: r.repoDed, rebateCredit: r.rebateCredit,
       pendingRepoCount: r.a.pendingRepoCount || 0, pendingRepoDed: Math.round(r.a.pendingRepoDed || 0),
-      webAbStartQuota: r.webAbStartQuota || 0,
       collForQuota: r.collForQuota, actRel: r.a.relCount, actColl: r.a.collAmount, actPenalties: r.a.penaltiesAmount,
       repoCount: r.a.repoCount, verifiedRepoCount, repoAmount: r.a.repoAmount, liveQuota: r.ws.liveQuota || 0, isEstBom: r.isEstBom,
     };
@@ -16586,16 +16598,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
           <div style="font-size:12px;font-weight:700;color:#e2e8f0;">Collection Quota</div>
           ${ctx.repoDed ? `<div style="font-size:10px;color:#94a3b8;">1st-Day ${fmtWhole(ctx.rawBomQuota)} − ${fmtWhole(ctx.repoDed)} repo</div>` : `<div style="font-size:10px;color:#94a3b8;">Total Payment + Rebates (penalties excl.)</div>`}
         </div>
-        <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="target" data-branch="${ctx.branchId}" style="cursor:pointer;" title="Click to view monthly due accounts & paid/unpaid status"` : ''}>
-          <div style="font-size:13px;font-weight:700;color:#e2e8f0;">${ctx.bomQuota > 0 ? fmtCurrency(ctx.bomQuota) : 'Not set'}</div>
-          ${state.userRole === 'ADMIN' && Number(ctx.webAbStartQuota || 0) > 0 ? (() => {
-            const webQ = Number(ctx.webAbStartQuota || 0);
-            const realQ = Number(ctx.rawBomQuota || ctx.bomQuota || 0);
-            const diff = webQ - realQ;
-            const sign = diff >= 0 ? '+' : '−';
-            return `<div style="font-size:9.5px;color:#94a3b8;margin-top:2px;line-height:1.25;">Web AB Start: <strong style="color:#dfd09b;">${fmtCurrency(webQ)}</strong>${realQ > 0 ? `<br/>Diff: <strong style="color:${Math.abs(diff) < 3000 ? '#8ecfb0' : '#fca5a5'};">${sign}${fmtCurrency(Math.abs(diff))}</strong>` : ''}</div>`;
-          })() : ''}
-        </div>
+        <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="target" data-branch="${ctx.branchId}" style="font-size:13px;font-weight:700;color:#e2e8f0;cursor:pointer;" title="Click to view monthly due accounts & paid/unpaid status"` : 'style="font-size:13px;font-weight:700;color:#e2e8f0;"'}>${ctx.bomQuota > 0 ? fmtCurrency(ctx.bomQuota) : 'Not set'}</div>
         <div>
           <div class="q-drill-cell" ${includeMtd && ctx.branchId ? `data-qdrill="cash" data-branch="${ctx.branchId}" style="cursor:pointer;" title="Click to view cash collection computation"` : ''}>
             <div style="font-size:13px;font-weight:700;color:${hitQuota ? '#8ecfb0' : '#dfd09b'};">${includeMtd ? `${fmtCurrency(collBase)}` : '—'}</div>
@@ -16687,14 +16690,6 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
               <div style="font-size:9.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;">Daily Target • Collection Amount</div>
               <div style="font-size:13px;font-weight:700;color:${hitQuota ? '#8ecfb0' : daysLeft <= 3 ? '#fca5a5' : '#dfd09b'};margin-top:2px;">${hitQuota ? '✓ Quota Met' : `${fmtCurrency(dailyReqColl)}/day`}</div>
               <div style="font-size:9.5px;color:#94a3b8;margin-top:1px;">${hitQuota ? '100% monthly collection hit' : `Need ${fmtWhole(collRem)} in ${daysLeft}d • Click for schedule`}</div>
-              ${(() => {
-                const pCnt = Number(ctx.pendingRepoCount || 0);
-                const pDed = Math.round(Number(ctx.pendingRepoDed || 0));
-                if (hitQuota || pCnt <= 0 || pDed <= 0) return '';
-                const possRem = Math.max(0, collRem - pDed);
-                const possDaily = daysLeft > 0 ? possRem / daysLeft : possRem;
-                return `<div style="font-size:9.5px;color:#8ecfb0;font-weight:700;margin-top:2px;">With ${pCnt} Deposited Repo (−${fmtWhole(pDed)}): ${possRem === 0 ? '✓ Possible Quota Met!' : `Need ${fmtWhole(possRem)} (${fmtCurrency(possDaily)}/day)`}</div>`;
-              })()}
             </div>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;">
@@ -16716,7 +16711,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
     ${includeMtd ? `
       <div class="q-rpr-wrap" style="margin-bottom:10px;">
         <button type="button" class="secondary q-rpr-toggle" style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;background:#151b23;border:1px solid #262f3b;font-size:10.5px;color:#cbd5e1;min-height:0;text-align:left;cursor:pointer;">
-          <span><span class="q-rpr-caret">▸</span> Rebates <strong style="color:#8ecfb0;">${fmtWhole(ctx.rebateCredit || 0)}</strong> • Penalties <strong style="color:#e29a9a;">${fmtWhole(ctx.actPenalties || 0)}</strong> • Repos <strong style="color:#dfd09b;">${ctx.repoCount || 0} (−${fmtWhole(ctx.repoDed || 0)})</strong></span>
+          <span><span class="q-rpr-caret">▸</span> Rebates <strong style="color:#8ecfb0;">${fmtWhole(ctx.rebateCredit || 0)}</strong> • Penalties <strong style="color:#e29a9a;">${fmtWhole(ctx.actPenalties || 0)}</strong> • Repos <strong style="color:#dfd09b;">${(ctx.repoCount || 0) + (ctx.pendingRepoCount || 0)} (−${fmtWhole(ctx.repoDed || 0)})</strong></span>
           <span style="font-size:9.5px;color:#94a3b8;">Details</span>
         </button>
         <div class="q-rpr-body hidden" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:7px;margin-top:7px;">
@@ -16740,11 +16735,11 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
 
           <div ${ctx.branchId ? `data-qdrill="repos" data-branch="${ctx.branchId}"` : ''} style="background:#151b23;border:1px solid #262f3b;border-left:3px solid #b89446;border-radius:8px;padding:8px 10px;${ctx.branchId ? 'cursor:pointer;' : ''}" title="Click to inspect repos deducted from Initial Quota">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
-              <span style="font-size:10px;font-weight:700;color:#dfd09b;">REPOS (${ctx.repoCount || 0} UNITS)</span>
+              <span style="font-size:10px;font-weight:700;color:#dfd09b;">REPOS (${ctx.repoCount || 0}${Number(ctx.pendingRepoCount || 0) > 0 ? ` + ${ctx.pendingRepoCount} DEP` : ''} UNITS)</span>
               <span style="font-size:9px;font-weight:700;background:rgba(184,148,70,0.18);color:#ecd899;padding:1px 5px;border-radius:999px;">− TARGET</span>
             </div>
             <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-top:2px;">−${fmtCurrency(ctx.repoDed || 0)}</div>
-            <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">1-month due of repo'd units (${fmtWhole(ctx.repoAmount || 0)} unit val.) deducted from Initial Quota.${ctx.repoCount > 0 ? ` <strong style="color:${(ctx.verifiedRepoCount || 0) >= ctx.repoCount ? '#8ecfb0' : '#dfd09b'};">Verified: ${ctx.verifiedRepoCount || 0}/${ctx.repoCount}</strong>` : ''}${Number(ctx.pendingRepoCount || 0) > 0 ? `<div style="color:#8ecfb0;margin-top:3px;"><b>+${ctx.pendingRepoCount} Deposited (For Repo):</b> −${fmtWhole(ctx.pendingRepoDed || 0)} possible deduction</div>` : ''}</div>
+            <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">1-month due of repo'd units (${fmtWhole(ctx.repoAmount || 0)} unit val.) deducted from Initial Quota.${ctx.repoCount > 0 ? ` <strong style="color:${(ctx.verifiedRepoCount || 0) >= ctx.repoCount ? '#8ecfb0' : '#dfd09b'};">Verified: ${ctx.verifiedRepoCount || 0}/${ctx.repoCount}</strong>` : ''}${Number(ctx.pendingRepoCount || 0) > 0 ? `<div style="color:#8ecfb0;margin-top:3px;"><b>Includes ${ctx.pendingRepoCount} Deposited (For Repo):</b> −${fmtWhole(ctx.pendingRepoDed || 0)} deducted this month</div>` : ''}</div>
           </div>
         </div>
       </div>
@@ -17828,8 +17823,16 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
   const pays = (state.quotasData.payments || [])
     .filter((p) => p.branch_id === branchId && String(p.payment_date || '').slice(0, 7) === ym)
     .sort((a, b) => String(b.payment_date || '').localeCompare(String(a.payment_date || '')));
+  const depDatesMapForModal = typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {};
   const repos = (state.quotasData.repos || [])
-    .filter((r) => r.branch_id === branchId && String(r.repo_date || '').slice(0, 7) === ym)
+    .filter((r) => {
+      if (r.branch_id !== branchId) return false;
+      const repoYm = String(r.repo_date || '').slice(0, 7);
+      const depKey = typeof getDepositLifecycleKey === 'function' ? getDepositLifecycleKey(r) : '';
+      const depYm = depKey && depDatesMapForModal?.[depKey]?.depositDate ? String(depDatesMapForModal[depKey].depositDate).slice(0, 7) : '';
+      const effYm = (/^\d{4}-\d{2}$/.test(depYm) && (!repoYm || depYm < repoYm)) ? depYm : repoYm;
+      return effYm === ym;
+    })
     .sort((a, b) => String(b.repo_date || '').localeCompare(String(a.repo_date || '')));
 
   const REBATE_FACTOR = 0.025 / 0.975;
@@ -17922,30 +17925,34 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     const depositsSrc = (Array.isArray(state.quotasData?.deposits) && state.quotasData.deposits.length)
       ? state.quotasData.deposits
       : (ghBundleCache?.allDeposits || []);
+    const curTodayYmModal = todayStr.slice(0, 7);
+    const prevTodayYmModal = typeof addMonthsIsoClient === 'function' ? addMonthsIsoClient(`${curTodayYmModal}-01`, -1).slice(0, 7) : '';
     const depRows = (typeof buildDepositedRepoRows === 'function' && depositsSrc.length)
       ? buildDepositedRepoRows(
           depositsSrc,
           branchId,
           '',
-          typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {},
+          depDatesMapForModal,
           pdByAcct,
           instByAcct,
           amortOverrides
-        ).filter((r) => r.isSubjectForRepo)
+        ).filter((dr) => {
+          if (!dr.isSubjectForRepo) return false;
+          const depYm = dr.depositDate ? dr.depositDate.slice(0, 7) : '';
+          const relYm = String(dr.release_date || '').slice(0, 7);
+          return depYm
+            ? depYm === ym
+            : ((ym === curTodayYmModal && (!relYm || relYm <= ym)) || (ym === prevTodayYmModal && (!relYm || relYm <= ym)));
+        })
       : [];
     const totDepAmort = depRows.reduce((s, r) => s + Math.round(Number(r.ciAmort || 0)), 0);
     const totDepBal = depRows.reduce((s, r) => s + (Number(r.balance ?? r.amount) || 0), 0);
-    const possQuotaAfterDep = Math.max(0, (row.effectiveBomQuota || 0) - totDepAmort);
-    const possRemAfterDep = Math.max(0, possQuotaAfterDep - (row.collForQuota || 0));
+    const finalizedDed = Math.max(0, (row.repoDed || 0) - totDepAmort);
 
     if (titleEl) titleEl.textContent = `${brName} — Repos (${ym})`;
-    if (subEl) subEl.textContent = `${repos.length} unit(s) • Total 1-Mo. CI Amortization Ded.: ${fmtCurrency(row.repoDed)}${depRows.length > 0 ? ` • +${depRows.length} Deposited (For Repo): −${fmtCurrency(totDepAmort)} possible` : ''}`;
+    if (subEl) subEl.textContent = `${repos.length} finalized unit(s) (${fmtCurrency(finalizedDed)})${depRows.length > 0 ? ` + ${depRows.length} deposited (${fmtCurrency(totDepAmort)}) = Total 1-Mo. Ded.: ${fmtCurrency(row.repoDed)}` : ` • Total 1-Mo. Ded.: ${fmtCurrency(row.repoDed)}`}`;
     if (formulaEl) {
-      formulaEl.innerHTML = `<strong>Final Target Quota Formula:</strong> Initial Quota (<code>${fmtCurrency(row.rawBomQuota)}</code>) − 1-Mo. Repo Deduction (<code>${fmtCurrency(row.repoDed)}</code> across ${repos.length} units, ${fmtCurrency(row.a.repoAmount)} total unit value) = <strong style="color:#8ecfb0;">${fmtCurrency(row.effectiveBomQuota)}</strong>${
-        depRows.length > 0
-          ? `<div style="margin-top:5px;padding-top:5px;border-top:1px dashed #334155;"><strong>With ${depRows.length} Pending Deposited Repo(s):</strong> <code>${fmtCurrency(row.effectiveBomQuota)}</code> − <code>${fmtCurrency(totDepAmort)}</code> = <strong style="color:#8ecfb0;">${fmtCurrency(possQuotaAfterDep)}</strong> possible target • Remaining to collect: <strong style="color:#dfd09b;">${fmtCurrency(possRemAfterDep)}</strong></div>`
-          : ''
-      }`;
+      formulaEl.innerHTML = `<strong>Final Target Quota Formula:</strong> Initial Quota (<code>${fmtCurrency(row.rawBomQuota)}</code>) − 1-Mo. Repo Deduction (<code>${fmtCurrency(row.repoDed)}</code>${depRows.length > 0 ? `: <code>${fmtCurrency(finalizedDed)}</code> finalized + <code>${fmtCurrency(totDepAmort)}</code> deposited` : ''}) = <strong style="color:#8ecfb0;">${fmtCurrency(row.effectiveBomQuota)}</strong>`;
     }
     let totAmort = 0;
     const recordedHtml = repos.length
@@ -17965,15 +17972,15 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       : (depRows.length ? '' : '<div class="muted small" style="padding:12px;">No repos recorded for this month.</div>');
     const depositedHtml = depRows.length
       ? `<div style="margin-top:${repos.length ? '14px' : '2px'};">
-          <div style="font-size:11.5px;font-weight:700;color:#8ecfb0;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.4px;">Deposited — Subject for Repo (${depRows.length} unit${depRows.length === 1 ? '' : 's'} • Possible 1-Mo. Ded.: −${fmtCurrency(totDepAmort)})</div>
-          <table class="data-table drill-table"><thead><tr><th>Deposit / Window</th><th>Customer</th><th>Acct #</th><th>Unit</th><th>Balance</th><th>1-Mo. Amort. (Possible Ded.)</th></tr></thead><tbody>${
+          <div style="font-size:11.5px;font-weight:700;color:#8ecfb0;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.4px;">Deposited — Included in This Month's Repo Deduction (${depRows.length} unit${depRows.length === 1 ? '' : 's'} • −${fmtCurrency(totDepAmort)})</div>
+          <table class="data-table drill-table"><thead><tr><th>Deposit / Window</th><th>Customer</th><th>Acct #</th><th>Unit</th><th>Balance</th><th>1-Mo. Amort. (Deducted)</th></tr></thead><tbody>${
             depRows.map((dr) => {
               const unitAmort = Math.round(Number(dr.ciAmort || 0));
               const bal = Number(dr.balance ?? dr.amount) || 0;
               const dateTxt = dr.depositDate ? `Dep ${dr.depositDate.slice(5)}` : `Rel ${String(dr.release_date || '').slice(5)}`;
               return `<tr><td class="drill-date"><div>${dateTxt}</div><div style="font-size:9.5px;color:#dfd09b;">${dr.windowLabel || ''}</div></td><td class="drill-cust"><strong>${dr.customer_name || ''}</strong></td><td class="drill-acct">${dr.account_no || ''}</td><td class="drill-unit">${dr.cleanModel || dr.item || ''}</td><td class="drill-money" style="color:#dfd09b;"><strong>${fmtCurrency(bal)}</strong></td><td class="drill-money" style="color:#8ecfb0;"><strong>−${fmtCurrency(unitAmort)}</strong><div style="font-size:9.5px;color:#94a3b8;">${dr.amortSource || ''}</div></td></tr>`;
             }).join('')
-          }</tbody><tfoot><tr style="background:#151b23;font-weight:700;"><td colspan="4">TOTAL POSSIBLE (${depRows.length} deposited units)</td><td class="drill-money">${fmtCurrency(totDepBal)}</td><td class="drill-money" style="color:#8ecfb0;">−${fmtCurrency(totDepAmort)}</td></tr></tfoot></table>
+          }</tbody><tfoot><tr style="background:#151b23;font-weight:700;"><td colspan="4">TOTAL DEPOSITED DEDUCTED (${depRows.length} units)</td><td class="drill-money">${fmtCurrency(totDepBal)}</td><td class="drill-money" style="color:#8ecfb0;">−${fmtCurrency(totDepAmort)}</td></tr></tfoot></table>
         </div>`
       : '';
     bodyEl.innerHTML = recordedHtml + depositedHtml;
@@ -18721,8 +18728,13 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
     if (inst.account_no && !instByAcct.has(k)) instByAcct.set(k, inst);
   }
   const amortOverrides = getRepoAmortOverrides();
+  const repDepDatesMap = typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {};
   for (const r of data?.repos || []) {
-    if (r.branch_id !== branchId || String(r.repo_date || '').slice(0, 7) !== ym) continue;
+    const repoYm = String(r.repo_date || '').slice(0, 7);
+    const depKey = typeof getDepositLifecycleKey === 'function' ? getDepositLifecycleKey(r) : '';
+    const depYm = depKey && repDepDatesMap?.[depKey]?.depositDate ? String(repDepDatesMap[depKey].depositDate).slice(0, 7) : '';
+    const effYm = (/^\d{4}-\d{2}$/.test(depYm) && (!repoYm || depYm < repoYm)) ? depYm : repoYm;
+    if (r.branch_id !== branchId || effYm !== ym) continue;
     a.repoCount++;
     a.repoAmount += Number(r.amount) || 0;
     const { ciAmort } = resolveRepoCiAmortization(r, pdByAcct, instByAcct, amortOverrides);
@@ -18730,9 +18742,18 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
   }
   let pendingRepoCount = 0;
   let pendingRepoDed = 0;
+  const repCurYm = todayStr.slice(0, 7);
+  const repPrevYm = typeof addMonthsIsoClient === 'function' ? addMonthsIsoClient(`${repCurYm}-01`, -1).slice(0, 7) : '';
   const repDepositsSrc = (Array.isArray(data?.deposits) && data.deposits.length) ? data.deposits : (state.quotasData?.deposits || ghBundleCache?.allDeposits || []);
   if (typeof buildDepositedRepoRows === 'function' && repDepositsSrc.length) {
-    const depRows = buildDepositedRepoRows(repDepositsSrc, branchId, '', typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {}, pdByAcct, instByAcct, amortOverrides).filter((r) => r.isSubjectForRepo);
+    const depRows = buildDepositedRepoRows(repDepositsSrc, branchId, '', repDepDatesMap, pdByAcct, instByAcct, amortOverrides).filter((dr) => {
+      if (!dr.isSubjectForRepo) return false;
+      const depYm = dr.depositDate ? dr.depositDate.slice(0, 7) : '';
+      const relYm = String(dr.release_date || '').slice(0, 7);
+      return depYm
+        ? depYm === ym
+        : ((ym === repCurYm && (!relYm || relYm <= ym)) || (ym === repPrevYm && (!relYm || relYm <= ym)));
+    });
     pendingRepoCount = depRows.length;
     pendingRepoDed = depRows.reduce((s, r) => s + Math.round(Number(r.ciAmort || 0)), 0);
   }
@@ -18764,7 +18785,7 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
   const estBom712 = isCurMonth && liveTot > 0 ? Math.max(0, Math.round(live712 + a.collAmount * (1 - share46) - a.rel712)) : 0;
   const estBomQ = realSchedQuota > 0 ? realSchedQuota : Number((estBom46 * 0.275 + estBom712 * 0.11).toFixed(2));
   let rawBomQuota = savedBomQuota > 0 ? savedBomQuota : estBomQ;
-  let repoDed = Math.round(a.repoMonthlyDed || 0);
+  let repoDed = Math.round(a.repoMonthlyDed || 0) + Math.round(pendingRepoDed || 0);
   let effectiveBomQuota = rawBomQuota > 0 ? Math.max(0, rawBomQuota - repoDed) : 0;
   let rebateCredit = Math.round(a.detectedRebateCredit || 0);
   let actColl = a.collAmount;

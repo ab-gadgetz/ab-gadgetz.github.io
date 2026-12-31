@@ -15260,7 +15260,6 @@ function renderQuotas() {
     const estBom712 = isCurMonth && liveTot > 0 ? Math.max(0, Math.round(live712 + a.collAmount * (1 - share46) - a.rel712)) : 0;
     const estBomQ = realSchedQuota > 0 ? realSchedQuota : Number((estBom46 * 0.275 + estBom712 * 0.11).toFixed(2));
     const webAbBomQ = Number((estBom46 * 0.275 + estBom712 * 0.11).toFixed(2));
-    const webAbStartQuota = (bom46 > 0 || bom712 > 0) ? Number((bom46 * 0.275 + bom712 * 0.11).toFixed(2)) : webAbBomQ;
     const rawBomQuota = savedBomQuota > 0 ? savedBomQuota : estBomQ;
     const repoDed = Math.round(a.repoMonthlyDed || 0) + Math.round(a.pendingRepoDed || 0);
     const effectiveBomQuota = rawBomQuota > 0 ? Math.max(0, rawBomQuota - repoDed) : 0;
@@ -15283,7 +15282,7 @@ function renderQuotas() {
     totActColl += a.collAmount;
     totLiveQuota += Number(ws.liveQuota) || 0;
     totCommission += branchCommission;
-    return { b, t, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, realSchedQuota, webAbBomQ, webAbStartQuota, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission };
+    return { b, t, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, realSchedQuota, webAbBomQ, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission };
   });
 
   const relPctMin = totMinRel > 0 ? Math.min(999, (totActRel / totMinRel) * 100) : 0;
@@ -15443,7 +15442,7 @@ function renderQuotas() {
     </div>
   `;
 
-  cardsEl.innerHTML = branchRows.map(({ b, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, estBomQ, webAbStartQuota, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission }) => {
+  cardsEl.innerHTML = branchRows.map(({ b, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission }) => {
     const repoVerifiedMap = state.followupsData?.repoVerified || {};
     const verifiedRepoCount = (data.repos || []).filter((r) => {
       if (r.branch_id !== b.id || String(r.repo_date || '').slice(0, 7) !== ym) return false;
@@ -15472,7 +15471,6 @@ function renderQuotas() {
       repoAmount: a.repoAmount,
       pendingRepoCount: a.pendingRepoCount || 0,
       pendingRepoDed: Math.round(a.pendingRepoDed || 0),
-      webAbStartQuota: webAbStartQuota || 0,
       liveQuota: ws.liveQuota || 0,
       isEstBom,
     }, { includeMtd: true });
@@ -15739,7 +15737,6 @@ function renderQuotas() {
       branchId: r.b.id, branchName: r.b.name, ym, minRel: r.minRel, maxRel: r.maxRel, ciCount: r.ciCount, soloOrNoManager: r.soloOrNoManager,
       bomQuota: r.effectiveBomQuota, rawBomQuota: r.rawBomQuota, repoDed: r.repoDed, rebateCredit: r.rebateCredit,
       pendingRepoCount: r.a.pendingRepoCount || 0, pendingRepoDed: Math.round(r.a.pendingRepoDed || 0),
-      webAbStartQuota: r.webAbStartQuota || 0,
       collForQuota: r.collForQuota, actRel: r.a.relCount, actColl: r.a.collAmount, actPenalties: r.a.penaltiesAmount,
       repoCount: r.a.repoCount, verifiedRepoCount, repoAmount: r.a.repoAmount, liveQuota: r.ws.liveQuota || 0, isEstBom: r.isEstBom,
     };
@@ -16601,16 +16598,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
           <div style="font-size:12px;font-weight:700;color:#e2e8f0;">Collection Quota</div>
           ${ctx.repoDed ? `<div style="font-size:10px;color:#94a3b8;">1st-Day ${fmtWhole(ctx.rawBomQuota)} − ${fmtWhole(ctx.repoDed)} repo</div>` : `<div style="font-size:10px;color:#94a3b8;">Total Payment + Rebates (penalties excl.)</div>`}
         </div>
-        <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="target" data-branch="${ctx.branchId}" style="cursor:pointer;" title="Click to view monthly due accounts & paid/unpaid status"` : ''}>
-          <div style="font-size:13px;font-weight:700;color:#e2e8f0;">${ctx.bomQuota > 0 ? fmtCurrency(ctx.bomQuota) : 'Not set'}</div>
-          ${state.userRole === 'ADMIN' && Number(ctx.webAbStartQuota || 0) > 0 ? (() => {
-            const webQ = Number(ctx.webAbStartQuota || 0);
-            const realQ = Number(ctx.rawBomQuota || ctx.bomQuota || 0);
-            const diff = webQ - realQ;
-            const sign = diff >= 0 ? '+' : '−';
-            return `<div style="font-size:9.5px;color:#94a3b8;margin-top:2px;line-height:1.25;">Web AB Start: <strong style="color:#dfd09b;">${fmtCurrency(webQ)}</strong>${realQ > 0 ? `<br/>Diff: <strong style="color:${Math.abs(diff) < 3000 ? '#8ecfb0' : '#fca5a5'};">${sign}${fmtCurrency(Math.abs(diff))}</strong>` : ''}</div>`;
-          })() : ''}
-        </div>
+        <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="target" data-branch="${ctx.branchId}" style="font-size:13px;font-weight:700;color:#e2e8f0;cursor:pointer;" title="Click to view monthly due accounts & paid/unpaid status"` : 'style="font-size:13px;font-weight:700;color:#e2e8f0;"'}>${ctx.bomQuota > 0 ? fmtCurrency(ctx.bomQuota) : 'Not set'}</div>
         <div>
           <div class="q-drill-cell" ${includeMtd && ctx.branchId ? `data-qdrill="cash" data-branch="${ctx.branchId}" style="cursor:pointer;" title="Click to view cash collection computation"` : ''}>
             <div style="font-size:13px;font-weight:700;color:${hitQuota ? '#8ecfb0' : '#dfd09b'};">${includeMtd ? `${fmtCurrency(collBase)}` : '—'}</div>
