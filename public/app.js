@@ -16993,8 +16993,8 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
             ${includeMtd && ctx.rebateCredit > 0 ? `<div style="font-size:9.5px;color:#94a3b8;">Cash ${fmtWhole(ctx.actColl)} + ${fmtWhole(ctx.rebateCredit)} reb.</div>` : ''}
           </div>
         </div>
-        <div style="text-align:right;">
-          ${hitQuota ? metPill : (ctx.bomQuota > 0 && includeMtd ? `<span style="font-size:11px;font-weight:700;color:#dfd09b;">${collPct.toFixed(1)}%</span><div style="font-size:9.5px;color:#94a3b8;">Rem ${fmtWhole(collRem)}</div>` : progPill('—'))}
+        <div class="q-drill-cell" ${includeMtd && ctx.branchId ? `data-qdrill="target" data-branch="${ctx.branchId}" style="text-align:right;cursor:pointer;" title="Click to view remaining unpaid &amp; paid customer accounts for this month's target"` : 'style="text-align:right;"'}>
+          ${hitQuota ? metPill : (ctx.bomQuota > 0 && includeMtd ? `<span style="font-size:11px;font-weight:700;color:#dfd09b;text-decoration:underline dotted;">${collPct.toFixed(1)}%</span><div style="font-size:9.5px;color:#94a3b8;">Rem ${fmtWhole(collRem)}</div>` : progPill('—'))}
         </div>
       </div>
 
