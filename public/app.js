@@ -18761,35 +18761,14 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     const seen = new Set();
     const [tY, tM] = String(ym || todayStr.slice(0, 7)).split('-').map(Number);
     const targetIdx = (tY || 2026) * 12 + ((tM || 1) - 1);
-    for (const pd of (state.quotasData.pastDues || []).filter((x) => x.branch_id === branchId && Number(x.balance) > 0)) {
-      const relYm = String(pd.release_date || '').slice(0, 7);
-      const [ry, rm] = relYm.split('-').map(Number);
-      const term = Number(pd.months_due) || 0;
-      if (!ry || !rm || term <= 0 || relYm >= ym || (ry * 12 + (rm - 1) + term) < targetIdx) continue;
-      const r = enrichPastDueRow(pd);
-      const acct = String(r.account_no || r.customer_name || '').trim();
-      const acctKey = acct.toUpperCase();
-      seen.add(acctKey);
-      const pm = paidByAcct.get(acctKey);
-      const paidPlusReb = (pm?.paid || 0) + (pm?.rebates || 0);
-      const isRepo = repoAccts.has(acctKey);
-      const isPaid = isRepo || Boolean(pm && paidPlusReb >= r.amountDue - 1);
-      items.push({
-        acct,
-        customer: r.customer_name || '',
-        contactNo: r.contact_no || '',
-        dueAmt: r.amountDue,
-        bal: r.bal,
-        paidAmt: pm?.paid || 0,
-        lastDate: pm?.lastDate || '',
-        isRepo,
-        isPaid,
-        days: r.effDays,
-      });
-    }
     const phoneByAcctM = new Map();
     for (const p of state.quotasData.payments || []) {
       if (p.branch_id === branchId && p.account_no && p.contact_no) phoneByAcctM.set(String(p.account_no).trim().toUpperCase(), p.contact_no);
+    }
+    for (const pd of state.quotasData.pastDues || []) {
+      if (pd.branch_id === branchId && pd.account_no && pd.contact_no && !phoneByAcctM.has(String(pd.account_no).trim().toUpperCase())) {
+        phoneByAcctM.set(String(pd.account_no).trim().toUpperCase(), pd.contact_no);
+      }
     }
     const liveTodayIsoM = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
     const lastDayM = new Date(Date.UTC(tY || 2026, tM || 1, 0)).getUTCDate();
@@ -18811,15 +18790,16 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       const isPaid = isRepo || Boolean(pm && paidPlusReb >= mon - 1);
       const dueDay = Math.min(rd || 1, lastDayM);
       const dueIso = `${ym}-${String(dueDay).padStart(2, '0')}`;
-      const daysDiff = Math.round((Date.parse(liveTodayIsoM) - Date.parse(dueIso)) / 86400000);
+      const daysDiff = Math.max(0, Math.round((Date.parse(liveTodayIsoM) - Date.parse(dueIso)) / 86400000));
       items.push({
         acct,
         customer: inst.customer_name || '',
         contactNo: inst.contact_no || pm?.contact_no || phoneByAcctM.get(acctKey) || '',
         dueAmt: mon,
-        bal: mon,
+        bal: Math.max(0, mon - (pm?.paid || 0)),
         paidAmt: pm?.paid || 0,
         lastDate: pm?.lastDate || '',
+        dueIso,
         isRepo,
         isPaid,
         days: daysDiff,
@@ -18847,7 +18827,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     if (titleEl) titleEl.textContent = `${brName} — Monthly Due & Paid Status (${ym})`;
     if (subEl) subEl.textContent = `Target: ${fmtCurrency(row.effectiveBomQuota)} • Unpaid: ${unpaidItems.length} (${fmtCurrency(unpaidDueTot)}) • Paid: ${paidItems.length} (${fmtCurrency(paidTot)})`;
     if (formulaEl) {
-      formulaEl.innerHTML = `<strong>Focus List:</strong> Left side shows the <strong>Actual Due</strong> for ${ym}; right side automatically marks accounts <strong>Paid</strong> when synced from Web AB so CIs focus on unpaid accounts.`;
+      formulaEl.innerHTML = `<strong>Focus List (${ym} Monthly Due Only):</strong> Shows only <strong>1-month scheduled amortizations due in ${ym}</strong> (excluding prior-month overdue balances). Accounts automatically mark <strong>Paid</strong> when synced from Web AB.`;
     }
     let targetFilter = state._targetDrillFilter || 'UNPAID';
     const renderTargetBody = () => {
