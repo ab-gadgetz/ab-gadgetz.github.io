@@ -2813,8 +2813,34 @@ async function main() {
     fs.writeFileSync(path.join(distDir, 'admin', 'index.html'), adminHtmlWithMode);
     fs.writeFileSync(path.join(distDir, 'staff', 'index.html'), staffHtml);
     if (fs.existsSync(path.join(publicDir, 'scan.html'))) {
+      const rawScanHtml = fs.readFileSync(path.join(publicDir, 'scan.html'), 'utf8');
       fs.mkdirSync(path.join(distDir, 'scan'), { recursive: true });
-      fs.copyFileSync(path.join(publicDir, 'scan.html'), path.join(distDir, 'scan', 'index.html'));
+      fs.writeFileSync(path.join(distDir, 'scan', 'index.html'), rawScanHtml);
+      for (const sb of [
+        { id: 'br-molave', slug: 'molave', name: 'Molave' },
+        { id: 'br-tambulig', slug: 'tambulig', name: 'Tambulig' },
+        { id: 'br-bonifacio', slug: 'bonifacio', name: 'Bonifacio' },
+      ]) {
+        const brScanDir = path.join(distDir, 'scan', sb.slug);
+        fs.mkdirSync(brScanDir, { recursive: true });
+        fs.writeFileSync(path.join(brScanDir, 'scan-manifest.webmanifest'), JSON.stringify({
+          name: `AB Scanner — ${sb.name}`,
+          short_name: `Scan ${sb.name}`,
+          description: `Camera-only QR scanner for AB Gadgetz ${sb.name}.`,
+          start_url: `/scan/${sb.slug}/`,
+          scope: `/scan/${sb.slug}/`,
+          display: 'standalone',
+          orientation: 'portrait',
+          background_color: '#0d1117',
+          theme_color: '#0d1117',
+          icons: [{ src: '/ab-logo-square.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }],
+        }, null, 2));
+        const brScanHtml = rawScanHtml
+          .replace('<title>AB Store QR Scanner</title>', `<title>AB Scanner — ${sb.name}</title>`)
+          .replace('href="/scan-manifest.webmanifest"', `href="/scan/${sb.slug}/scan-manifest.webmanifest"`)
+          .replace('<script src="/vendor/jsQR.min.js"></script>', `<script>window.AB_LOCKED_SCAN_BRANCH="${sb.id}";</script>\n  <script src="/vendor/jsQR.min.js"></script>`);
+        fs.writeFileSync(path.join(brScanDir, 'index.html'), brScanHtml);
+      }
     }
     console.log(`Built Full Admin & Staff Portals: ${inventoryItems.length} products, ${adminBundle.allPayments.length} payments, ${adminBundle.allInstallments.length} installments`);
   }
