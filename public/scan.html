@@ -199,13 +199,8 @@
       <span>📲 <strong>Install as App:</strong> Tap <strong>Share</strong> → <strong>Add to Home Screen</strong> on iPhone, or Chrome menu <strong>⋮ → Install App</strong> on Android.</span>
     </div>
 
-    <div class="row" id="scanIdentityRow">
-      <select id="scanBranchSel" aria-label="Branch">
-        <option value="br-molave">Molave Branch</option>
-        <option value="br-tambulig">Tambulig Branch</option>
-        <option value="br-bonifacio">Bonifacio Branch</option>
-      </select>
-      <input type="text" id="scanStaffInp" placeholder="Staff Name (e.g. Syra)" aria-label="Staff Name" />
+    <div class="row" id="scanIdentityRow" style="grid-template-columns:1fr;">
+      <input type="text" id="scanStaffInp" placeholder="Staff Name (optional, e.g. Syra)" aria-label="Staff Name" />
     </div>
 
     <div class="modes">
@@ -256,9 +251,7 @@
     (function () {
       const WORKER_URL = 'https://ab-gadgetz-worker.ab-gadgetz-worker.workers.dev';
       const BR_NAMES = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
-      const brSel = document.getElementById('scanBranchSel');
       const brBadge = document.getElementById('scanBranchBadge');
-      const idRow = document.getElementById('scanIdentityRow');
       const staffInp = document.getElementById('scanStaffInp');
       const video = document.getElementById('scanVideo');
       const canvas = document.getElementById('scanCanvas');
@@ -279,36 +272,11 @@
       let soldCount = 0;
       let deferredPrompt = null;
 
-      const urlP = new URLSearchParams(window.location.search);
-      const urlBrRaw = String(window.AB_LOCKED_SCAN_BRANCH || urlP.get('branch') || urlP.get('b') || '').trim().toLowerCase();
-      const lockedBranchId = urlBrRaw === 'molave' || urlBrRaw === 'br-molave'
-        ? 'br-molave'
-        : urlBrRaw === 'tambulig' || urlBrRaw === 'br-tambulig'
-          ? 'br-tambulig'
-          : urlBrRaw === 'bonifacio' || urlBrRaw === 'br-bonifacio'
-            ? 'br-bonifacio'
-            : '';
-
       try {
-        if (lockedBranchId) {
-          brSel.value = lockedBranchId;
-          brSel.classList.add('hidden');
-          if (idRow) idRow.style.gridTemplateColumns = '1fr';
-          if (brBadge) {
-            brBadge.textContent = `${(BR_NAMES[lockedBranchId] || '').toUpperCase()} STORE`;
-            brBadge.classList.remove('hidden');
-          }
-        } else {
-          const savedBr = localStorage.getItem('ab_scan_branch');
-          if (savedBr && BR_NAMES[savedBr]) brSel.value = savedBr;
-        }
         staffInp.value = localStorage.getItem('ab_scan_staff') || '';
         scanLogs = JSON.parse(localStorage.getItem('ab_scan_logs_v1') || '[]') || [];
       } catch {}
 
-      brSel.addEventListener('change', () => {
-        try { localStorage.setItem('ab_scan_branch', brSel.value); } catch {}
-      });
       staffInp.addEventListener('input', () => {
         try { localStorage.setItem('ab_scan_staff', staffInp.value.trim()); } catch {}
       });
@@ -370,23 +338,17 @@
         }
       }
 
-      function getActiveBranchId() {
-        return lockedBranchId || brSel.value || 'br-molave';
-      }
-
       function renderStats() {
-        const activeBid = getActiveBranchId();
         const today = new Date().toISOString().slice(0, 10);
-        const brLogs = scanLogs.filter((l) => !l.branchId || l.branchId === activeBid);
-        const todayLogs = brLogs.filter((l) => String(l.at || '').slice(0, 10) === today);
-        const brCloudCnt = Object.values(unitReg.entries || {}).filter((e) => !e?.branchId || e.branchId === activeBid).length;
+        const todayLogs = scanLogs.filter((l) => String(l.at || '').slice(0, 10) === today);
         document.getElementById('kpiScanned').textContent = String(todayLogs.length);
         document.getElementById('kpiSold').textContent = String(soldCount);
-        document.getElementById('kpiCloud').textContent = String(brCloudCnt);
-        if (!brLogs.length) return;
-        logListEl.innerHTML = brLogs.slice(0, 25).map((l) =>
-          `<div class="log-item"><span><strong>${l.mode.toUpperCase()}</strong> • ${l.label}</span><span style="color:var(--muted);">${String(l.at || '').slice(11, 19)}</span></div>`
-        ).join('');
+        document.getElementById('kpiCloud').textContent = String(Object.keys(unitReg.entries || {}).length);
+        if (!scanLogs.length) return;
+        logListEl.innerHTML = scanLogs.slice(0, 25).map((l) => {
+          const brTag = l.branchId && BR_NAMES[l.branchId] ? ` (${BR_NAMES[l.branchId]})` : '';
+          return `<div class="log-item"><span><strong>${l.mode.toUpperCase()}</strong> • ${l.label}${brTag}</span><span style="color:var(--muted);">${String(l.at || '').slice(11, 19)}</span></div>`;
+        }).join('');
       }
 
       function showFeedback(ok, html) {
@@ -420,14 +382,14 @@
           return;
         }
         beep();
-        const activeBid = getActiveBranchId();
-        if (parsed.branchId && parsed.branchId !== activeBid) {
-          showFeedback(false, `<strong>❌ Wrong Store Sticker!</strong><br/>This QR belongs to <strong>${BR_NAMES[parsed.branchId] || parsed.branchId}</strong>, not <strong>${BR_NAMES[activeBid] || activeBid}</strong>.`);
-          return;
-        }
         const unitKey = qr.buildUnitRegistryKey(parsed);
         const rec = (unitReg.entries && unitReg.entries[unitKey]) || {};
-        const brName = BR_NAMES[activeBid] || activeBid;
+        const detectedBid = parsed.branchId || rec.branchId || '';
+        const brName = BR_NAMES[detectedBid] || detectedBid || 'Store';
+        if (brBadge && detectedBid && BR_NAMES[detectedBid]) {
+          brBadge.textContent = `${BR_NAMES[detectedBid].toUpperCase()} QR`;
+          brBadge.classList.remove('hidden');
+        }
         const label = rec.model || parsed.productId || parsed.accountNo || unitKey || raw.slice(0, 24);
         const staff = staffInp.value.trim() || 'Store Staff';
 
@@ -469,9 +431,9 @@
             verifiedUnits: {},
             shelfCounts: {},
           };
-          if (parsed.kind === 'repo' && parsed.repoKey) curSession.verifiedRepos[parsed.repoKey] = { at: new Date().toISOString(), by: staff };
-          else if (parsed.kind === 'deposited' && parsed.depKey) curSession.verifiedDeps[parsed.depKey] = { at: new Date().toISOString(), by: staff };
-          else if (unitKey) curSession.verifiedUnits[unitKey] = { at: new Date().toISOString(), by: staff, branchId: parsed.branchId || brSel.value };
+          if (parsed.kind === 'repo' && parsed.repoKey) curSession.verifiedRepos[parsed.repoKey] = { at: new Date().toISOString(), by: staff, branchId: detectedBid };
+          else if (parsed.kind === 'deposited' && parsed.depKey) curSession.verifiedDeps[parsed.depKey] = { at: new Date().toISOString(), by: staff, branchId: detectedBid };
+          else if (unitKey) curSession.verifiedUnits[unitKey] = { at: new Date().toISOString(), by: staff, branchId: detectedBid };
           await putState('qr_scan_session', curSession).catch(() => {});
           showFeedback(true, `
             <strong>✅ Counted &amp; Pushed to Portal</strong><br/>
@@ -480,7 +442,7 @@
           `);
         }
 
-        scanLogs.unshift({ mode, branchId: activeBid, label, at: new Date().toISOString() });
+        scanLogs.unshift({ mode, branchId: detectedBid, label, at: new Date().toISOString() });
         scanLogs = scanLogs.slice(0, 50);
         try { localStorage.setItem('ab_scan_logs_v1', JSON.stringify(scanLogs)); } catch {}
         renderStats();
