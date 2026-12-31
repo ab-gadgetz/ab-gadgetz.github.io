@@ -1705,9 +1705,9 @@ assert(
   fs.existsSync(path.join(rootDir, 'public/scan.html')) &&
   fs.existsSync(path.join(rootDir, 'public/scan-manifest.webmanifest')) &&
   appJs.includes('data-qdrill="target" data-branch="${ctx.branchId}" style="text-align:right;cursor:pointer;"') &&
-  fs.readFileSync(path.join(rootDir, 'public/scan.html'), 'utf8').includes('detectedBid') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v85'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Web AB Target Recon + Cleanliness Gate + Auto-Branch /scan/ PWA & SW v85 wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/scan.html'), 'utf8').includes('imeiAttachBox') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v86'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Web AB Target Recon + Cleanliness Gate + Auto-Branch & Auto-IMEI /scan/ PWA & SW v86 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

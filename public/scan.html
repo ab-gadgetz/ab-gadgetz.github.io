@@ -221,6 +221,23 @@
 
     <div id="scanFeedback" class="feedback hidden"></div>
 
+    <div id="imeiAttachBox" class="card hidden" style="border-color:rgba(214,190,122,0.75);background:rgba(120,53,15,0.18);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <strong style="font-size:12.5px;color:var(--gold);">📲 Scan IMEI / Serial Barcode to Attach</strong>
+        <button type="button" id="attachSkipBtn" style="padding:3px 8px;font-size:11px;">Skip</button>
+      </div>
+      <div id="imeiAttachSub" style="font-size:11.5px;color:#fde68a;"></div>
+      <div style="display:grid;grid-template-columns:1.5fr 1fr;gap:6px;">
+        <input type="text" id="attachImeiInp" placeholder="Aim camera at barcode or type IMEI..." autocomplete="off" />
+        <select id="attachSupplierSel" aria-label="Supplier">
+          <option value="AB Main">AB Main</option>
+          <option value="A&amp;K">A&amp;K</option>
+          <option value="Online">Online</option>
+        </select>
+      </div>
+      <button type="button" id="attachSaveBtn" class="primary">💾 Attach IMEI to QR</button>
+    </div>
+
     <div id="manualLookupRow" class="card hidden">
       <div style="font-size:11.5px;font-weight:700;color:var(--gold);">Manual IMEI / Serial Lookup</div>
       <div style="display:flex;gap:6px;">
@@ -271,6 +288,16 @@
       let scanLogs = [];
       let soldCount = 0;
       let deferredPrompt = null;
+      let pendingImeiAttach = null;
+      let barcodeDetector = null;
+      let detectingBarcode = false;
+      if ('BarcodeDetector' in window) {
+        try {
+          barcodeDetector = new window.BarcodeDetector({ formats: ['code_128', 'code_39', 'ean_13', 'itf', 'codabar'] });
+        } catch {
+          try { barcodeDetector = new window.BarcodeDetector(); } catch {}
+        }
+      }
 
       try {
         staffInp.value = localStorage.getItem('ab_scan_staff') || '';
@@ -446,7 +473,60 @@
         scanLogs = scanLogs.slice(0, 50);
         try { localStorage.setItem('ab_scan_logs_v1', JSON.stringify(scanLogs)); } catch {}
         renderStats();
+
+        if (parsed.kind === 'unit' && unitKey && !rec.imei && mode !== 'warranty') {
+          pendingImeiAttach = { unitKey, parsed, branchId: detectedBid, brName, label, staff };
+          const box = document.getElementById('imeiAttachBox');
+          const sub = document.getElementById('imeiAttachSub');
+          const inp = document.getElementById('attachImeiInp');
+          if (sub) sub.textContent = `Unit: ${label} (${brName}) • Aim camera at the IMEI / Serial barcode on the box.`;
+          if (inp) inp.value = '';
+          if (box) box.classList.remove('hidden');
+          camStateTxt.textContent = barcodeDetector
+            ? 'Aim camera at IMEI / Serial barcode...'
+            : 'Type or use keyboard Scan Text for IMEI';
+        }
       }
+
+      async function savePendingImei(imeiVal) {
+        if (!pendingImeiAttach || !window.ABQrInventory) return;
+        const cleanImei = String(imeiVal || '').trim();
+        if (cleanImei.length < 5) {
+          showFeedback(false, 'Enter or scan a valid IMEI / Serial number (at least 5 characters).');
+          return;
+        }
+        const { unitKey, parsed, branchId, brName, label, staff } = pendingImeiAttach;
+        const supplier = document.getElementById('attachSupplierSel')?.value || 'AB Main';
+        unitReg = window.ABQrInventory.upsertUnitImeiRecord(unitReg, {
+          unitKey,
+          kind: 'unit',
+          branchId,
+          productId: parsed.productId || '',
+          batchId: parsed.batchId || '',
+          serial: parsed.serial,
+          model: label,
+          imei: cleanImei,
+          supplier,
+          boundBy: staff,
+          boundAt: new Date().toISOString(),
+        });
+        pendingImeiAttach = null;
+        document.getElementById('imeiAttachBox')?.classList.add('hidden');
+        camStateTxt.textContent = 'Camera active — aim at QR sticker';
+        await putState('qr_unit_imei_registry', unitReg).catch(() => {});
+        beep();
+        showFeedback(true, `<strong>✅ IMEI Attached &amp; Synced!</strong><br/>Unit: <strong>${label}</strong> (${brName})<br/>IMEI: <strong>${cleanImei}</strong> • Supplier: <strong>${supplier}</strong>`);
+        renderStats();
+      }
+
+      document.getElementById('attachSaveBtn')?.addEventListener('click', () => {
+        savePendingImei(document.getElementById('attachImeiInp')?.value || '');
+      });
+      document.getElementById('attachSkipBtn')?.addEventListener('click', () => {
+        pendingImeiAttach = null;
+        document.getElementById('imeiAttachBox')?.classList.add('hidden');
+        camStateTxt.textContent = 'Camera active — aim at QR sticker';
+      });
 
       async function startCamera() {
         if (stream) {
@@ -465,18 +545,36 @@
           camStateTxt.textContent = 'Camera active — aim at QR sticker';
           const ctx = canvas.getContext('2d', { willReadFrequently: true });
           const tick = () => {
-            if (video.readyState === video.HAVE_ENOUGH_DATA && window.jsQR) {
-              canvas.width = video.videoWidth;
-              canvas.height = video.videoHeight;
-              ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-              const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-              const code = window.jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
-              if (code && code.data) {
-                const now = Date.now();
-                if (code.data !== lastRaw || now - lastScanAt > 2800) {
-                  lastRaw = code.data;
-                  lastScanAt = now;
-                  handleDecodedQr(code.data);
+            if (video.readyState === video.HAVE_ENOUGH_DATA) {
+              if (pendingImeiAttach && barcodeDetector && !detectingBarcode) {
+                detectingBarcode = true;
+                barcodeDetector.detect(video).then((barcodes) => {
+                  if (pendingImeiAttach && Array.isArray(barcodes) && barcodes.length) {
+                    const hit = barcodes.find((b) => {
+                      const v = String(b?.rawValue || '').trim();
+                      return v.length >= 6 && !v.startsWith('ABG:') && !v.startsWith('http');
+                    });
+                    if (hit) {
+                      const val = String(hit.rawValue).trim();
+                      const inp = document.getElementById('attachImeiInp');
+                      if (inp) inp.value = val;
+                      savePendingImei(val);
+                    }
+                  }
+                }).catch(() => {}).finally(() => { detectingBarcode = false; });
+              } else if (!pendingImeiAttach && window.jsQR) {
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                const code = window.jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
+                if (code && code.data) {
+                  const now = Date.now();
+                  if (code.data !== lastRaw || now - lastScanAt > 2800) {
+                    lastRaw = code.data;
+                    lastScanAt = now;
+                    handleDecodedQr(code.data);
+                  }
                 }
               }
             }
