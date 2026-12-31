@@ -15845,6 +15845,7 @@ function renderQuotas() {
   if (activeQuotaSubTab === 'summary') renderQuotaCiSummary();
   if (activeQuotaSubTab === 'calls') renderAdminCallSummary(ym);
   if (activeQuotaSubTab === 'webrecon') renderWebAbTargetRecon(ym);
+  if (activeQuotaSubTab === 'cleanliness') renderBranchCleanlinessPanel(ym);
   if (activeQuotaSubTab === 'audit') renderQuotaAuditCommand();
   if (isAdmin && Date.now() - _lastPartialSyncAt > 30000) {
     _lastPartialSyncAt = Date.now();
@@ -15900,9 +15901,11 @@ function setQuotaSubTab(sub) {
       ? 'calls'
       : (sub === 'webrecon' && isAdmin)
         ? 'webrecon'
-        : (sub === 'audit' && isAuditCapable)
-          ? 'audit'
-          : 'quotas';
+        : (sub === 'cleanliness' && isAdmin)
+          ? 'cleanliness'
+          : (sub === 'audit' && isAuditCapable)
+            ? 'audit'
+            : 'quotas';
   document.querySelectorAll('.quota-tool-btn').forEach((btn) => {
     const on = btn.dataset.qsub === activeQuotaSubTab;
     btn.classList.toggle('active', on);
@@ -15912,6 +15915,7 @@ function setQuotaSubTab(sub) {
   document.getElementById('quotaSubViewSummary')?.classList.toggle('hidden', activeQuotaSubTab !== 'summary');
   document.getElementById('quotaSubViewCalls')?.classList.toggle('hidden', activeQuotaSubTab !== 'calls');
   document.getElementById('quotaSubViewWebRecon')?.classList.toggle('hidden', activeQuotaSubTab !== 'webrecon');
+  document.getElementById('quotaSubViewCleanliness')?.classList.toggle('hidden', activeQuotaSubTab !== 'cleanliness');
   document.getElementById('quotaSubViewAudit')?.classList.toggle('hidden', activeQuotaSubTab !== 'audit');
   if (activeQuotaSubTab === 'summary') renderQuotaCiSummary();
   if (activeQuotaSubTab === 'calls') {
@@ -15922,7 +15926,158 @@ function setQuotaSubTab(sub) {
     const ym = document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
     syncWebAbStartSnapshots(false).then(() => renderWebAbTargetRecon(ym)).catch(() => renderWebAbTargetRecon(ym));
   }
+  if (activeQuotaSubTab === 'cleanliness') {
+    const ym = document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+    renderBranchCleanlinessPanel(ym);
+  }
   if (activeQuotaSubTab === 'audit') renderQuotaAuditCommand();
+}
+
+function computeBranchCleanlinessReport(branchId, ym) {
+  const data = state.quotasData || {};
+  const fuLog = getFollowUpLog();
+  const repoVerMap = state.followupsData?.repoVerified || {};
+  const depDatesMap = typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {};
+
+  // 1. Repos verified & Deposited units with Deposit Dates
+  const brRepos = (data.repos || []).filter((r) => r.branch_id === branchId && String(r.repo_date || '').slice(0, 7) === ym);
+  const verifiedRepos = brRepos.filter((r) => Boolean(repoVerMap[`${branchId}::${r.account_no || r.customer_name}::${r.repo_date || ''}`]?.verified)).length;
+  const depositsSrc = (Array.isArray(data.deposits) && data.deposits.length) ? data.deposits : (ghBundleCache?.allDeposits || []);
+  const depRows = (typeof buildDepositedRepoRows === 'function' && depositsSrc.length)
+    ? buildDepositedRepoRows(depositsSrc, branchId, '', depDatesMap, new Map(), new Map(), {}).filter((r) => r.isSubjectForRepo)
+    : [];
+  const missingDepDates = depRows.filter((r) => !r.depositDate).length;
+  const passRepos = (brRepos.length === 0 || verifiedRepos >= brRepos.length) && missingDepDates === 0;
+
+  // 2. Past-Due 45+ Days (Advice to Deposit) follow-up coverage
+  const brPastDues = (data.pastDues || []).filter((pd) => pd.branch_id === branchId && Number(pd.balance) > 0);
+  const advice45 = brPastDues.filter((pd) => (Number(pd.days_due) || 0) >= 45);
+  const adviceUntouched = advice45.filter((pd) => {
+    const ent = getFollowUpEntry(fuLog, `${branchId}::${pd.account_no || pd.customer_name}`);
+    return !(ent && (ent.note || ent.promiseDate || ent.date));
+  });
+  const monthFollowedUp = brPastDues.filter((pd) => {
+    const ent = getFollowUpEntry(fuLog, `${branchId}::${pd.account_no || pd.customer_name}`);
+    return ent?.date && String(ent.date).slice(0, 7) === ym;
+  }).length;
+  const passPastDue = adviceUntouched.length === 0 && (brPastDues.length === 0 || monthFollowedUp > 0);
+
+  // 3. Open Audit Findings & Unapproved Stock-Outs
+  const openFindings = (state.followupsData?.auditFindings || []).filter((f) => f.status !== 'RESOLVED' && (!f.branchId || f.branchId === branchId));
+  const auditMovements = ghBundleCache?.allMovements || state.activity?.allMovements || [];
+  const unapprovedStockOuts = (auditMovements.length && typeof getStockDeductionAuditRows === 'function')
+    ? getStockDeductionAuditRows(auditMovements, { risk: 'HIGH_VALUE', status: 'PENDING', allDates: true }).filter((r) => r.branch_id === branchId)
+    : [];
+  const passAudit = openFindings.length === 0 && unapprovedStockOuts.length === 0;
+
+  // 4. New-Release Early Defaults (released in ym or prior month, already past due)
+  const pdAcctSet = new Set(brPastDues.filter((pd) => (Number(pd.days_due) || 0) > 0).map((pd) => String(pd.account_no || '').trim().toUpperCase()).filter(Boolean));
+  const recentRels = (data.installments || []).filter((i) => i.branch_id === branchId && String(i.sale_date || '').slice(0, 7) === ym);
+  const earlyDefaults = recentRels.filter((i) => pdAcctSet.has(String(i.account_no || '').trim().toUpperCase()));
+  const passQuality = earlyDefaults.length <= 1;
+
+  const checks = [
+    {
+      id: 'repos',
+      title: 'Repos Verified & Deposit Dates',
+      pass: passRepos,
+      detail: `${verifiedRepos}/${brRepos.length} finalized repos verified • ${missingDepDates} deposited missing date`,
+    },
+    {
+      id: 'pastdue',
+      title: '45+ Days Follow-Up Discipline',
+      pass: passPastDue,
+      detail: `${advice45.length - adviceUntouched.length}/${advice45.length} Advice-to-Deposit covered • ${monthFollowedUp} followed up in ${ym}`,
+    },
+    {
+      id: 'audit',
+      title: 'Audit Findings & Stock-Out Control',
+      pass: passAudit,
+      detail: `${openFindings.length} open audit findings • ${unapprovedStockOuts.length} unapproved stock-outs`,
+    },
+    {
+      id: 'quality',
+      title: 'New-Release Quality (Early Defaults)',
+      pass: passQuality,
+      detail: `${earlyDefaults.length} early default${earlyDefaults.length === 1 ? '' : 's'} out of ${recentRels.length} ${ym} releases`,
+    },
+  ];
+  const passedCount = checks.filter((c) => c.pass).length;
+  const status = passedCount === 4 ? 'CLEAN' : passedCount >= 2 ? 'NEEDS_REVIEW' : 'NOT_CLEAN';
+  return { branchId, ym, checks, passedCount, scorePct: Math.round((passedCount / 4) * 100), status, adviceUntouched, unapprovedStockOuts, openFindings, earlyDefaults };
+}
+
+function renderBranchCleanlinessPanel(ym) {
+  const el = document.getElementById('quotaSubViewCleanliness');
+  if (!el || !state.quotasData || state.userRole !== 'ADMIN') return;
+  const targetYm = ym || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  const branches = [
+    { id: 'br-molave', name: 'Molave' },
+    { id: 'br-tambulig', name: 'Tambulig' },
+    { id: 'br-bonifacio', name: 'Bonifacio' },
+  ];
+  const reports = branches.map((b) => ({ ...b, rep: computeBranchCleanlinessReport(b.id, targetYm) }));
+
+  el.innerHTML = `
+    <div class="sub-panel" style="padding:12px;border:1px solid rgba(214,190,122,0.35);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+        <div>
+          <h4 style="margin:0;color:#dfd09b;font-size:14px;">✅ Past-Due &amp; Repo Cleanliness Gate (${targetYm})</h4>
+          <div class="small muted">Automated 4-point branch cleanliness check to decide whether a branch qualifies for goodwill/incentive release.</div>
+        </div>
+        <button type="button" id="cleanlinessCopyBtn" class="secondary" style="padding:6px 10px;font-size:11.5px;min-height:0;">📋 Copy Cleanliness Report</button>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;">
+        ${reports.map(({ id, name, rep }) => {
+          const badgeStyle = rep.status === 'CLEAN'
+            ? 'background:rgba(52,211,153,0.18);color:#86efac;border-color:rgba(52,211,153,0.5);'
+            : rep.status === 'NEEDS_REVIEW'
+              ? 'background:rgba(245,158,11,0.18);color:#fde68a;border-color:rgba(245,158,11,0.5);'
+              : 'background:rgba(239,68,68,0.18);color:#fca5a5;border-color:rgba(239,68,68,0.5);';
+          const statusLbl = rep.status === 'CLEAN' ? '🟢 CLEAN (4/4)' : rep.status === 'NEEDS_REVIEW' ? `🟡 REVIEW (${rep.passedCount}/4)` : `🔴 NOT CLEAN (${rep.passedCount}/4)`;
+          return `
+            <div class="sub-panel" style="padding:11px 12px;border:1px solid #262f3b;display:grid;gap:8px;align-content:start;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid #262f3b;padding-bottom:7px;">
+                <strong style="font-size:14px;color:#f8fafc;">${escHtml(name)}</strong>
+                <span style="font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px;border:1px solid;${badgeStyle}">${statusLbl}</span>
+              </div>
+              <div style="display:grid;gap:6px;">
+                ${rep.checks.map((c) => `
+                  <div style="background:#11161d;border:1px solid ${c.pass ? 'rgba(52,211,153,0.28)' : 'rgba(248,113,113,0.35)'};border-radius:8px;padding:7px 9px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11.5px;font-weight:700;">
+                      <span style="color:#e2e8f0;">${escHtml(c.title)}</span>
+                      <span style="color:${c.pass ? '#86efac' : '#fca5a5'};">${c.pass ? '✓ PASS' : '✕ ACTION'}</span>
+                    </div>
+                    <div class="small muted" style="margin-top:2px;">${escHtml(c.detail)}</div>
+                  </div>
+                `).join('')}
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;padding-top:4px;">
+                <button type="button" class="secondary clean-jump-fu-btn" data-branch="${id}" style="padding:4px 8px;font-size:11px;min-height:0;">📲 45+ Follow-Ups (${rep.adviceUntouched.length})</button>
+                <button type="button" class="secondary clean-jump-audit-btn" style="padding:4px 8px;font-size:11px;min-height:0;">🛡️ Audit Command</button>
+              </div>
+            </div>`;
+        }).join('')}
+      </div>
+    </div>
+  `;
+  el.querySelectorAll('.clean-jump-fu-btn').forEach((btn) => {
+    btn.addEventListener('click', () => openQuotaFollowUpModal(btn.dataset.branch, '45+'));
+  });
+  el.querySelectorAll('.clean-jump-audit-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setQuotaSubTab('audit'));
+  });
+  el.querySelector('#cleanlinessCopyBtn')?.addEventListener('click', async () => {
+    const lines = [
+      `PAST-DUE & REPO CLEANLINESS GATE (${targetYm})`,
+      ...reports.map((r) => `${r.name}: ${r.rep.status} (${r.rep.passedCount}/4) — ${r.rep.checks.map((c) => `${c.pass ? '✓' : '✕'} ${c.title}: ${c.detail}`).join(' | ')}`),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      const btn = el.querySelector('#cleanlinessCopyBtn');
+      if (btn) { btn.textContent = '✓ Copied'; setTimeout(() => { btn.textContent = '📋 Copy Cleanliness Report'; }, 1800); }
+    } catch {}
+  });
 }
 
 const WEB_AB_SNAP_KEY = 'ab_web_ab_start_snapshots_v1';
@@ -27084,7 +27239,7 @@ function applyRolePermissions() {
   document.getElementById('toggleSyncBtn')?.classList.toggle('hidden', !isAdmin);
   document.getElementById('quotaAuditSubTabBtn')?.classList.toggle('hidden', !(isAdmin || role === 'AUDITOR'));
   document.getElementById('quotaCallsToolBtn')?.classList.toggle('hidden', !isAdmin);
-  if (!isAdmin && (activeQuotaSubTab === 'calls' || activeQuotaSubTab === 'webrecon')) {
+  if (!isAdmin && (activeQuotaSubTab === 'calls' || activeQuotaSubTab === 'webrecon' || activeQuotaSubTab === 'cleanliness')) {
     setQuotaSubTab('quotas');
   }
   if (role === 'AUDITOR' && !state._auditorSubInit) {

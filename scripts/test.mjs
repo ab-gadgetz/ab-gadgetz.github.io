@@ -1700,8 +1700,10 @@ assert(
   appJs.includes('Included in This Month\'s Repo Deduction') &&
   appJs.includes('web_ab_start_snapshots') &&
   indexHtml.includes('id="quotaWebReconToolBtn"') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v80'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Web AB Target Recon & SW v80 wired end-to-end'
+  appJs.includes('computeBranchCleanlinessReport') &&
+  indexHtml.includes('id="quotaCleanlinessToolBtn"') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v81'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Web AB Target Recon + Cleanliness Gate & SW v81 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
