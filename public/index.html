@@ -165,6 +165,7 @@
                 <button type="button" class="quota-tool-btn active" data-qsub="quotas" aria-expanded="true">📊 TARGETS &amp; QUOTAS</button>
                 <button type="button" class="quota-tool-btn" data-qsub="summary" aria-expanded="false">📋 CI FOLLOW-UP SUMMARY <span id="quotaSummaryBadge" class="hidden" style="margin-left:4px;padding:1px 6px;border-radius:999px;background:rgba(41,38,29,0.22);color:#29261d;font-size:10.5px;font-weight:800;">0</span></button>
                 <button type="button" class="quota-tool-btn admin-only-el" data-qsub="calls" id="quotaCallsToolBtn" aria-expanded="false">📞 CI CALLS &amp; TEXTS</button>
+                <button type="button" class="quota-tool-btn admin-only-el" data-qsub="webrecon" id="quotaWebReconToolBtn" aria-expanded="false">🧮 WEB AB TARGET RECONCILIATION</button>
                 <button type="button" class="quota-tool-btn hidden" data-qsub="audit" id="quotaAuditSubTabBtn" aria-expanded="false">🛡️ AUDIT &amp; RISK COMMAND <span id="quotaAuditBadge" class="hidden" style="margin-left:4px;padding:1px 6px;border-radius:999px;background:rgba(153,27,27,0.22);color:#7f1d1d;font-size:10.5px;font-weight:800;">0</span></button>
               </div>
             </div>
@@ -1623,6 +1624,7 @@
         <div id="quotaSubViewCalls" class="hidden">
           <div id="adminCallSummaryPanel" style="margin-bottom:12px;"></div>
         </div>
+        <div id="quotaSubViewWebRecon" class="hidden"></div>
         <div id="quotaSubViewAudit" class="hidden"></div>
       </div>
     </section>
@@ -3761,8 +3763,8 @@
     </div>
   </div>
 
-  <script src="/math-core.js?v=79"></script>
-  <script src="/app.js?v=79"></script>
+  <script src="/math-core.js?v=80"></script>
+  <script src="/app.js?v=80"></script>
   <script defer src="/qr-inventory.js"></script>
 </body>
 </html>

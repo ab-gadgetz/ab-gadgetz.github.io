@@ -15260,6 +15260,10 @@ function renderQuotas() {
     const estBom712 = isCurMonth && liveTot > 0 ? Math.max(0, Math.round(live712 + a.collAmount * (1 - share46) - a.rel712)) : 0;
     const estBomQ = realSchedQuota > 0 ? realSchedQuota : Number((estBom46 * 0.275 + estBom712 * 0.11).toFixed(2));
     const webAbBomQ = Number((estBom46 * 0.275 + estBom712 * 0.11).toFixed(2));
+    const webSnap = typeof getWebAbStartSnapshot === 'function' ? getWebAbStartSnapshot(ym, b.id) : null;
+    const webAbStartQuota = (webSnap && Number(webSnap.liveQuota) > 0)
+      ? Number(webSnap.liveQuota)
+      : ((bom46 > 0 || bom712 > 0) ? Number((bom46 * 0.275 + bom712 * 0.11).toFixed(2)) : webAbBomQ);
     const rawBomQuota = savedBomQuota > 0 ? savedBomQuota : estBomQ;
     const repoDed = Math.round(a.repoMonthlyDed || 0) + Math.round(a.pendingRepoDed || 0);
     const effectiveBomQuota = rawBomQuota > 0 ? Math.max(0, rawBomQuota - repoDed) : 0;
@@ -15282,7 +15286,7 @@ function renderQuotas() {
     totActColl += a.collAmount;
     totLiveQuota += Number(ws.liveQuota) || 0;
     totCommission += branchCommission;
-    return { b, t, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, realSchedQuota, webAbBomQ, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission };
+    return { b, t, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, realSchedQuota, webAbBomQ, webAbStartQuota, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission };
   });
 
   const relPctMin = totMinRel > 0 ? Math.min(999, (totActRel / totMinRel) * 100) : 0;
@@ -15835,8 +15839,12 @@ function renderQuotas() {
     });
   }
   updateQuotaSummaryBadge();
+  if (isAdmin && ym === todayStr.slice(0, 7) && ym >= '2027-01' && typeof maybeAutoCaptureWebAbStartSnapshots === 'function') {
+    maybeAutoCaptureWebAbStartSnapshots(ym, webSummaries);
+  }
   if (activeQuotaSubTab === 'summary') renderQuotaCiSummary();
   if (activeQuotaSubTab === 'calls') renderAdminCallSummary(ym);
+  if (activeQuotaSubTab === 'webrecon') renderWebAbTargetRecon(ym);
   if (activeQuotaSubTab === 'audit') renderQuotaAuditCommand();
   if (isAdmin && Date.now() - _lastPartialSyncAt > 30000) {
     _lastPartialSyncAt = Date.now();
@@ -15890,9 +15898,11 @@ function setQuotaSubTab(sub) {
     ? 'summary'
     : (sub === 'calls' && isAdmin)
       ? 'calls'
-      : (sub === 'audit' && isAuditCapable)
-        ? 'audit'
-        : 'quotas';
+      : (sub === 'webrecon' && isAdmin)
+        ? 'webrecon'
+        : (sub === 'audit' && isAuditCapable)
+          ? 'audit'
+          : 'quotas';
   document.querySelectorAll('.quota-tool-btn').forEach((btn) => {
     const on = btn.dataset.qsub === activeQuotaSubTab;
     btn.classList.toggle('active', on);
@@ -15901,13 +15911,236 @@ function setQuotaSubTab(sub) {
   document.getElementById('quotaSubViewQuotas')?.classList.toggle('hidden', activeQuotaSubTab !== 'quotas');
   document.getElementById('quotaSubViewSummary')?.classList.toggle('hidden', activeQuotaSubTab !== 'summary');
   document.getElementById('quotaSubViewCalls')?.classList.toggle('hidden', activeQuotaSubTab !== 'calls');
+  document.getElementById('quotaSubViewWebRecon')?.classList.toggle('hidden', activeQuotaSubTab !== 'webrecon');
   document.getElementById('quotaSubViewAudit')?.classList.toggle('hidden', activeQuotaSubTab !== 'audit');
   if (activeQuotaSubTab === 'summary') renderQuotaCiSummary();
   if (activeQuotaSubTab === 'calls') {
     const ym = document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
     renderAdminCallSummary(ym);
   }
+  if (activeQuotaSubTab === 'webrecon') {
+    const ym = document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+    syncWebAbStartSnapshots(false).then(() => renderWebAbTargetRecon(ym)).catch(() => renderWebAbTargetRecon(ym));
+  }
   if (activeQuotaSubTab === 'audit') renderQuotaAuditCommand();
+}
+
+const WEB_AB_SNAP_KEY = 'ab_web_ab_start_snapshots_v1';
+let webAbSnapCache = null;
+
+function getWebAbStartSnapshotsMap() {
+  if (webAbSnapCache) return webAbSnapCache;
+  let local = null;
+  try { local = JSON.parse(localStorage.getItem(WEB_AB_SNAP_KEY) || 'null'); } catch {}
+  webAbSnapCache = local && typeof local === 'object' ? local : {};
+  return webAbSnapCache;
+}
+
+function getWebAbStartSnapshot(ym, branchId) {
+  const map = getWebAbStartSnapshotsMap();
+  return map[`${ym}::${branchId}`] || null;
+}
+
+async function syncWebAbStartSnapshots(force = false) {
+  const cur = getWebAbStartSnapshotsMap();
+  if (typeof fetchWorkerState !== 'function') return cur;
+  try {
+    const cloud = await fetchWorkerState('web_ab_start_snapshots', force);
+    if (cloud && typeof cloud === 'object') {
+      webAbSnapCache = { ...cloud, ...cur };
+      try { localStorage.setItem(WEB_AB_SNAP_KEY, JSON.stringify(webAbSnapCache)); } catch {}
+    }
+  } catch {}
+  return webAbSnapCache;
+}
+
+function saveWebAbStartSnapshotsMap(next) {
+  webAbSnapCache = next;
+  try { localStorage.setItem(WEB_AB_SNAP_KEY, JSON.stringify(next)); } catch {}
+  if (typeof putWorkerState === 'function') {
+    putWorkerState('web_ab_start_snapshots', next).catch(() => {});
+  }
+}
+
+function maybeAutoCaptureWebAbStartSnapshots(ym, webSummaries, forceOverwrite = false) {
+  const map = getWebAbStartSnapshotsMap();
+  let changed = false;
+  const next = { ...map };
+  for (const bid of ['br-molave', 'br-tambulig', 'br-bonifacio']) {
+    const ws = webSummaries?.[bid] || {};
+    const liveQ = Number(ws.liveQuota) || 0;
+    if (liveQ <= 0) continue;
+    const key = `${ym}::${bid}`;
+    if (!forceOverwrite && next[key] && Number(next[key].liveQuota) > 0) continue;
+    next[key] = {
+      ym,
+      branchId: bid,
+      capturedAt: new Date().toISOString(),
+      capturedDate: todayStr,
+      liveQuota: liveQ,
+      bal4to6: Number(ws.bal4to6) || 0,
+      bal7to12: Number(ws.bal7to12) || 0,
+      totalAr: Number(ws.totalAr) || 0,
+      source: forceOverwrite ? 'manual_capture' : 'auto_first_sync',
+    };
+    changed = true;
+  }
+  if (changed) saveWebAbStartSnapshotsMap(next);
+  return changed;
+}
+
+function renderWebAbTargetRecon(ym) {
+  const el = document.getElementById('quotaSubViewWebRecon');
+  if (!el || !state.quotasData || state.userRole !== 'ADMIN') return;
+
+  const data = state.quotasData;
+  const targetYm = ym || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  const [ymY, ymM] = targetYm.split('-').map(Number);
+  const targetYmIdx = (ymY || 2027) * 12 + ((ymM || 1) - 1);
+  const branchDefs = [
+    { id: 'br-molave', name: 'Molave' },
+    { id: 'br-tambulig', name: 'Tambulig' },
+    { id: 'br-bonifacio', name: 'Bonifacio' },
+  ];
+  const webSummaries = data.webSummaries || {};
+  const monthTargets = data.quotas?.months?.[targetYm] || {};
+
+  const rows = branchDefs.map((b) => {
+    const ws = webSummaries[b.id] || {};
+    const t = monthTargets[b.id] || {};
+    const snap = getWebAbStartSnapshot(targetYm, b.id);
+    let activeBomCount = 0, schedMonthlyDue = 0, sched46 = 0, sched712 = 0;
+    for (const i of data.installments || []) {
+      if (i.branch_id !== b.id) continue;
+      const dt = String(i.sale_date || '').slice(0, 7);
+      const term = Number(i.term) || 0;
+      if (dt && dt < targetYm && term > 0) {
+        const [iy, im] = dt.split('-').map(Number);
+        if (iy && im && iy * 12 + (im - 1) + term >= targetYmIdx) {
+          const mon = Number(i.monthly) || 0;
+          activeBomCount++;
+          schedMonthlyDue += mon;
+          if (term >= 4 && term <= 6) sched46 += mon;
+          else if (term >= 7 && term <= 12) sched712 += mon;
+        }
+      }
+    }
+    const pastDueAmt = (data.pastDues || [])
+      .filter((pd) => pd.branch_id === b.id && Number(pd.balance) > 0 && Number(pd.days_due) > 0)
+      .reduce((s, pd) => s + (Number(pd.balance) || 0), 0);
+
+    const bom46 = Number(t.bomBal4to6) || 0;
+    const bom712 = Number(t.bomBal7to12) || 0;
+    const webStartQ = snap && Number(snap.liveQuota) > 0
+      ? Number(snap.liveQuota)
+      : ((bom46 > 0 || bom712 > 0) ? Number((bom46 * 0.275 + bom712 * 0.11).toFixed(2)) : 0);
+    const webStart46 = snap ? Number(snap.bal4to6 || 0) : bom46;
+    const webStart712 = snap ? Number(snap.bal7to12 || 0) : bom712;
+    const webLiveQ = Number(ws.liveQuota) || 0;
+    const portalRealQ = Number(schedMonthlyDue.toFixed(2));
+    const savedRealQ = Number(t.bomQuota) || 0;
+    const compareWeb = webStartQ > 0 ? webStartQ : webLiveQ;
+    const diff = compareWeb - portalRealQ;
+    const diffPct = portalRealQ > 0 ? (diff / portalRealQ) * 100 : 0;
+    const gap46 = (webStart46 > 0 ? webStart46 * 0.275 : (Number(ws.bal4to6 || 0) * 0.275)) - sched46;
+    const gap712 = (webStart712 > 0 ? webStart712 * 0.11 : (Number(ws.bal7to12 || 0) * 0.11)) - sched712;
+    return {
+      b, ws, snap, activeBomCount, portalRealQ, savedRealQ, sched46, sched712,
+      webStartQ, webStart46, webStart712, webLiveQ, compareWeb, diff, diffPct,
+      gap46, gap712, pastDueAmt,
+    };
+  });
+
+  const totWebStart = rows.reduce((s, r) => s + r.compareWeb, 0);
+  const totWebLive = rows.reduce((s, r) => s + r.webLiveQ, 0);
+  const totPortal = rows.reduce((s, r) => s + r.portalRealQ, 0);
+  const totDiff = totWebStart - totPortal;
+  const totDiffPct = totPortal > 0 ? (totDiff / totPortal) * 100 : 0;
+
+  el.innerHTML = `
+    <div class="sub-panel" style="padding:12px;border:1px solid rgba(214,190,122,0.35);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+        <div>
+          <h4 style="margin:0;color:#dfd09b;font-size:14px;">🧮 Web AB vs. Portal Target Reconciliation (${targetYm})</h4>
+          <div class="small muted">Admin-only audit toolbox • Auto-captures Web AB's 1st-day target starting <strong>2027-01-01</strong> so you can compare it against your Portal's exact scheduled monthly amortizations and spot discrepancies early.</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" id="webReconCaptureBtn" style="padding:6px 11px;font-size:11.5px;font-weight:800;min-height:0;">📸 Capture Today's Web AB (${todayStr})</button>
+          <button type="button" id="webReconCopyBtn" class="secondary" style="padding:6px 10px;font-size:11.5px;min-height:0;">📋 Copy Audit</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table" style="font-size:11.5px;">
+          <thead>
+            <tr>
+              <th>Branch</th>
+              <th>Web AB Start (Captured)</th>
+              <th>Web AB Today (Live)</th>
+              <th>Portal Real Target (Sched. Due)</th>
+              <th>Difference (Web AB − Portal)</th>
+              <th>Mistake / Root-Cause Breakdown</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map((r) => {
+              const absD = Math.abs(r.diff);
+              const dColor = absD < 3000 ? '#8ecfb0' : absD < 15000 ? '#fde68a' : '#fca5a5';
+              const snapMeta = r.snap
+                ? `<div class="small muted">Captured ${escHtml(r.snap.capturedDate || '')} (${r.snap.source === 'manual_capture' ? 'Manual' : 'Auto'})</div>`
+                : `<div class="small" style="color:#fde68a;">${r.webStartQ > 0 ? 'From saved BOM 4-6/7-12' : 'No Day-1 snapshot yet (using Live)'}</div>`;
+              const savedNote = r.savedRealQ > 0 && Math.abs(r.savedRealQ - r.portalRealQ) >= 1
+                ? `<div class="small" style="color:#fde68a;">Saved Target: ${fmtCurrency(r.savedRealQ)}</div>`
+                : '';
+              const flags = [
+                `4–6m gap: <strong style="color:${Math.abs(r.gap46) < 2000 ? '#8ecfb0' : '#fca5a5'};">${r.gap46 >= 0 ? '+' : '−'}${fmtWhole(Math.abs(r.gap46))}</strong>`,
+                `7–12m gap: <strong style="color:${Math.abs(r.gap712) < 2000 ? '#8ecfb0' : '#fca5a5'};">${r.gap712 >= 0 ? '+' : '−'}${fmtWhole(Math.abs(r.gap712))}</strong>`,
+                r.pastDueAmt > 0 ? `Past-due bal in Web AB: <strong style="color:#dfd09b;">${fmtWhole(r.pastDueAmt)}</strong>` : '',
+                r.snap && r.snap.capturedDate > `${targetYm}-01` ? `<span style="color:#fca5a5;">⚠ Captured on ${r.snap.capturedDate} (after Day 1)</span>` : '',
+              ].filter(Boolean).join('<br/>');
+              return `
+                <tr>
+                  <td><strong>${escHtml(r.b.name)}</strong><div class="small muted">${fmtNum(r.activeBomCount)} active accts</div></td>
+                  <td><strong style="color:#dfd09b;">${r.compareWeb > 0 ? fmtCurrency(r.compareWeb) : '—'}</strong>${snapMeta}</td>
+                  <td>${r.webLiveQ > 0 ? fmtCurrency(r.webLiveQ) : '—'}<div class="small muted">4–6m: ${fmtWhole(r.ws.bal4to6 || 0)} • 7–12m: ${fmtWhole(r.ws.bal7to12 || 0)}</div></td>
+                  <td><strong style="color:#8ecfb0;">${fmtCurrency(r.portalRealQ)}</strong><div class="small muted">4–6m: ${fmtWhole(r.sched46)} • 7–12m: ${fmtWhole(r.sched712)}</div>${savedNote}</td>
+                  <td style="color:${dColor};"><strong>${r.diff >= 0 ? '+' : '−'}${fmtCurrency(Math.abs(r.diff))}</strong><div class="small muted">(${r.diffPct >= 0 ? '+' : ''}${r.diffPct.toFixed(1)}%)</div></td>
+                  <td style="font-size:10.5px;line-height:1.4;">${flags}</td>
+                </tr>`;
+            }).join('')}
+            <tr style="border-top:2px solid #2e3846;background:#11161d;">
+              <td><strong>TOTAL</strong></td>
+              <td><strong style="color:#dfd09b;">${fmtCurrency(totWebStart)}</strong></td>
+              <td><strong>${fmtCurrency(totWebLive)}</strong></td>
+              <td><strong style="color:#8ecfb0;">${fmtCurrency(totPortal)}</strong></td>
+              <td style="color:${Math.abs(totDiff) < 5000 ? '#8ecfb0' : '#fca5a5'};"><strong>${totDiff >= 0 ? '+' : '−'}${fmtCurrency(Math.abs(totDiff))} (${totDiffPct >= 0 ? '+' : ''}${totDiffPct.toFixed(1)}%)</strong></td>
+              <td class="small muted">Web AB uses flat 27.5%/11% of total remaining balance; Portal sums exact 1-month scheduled amortizations.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  el.querySelector('#webReconCaptureBtn')?.addEventListener('click', () => {
+    const ok = maybeAutoCaptureWebAbStartSnapshots(targetYm, webSummaries, true);
+    renderWebAbTargetRecon(targetYm);
+    renderQuotas();
+    if (!ok) alert('No live Web AB quota data found yet. Click 🔄 Refresh Live Web AB Quota first.');
+  });
+
+  el.querySelector('#webReconCopyBtn')?.addEventListener('click', async () => {
+    const lines = [
+      `WEB AB vs PORTAL TARGET RECONCILIATION (${targetYm})`,
+      ...rows.map((r) => `${r.b.name}: Web AB ${fmtCurrency(r.compareWeb)} | Portal ${fmtCurrency(r.portalRealQ)} | Diff ${r.diff >= 0 ? '+' : '-'}${fmtCurrency(Math.abs(r.diff))} (${r.diffPct.toFixed(1)}%)`),
+      `TOTAL: Web AB ${fmtCurrency(totWebStart)} | Portal ${fmtCurrency(totPortal)} | Diff ${totDiff >= 0 ? '+' : '-'}${fmtCurrency(Math.abs(totDiff))} (${totDiffPct.toFixed(1)}%)`,
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      const btn = el.querySelector('#webReconCopyBtn');
+      if (btn) { btn.textContent = '✓ Copied'; setTimeout(() => { btn.textContent = '📋 Copy Audit'; }, 1800); }
+    } catch {}
+  });
 }
 
 function renderQuotaAuditCommand() {
@@ -26851,7 +27084,7 @@ function applyRolePermissions() {
   document.getElementById('toggleSyncBtn')?.classList.toggle('hidden', !isAdmin);
   document.getElementById('quotaAuditSubTabBtn')?.classList.toggle('hidden', !(isAdmin || role === 'AUDITOR'));
   document.getElementById('quotaCallsToolBtn')?.classList.toggle('hidden', !isAdmin);
-  if (!isAdmin && activeQuotaSubTab === 'calls') {
+  if (!isAdmin && (activeQuotaSubTab === 'calls' || activeQuotaSubTab === 'webrecon')) {
     setQuotaSubTab('quotas');
   }
   if (role === 'AUDITOR' && !state._auditorSubInit) {
