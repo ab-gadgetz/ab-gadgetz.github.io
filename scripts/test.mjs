@@ -1708,8 +1708,9 @@ assert(
   fs.readFileSync(path.join(rootDir, 'public/scan.html'), 'utf8').includes('imeiAttachBox') &&
   appJs.includes('Focus List (${ym} Monthly Due Only)') &&
   appJs.includes('pm.paid >= mon * 0.975 - 5') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v88'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Web AB Target Recon + Cleanliness Gate + Auto-Branch & Auto-IMEI /scan/ PWA + Month-Only Target Drill & SW v88 wired end-to-end'
+  appJs.includes('qTgtPdfSummaryBtn') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v89'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Web AB Target Recon + Cleanliness Gate + Auto-Branch & Auto-IMEI /scan/ PWA + Month-Only Target Drill PDF & SW v89 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

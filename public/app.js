@@ -18572,10 +18572,16 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       const pMatched = q ? paidItems.filter(matchFn) : paidItems;
       const list = targetFilter === 'PAID' ? pMatched : targetFilter === 'ALL' ? [...uMatched, ...pMatched] : uMatched;
       bodyEl.innerHTML = `
-        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${uMatched.length})</button>
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid (${pMatched.length})</button>
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${uMatched.length + pMatched.length})</button>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${uMatched.length})</button>
+            <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid (${pMatched.length})</button>
+            <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${uMatched.length + pMatched.length})</button>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button type="button" id="qTgtCopySummaryBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;">📋 Copy List</button>
+            <button type="button" id="qTgtPdfSummaryBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;">📄 Download PDF</button>
+          </div>
         </div>
         ${list.length ? `
           <div style="display:grid;gap:6px;">
@@ -18847,10 +18853,16 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       const pMatched = q ? paidItems.filter(matchFn) : paidItems;
       const list = targetFilter === 'PAID' ? pMatched : targetFilter === 'ALL' ? [...uMatched, ...pMatched] : uMatched;
       bodyEl.innerHTML = `
-        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${uMatched.length})</button>
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid (${pMatched.length})</button>
-          <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${uMatched.length + pMatched.length})</button>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button type="button" class="secondary q-tgt-filter-btn" data-tf="UNPAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'UNPAID' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">Unpaid (${uMatched.length})</button>
+            <button type="button" class="secondary q-tgt-filter-btn" data-tf="PAID" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'PAID' ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;font-weight:700;' : ''}">Paid (${pMatched.length})</button>
+            <button type="button" class="secondary q-tgt-filter-btn" data-tf="ALL" style="padding:4px 9px;font-size:11px;min-height:0;border-radius:999px;${targetFilter === 'ALL' ? 'border-color:rgba(214,190,122,0.65);background:rgba(214,190,122,0.18);color:#dfd09b;font-weight:700;' : ''}">All (${uMatched.length + pMatched.length})</button>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button type="button" id="qTgtCopySummaryBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;">📋 Copy List</button>
+            <button type="button" id="qTgtPdfSummaryBtn" class="secondary" style="padding:4px 9px;font-size:11px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;">📄 Download PDF</button>
+          </div>
         </div>
         ${list.length ? `
           <div style="display:grid;gap:6px;">
@@ -18903,6 +18915,106 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       `;
       bodyEl.querySelectorAll('.q-tgt-filter-btn').forEach((b) => {
         b.addEventListener('click', () => { targetFilter = b.dataset.tf; state._targetDrillFilter = targetFilter; renderTargetBody(); });
+      });
+      bodyEl.querySelector('#qTgtCopySummaryBtn')?.addEventListener('click', async () => {
+        const pctTxt = row.effectiveBomQuota > 0 ? `${((row.collForQuota / row.effectiveBomQuota) * 100).toFixed(1)}%` : '—';
+        const lines = [
+          `${brName.toUpperCase()} — ${targetFilter} ACCOUNTS SUMMARY (${ym})`,
+          `Target: ${fmtCurrency(row.effectiveBomQuota)} | Collected: ${fmtCurrency(row.collForQuota)} (${pctTxt})`,
+          `Unpaid: ${uMatched.length} accts (${fmtCurrency(uMatched.reduce((s, x) => s + x.bal, 0))} rem.) | Paid: ${pMatched.length} accts`,
+          '----------------------------------------',
+          ...list.map((it, idx) => `${idx + 1}. ${it.customer} (${it.acct}) - ${it.isPaid ? `PAID ${fmtWhole(it.paidAmt)}` : `Rem ${fmtWhole(it.bal)} / Due ${fmtWhole(it.dueAmt)}`}${it.contactNo ? ` • ${it.contactNo}` : ''}`),
+        ];
+        try {
+          await navigator.clipboard.writeText(lines.join('\n'));
+          const btn = bodyEl.querySelector('#qTgtCopySummaryBtn');
+          if (btn) { btn.textContent = '✓ Copied'; setTimeout(() => { btn.textContent = '📋 Copy List'; }, 1800); }
+        } catch {}
+      });
+      bodyEl.querySelector('#qTgtPdfSummaryBtn')?.addEventListener('click', () => {
+        const jspdfNs = window.jspdf || window.jspdf?.default;
+        if (!jspdfNs?.jsPDF) return alert('PDF library not loaded yet.');
+        const doc = new jspdfNs.jsPDF({ orientation: 'portrait', unit: 'in', format: [8.5, 11], compress: true });
+        const M = 0.45;
+        const CW = 8.5 - M * 2;
+        const T = (v) => String(v == null ? '' : v).replace(/[\u2013\u2014]/g, '-').replace(/\u20b1/g, 'PHP ').replace(/[^\x20-\x7e]/g, '');
+        const php = (n) => 'PHP ' + Math.round(Number(n) || 0).toLocaleString('en-US');
+        const pctTxt = row.effectiveBomQuota > 0 ? `${((row.collForQuota / row.effectiveBomQuota) * 100).toFixed(1)}%` : '-';
+        let y = 0.55;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(13);
+        doc.setTextColor(15, 23, 42);
+        doc.text(T(`AB GADGETZ - ${brName.toUpperCase()} MONTHLY ACCOUNTS SUMMARY (${ym})`), M, y);
+        y += 0.22;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        doc.setTextColor(71, 85, 105);
+        doc.text(T(`Target Quota: ${php(row.effectiveBomQuota)}  |  Collected (+Rebates): ${php(row.collForQuota)} (${pctTxt})  |  View: ${targetFilter} (${list.length} accts)`), M, y);
+        y += 0.16;
+        doc.text(T(`Unpaid: ${uMatched.length} accts (${php(uMatched.reduce((s, x) => s + x.bal, 0))} remaining)  |  Paid: ${pMatched.length} accts (${php(pMatched.reduce((s, x) => s + x.paidAmt, 0))})`), M, y);
+        y += 0.16;
+        doc.setFontSize(8);
+        doc.text(T('Note: Total collected includes advance/catch-up payments from other accounts. Below are individual accounts for this month.'), M, y);
+        y += 0.22;
+
+        const drawHeader = () => {
+          doc.setFillColor(15, 23, 42);
+          doc.rect(M, y, CW, 0.26, 'F');
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8);
+          doc.setTextColor(255, 255, 255);
+          doc.text('#', M + 0.08, y + 0.17);
+          doc.text('ACCOUNT #', M + 0.35, y + 0.17);
+          doc.text('CUSTOMER NAME', M + 1.45, y + 0.17);
+          doc.text('CONTACT', M + 3.75, y + 0.17);
+          doc.text('DUE', M + 5.25, y + 0.17, { align: 'right' });
+          doc.text('PAID', M + 6.10, y + 0.17, { align: 'right' });
+          doc.text('REMAINING', M + 7.05, y + 0.17, { align: 'right' });
+          doc.text('STATUS', M + CW - 0.06, y + 0.17, { align: 'right' });
+          y += 0.26;
+        };
+        drawHeader();
+
+        list.forEach((it, idx) => {
+          if (y > 10.25) {
+            doc.addPage();
+            y = 0.55;
+            drawHeader();
+          }
+          if (idx % 2 === 1) {
+            doc.setFillColor(248, 250, 252);
+            doc.rect(M, y, CW, 0.23, 'F');
+          }
+          doc.setDrawColor(226, 232, 240);
+          doc.line(M, y + 0.23, M + CW, y + 0.23);
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(7.8);
+          doc.setTextColor(30, 41, 59);
+          doc.text(String(idx + 1), M + 0.08, y + 0.16);
+          doc.text(T(it.acct).slice(0, 15), M + 0.35, y + 0.16);
+          doc.text(T(it.customer).slice(0, 30), M + 1.45, y + 0.16);
+          doc.text(T(it.contactNo || '-').slice(0, 14), M + 3.75, y + 0.16);
+          doc.text(php(it.dueAmt), M + 5.25, y + 0.16, { align: 'right' });
+          doc.text(php(it.paidAmt), M + 6.10, y + 0.16, { align: 'right' });
+          doc.text(it.isPaid ? 'PHP 0' : php(it.bal), M + 7.05, y + 0.16, { align: 'right' });
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(it.isPaid ? 22 : 185, it.isPaid ? 128 : 28, it.isPaid ? 74 : 28);
+          doc.text(it.isPaid ? (it.isRepo ? 'REPO' : 'PAID') : 'UNPAID', M + CW - 0.06, y + 0.16, { align: 'right' });
+          y += 0.23;
+        });
+
+        if (y > 10.2) { doc.addPage(); y = 0.55; }
+        doc.setFillColor(226, 232, 240);
+        doc.rect(M, y, CW, 0.28, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.2);
+        doc.setTextColor(15, 23, 42);
+        doc.text(T(`TOTAL (${list.length} ACCOUNTS)`), M + 0.08, y + 0.19);
+        doc.text(php(list.reduce((s, x) => s + x.dueAmt, 0)), M + 5.25, y + 0.19, { align: 'right' });
+        doc.text(php(list.reduce((s, x) => s + x.paidAmt, 0)), M + 6.10, y + 0.19, { align: 'right' });
+        doc.text(php(list.reduce((s, x) => s + (x.isPaid ? 0 : x.bal), 0)), M + 7.05, y + 0.19, { align: 'right' });
+
+        doc.save(`${brName.toLowerCase().replace(/\s+/g, '-')}-${targetFilter.toLowerCase()}-summary-${ym}.pdf`);
       });
       bindContactActionListeners(bodyEl, renderTargetBody);
       bodyEl.querySelectorAll('.q-tgt-fulfill-btn').forEach((btn) => {
