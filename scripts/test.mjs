@@ -1711,8 +1711,9 @@ assert(
   appJs.includes('qTgtPdfSummaryBtn') &&
   fs.readFileSync(path.join(rootDir, 'public/scan.html'), 'utf8').includes('Real-Time Sync Failed (No Internet)') &&
   appJs.includes('Hold Equal (Coll. Missed)') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v92'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Web AB Target Recon + Cleanliness Gate + Strict Online /scan/ PWA + Month-Only Target Drill PDF + Collection-Gated Release Target & SW v92 wired end-to-end'
+  appJs.includes('byDedup') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v93'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Web AB Target Recon + Cleanliness Gate + Strict Online /scan/ PWA + Month-Only Target Drill PDF + Collection-Gated Release Target + Dedup Stock Audit & SW v93 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

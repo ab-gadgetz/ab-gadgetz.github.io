@@ -13157,7 +13157,7 @@ function getStockDeductionAuditRows(movements, opts = {}) {
   const start = document.getElementById('actStart')?.value || '';
   const end = document.getElementById('actEnd')?.value || '';
 
-  const rows = [];
+  const byDedup = new Map();
   for (const m of movements || []) {
     const dq = Number(m?.delta_qty) || 0;
     if (dq >= 0) continue;
@@ -13183,16 +13183,16 @@ function getStockDeductionAuditRows(movements, opts = {}) {
     const key = String(m.id || `${m.branch_id}::${m.product_id}::${dt}::${kind}::${Math.abs(dq)}`);
     const audit = audits[key] || null;
     const reviewStatus = audit?.status || 'PENDING';
-    if (statusFilter !== 'ALL' && reviewStatus !== statusFilter) continue;
-
     const qtyOut = Math.abs(dq);
-    rows.push({
+    const prodName = m.product_name || m.model || '';
+    const dedupKey = `${m.branch_id || ''}::${dt}::${kind}::${qtyOut}::${String(prodName).trim().toUpperCase()}::${String(m.ref_no || '').trim()}`;
+    const cand = {
       key,
       date: dt,
       branchId: m.branch_id || '',
       branchName: m.branch_name || m.branch_id || '',
       kind,
-      productName: m.product_name || m.model || '',
+      productName: prodName,
       sku: m.sku || '',
       productType: pType,
       srp,
@@ -13203,8 +13203,22 @@ function getStockDeductionAuditRows(movements, opts = {}) {
       remarks: m.remarks || '',
       reviewStatus,
       ownerNote: audit?.note || '',
-    });
+    };
+    const prev = byDedup.get(dedupKey);
+    if (!prev) {
+      byDedup.set(dedupKey, cand);
+    } else {
+      const score = (x) => (x.sku ? 2 : 0) + (x.remarks ? 2 : 0) + (x.reviewStatus !== 'PENDING' ? 4 : 0);
+      if (score(cand) > score(prev)) {
+        if (cand.reviewStatus === 'PENDING' && prev.reviewStatus !== 'PENDING') {
+          cand.reviewStatus = prev.reviewStatus;
+          cand.ownerNote = prev.ownerNote;
+        }
+        byDedup.set(dedupKey, cand);
+      }
+    }
   }
+  const rows = [...byDedup.values()].filter((r) => statusFilter === 'ALL' || r.reviewStatus === statusFilter);
   return rows.sort((a, b) => b.date.localeCompare(a.date) || b.totalValue - a.totalValue);
 }
 
@@ -16016,7 +16030,7 @@ function computeBranchCleanlinessReport(branchId, ym) {
   const openFindings = (state.followupsData?.auditFindings || []).filter((f) => f.status !== 'RESOLVED' && (!f.branchId || f.branchId === branchId));
   const auditMovements = ghBundleCache?.allMovements || state.activity?.allMovements || [];
   const unapprovedStockOuts = (auditMovements.length && typeof getStockDeductionAuditRows === 'function')
-    ? getStockDeductionAuditRows(auditMovements, { risk: 'HIGH_VALUE', status: 'PENDING', allDates: true }).filter((r) => r.branch_id === branchId)
+    ? getStockDeductionAuditRows(auditMovements, { risk: 'HIGH_VALUE', status: 'PENDING', allDates: true }).filter((r) => r.branchId === branchId)
     : [];
   const passAudit = openFindings.length === 0 && unapprovedStockOuts.length === 0;
 
