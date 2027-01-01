@@ -14841,17 +14841,32 @@ function computeAutoSuggestReleases(branchId, ym, ciCount, data) {
   }
   const recent = Object.entries(byMo).sort((x, y) => y[0].localeCompare(x[0])).slice(0, 6);
   const avg = recent.length ? recent.reduce((s, x) => s + x[1], 0) / recent.length : ci * 25;
+
+  // Anchor to previous month's saved target & actual releases so targets don't drop below prior month
+  const prevMonths = Object.keys(data?.quotas?.months || {}).filter((m) => m < ym).sort((a, b) => b.localeCompare(a));
+  let prevMin = 0;
+  let prevMax = 0;
+  for (const pm of prevMonths) {
+    const pt = data?.quotas?.months?.[pm]?.[branchId];
+    if (Number(pt?.minRelease) > 0) {
+      prevMin = Number(pt.minRelease) || 0;
+      prevMax = Number(pt.maxRelease) || 0;
+      break;
+    }
+  }
+  const prevAct = recent.length ? recent[0][1] : 0;
+
   let phoneStock = 0;
   for (const it of state.inventory?.items || []) {
     if (it.product_type === 'Accessories') continue;
     phoneStock += Number(it.byBranch?.[branchId]?.qtyAvailable) || 0;
   }
-  let sugMin = Math.max(10, Math.min(ci * 30, Math.round(avg)));
-  let sugMax = Math.max(sugMin + 4, Math.min(ci * 34, Math.round(avg * 1.12)));
-  if (phoneStock > 0) {
-    sugMin = Math.min(sugMin, phoneStock);
-    sugMax = Math.max(sugMin, Math.min(sugMax, phoneStock));
-  }
+
+  // Base Min: never drop below previous month's Min target, and reflect recent pace (blended with prev actual)
+  const paceEst = Math.round(prevAct > 0 ? Math.max(avg, (avg + prevAct) / 2) : avg);
+  let sugMin = Math.max(10, prevMin, Math.min(ci * 34, paceEst));
+  const minGap = Math.max(4, Math.round(sugMin * 0.12));
+  let sugMax = Math.max(sugMin + minGap, prevMax > sugMin ? prevMax : 0, Math.round(sugMin * 1.12));
   return { sugMin, sugMax, avg: Math.round(avg), monthsUsed: recent.length, phoneStock };
 }
 
