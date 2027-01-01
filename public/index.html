@@ -219,7 +219,6 @@
         <button type="button" class="tab" data-tab="quotas">TARGET &amp; QUOTA</button>
         <button type="button" class="tab" data-tab="finance">BALANCE SHEET</button>
         <button type="button" class="tab" data-tab="birBooks">🧾 BIR BOOKS &amp; TAX</button>
-        <button type="button" class="tab" data-tab="websiteStock">WEBSITE STOCK</button>
         <button type="button" class="tab" data-tab="catalogs">CUSTOMER CATALOGS</button>
         <button type="button" class="tab" data-tab="activity">ACTIVITY LOG</button>
         <button type="button" class="tab" data-tab="staffPins">STAFF PINS</button>
@@ -2000,13 +1999,7 @@
               <tbody></tbody>
             </table>
           </div>
-          <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <button type="button" id="downloadFullBackupBtn" class="secondary" style="border-color:var(--gold);color:var(--gold-bright);font-weight:700;">💾 Download Full Off-Web-AB Backup (.json)</button>
-            <button type="button" id="linkBackupFolderBtn" class="secondary" style="border-color:#60a5fa;color:#93c5fd;font-weight:700;" title="Select a local PC or OneDrive folder to auto-save backups every 5 minutes">📁 Link Auto-Backup Folder (PC/OneDrive)</button>
-            <button type="button" id="unlinkBackupFolderBtn" class="secondary hidden" style="padding:5px 9px;font-size:11px;" title="Disconnect auto-backup folder">✕ Unlink</button>
-            <span id="backupDownloadMsg" class="small muted"></span>
-            <span id="backupFolderStatus" class="small muted" style="width:100%;"></span>
-          </div>
+          <p class="muted small" style="margin-top:10px;">Off-Web-AB Backup controls have been moved to <strong>STAFF PINS</strong>.</p>
         </div>
 
         <div class="sub-panel">
@@ -2266,6 +2259,18 @@
           <button type="button" class="secondary publish-github-btn" style="border-color:var(--gold);color:var(--gold-bright);" title="Send updated Staff PINs to your online Staff Portal (/staff/)">☁️ Sync PINs to Online Staff Portal</button>
         </div>
         <div id="staffPinsMsg" class="status-msg" style="margin-top:10px;"></div>
+      </div>
+
+      <div class="sub-panel" style="margin-top:12px;">
+        <h3 style="margin:0 0 4px;font-size:14px;color:var(--gold-bright);">💾 Off-Web-AB Full Business Backup</h3>
+        <p class="muted small" style="margin:0 0 10px;">Download a full off-Web-AB JSON snapshot or link a PC/OneDrive folder to auto-save backups every 5 minutes while Admin is open.</p>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="button" id="downloadFullBackupBtn" class="secondary" style="border-color:var(--gold);color:var(--gold-bright);font-weight:700;">💾 Download Full Off-Web-AB Backup (.json)</button>
+          <button type="button" id="linkBackupFolderBtn" class="secondary" style="border-color:#60a5fa;color:#93c5fd;font-weight:700;" title="Select a local PC or OneDrive folder to auto-save backups every 5 minutes">📁 Link Auto-Backup Folder (PC/OneDrive)</button>
+          <button type="button" id="unlinkBackupFolderBtn" class="secondary hidden" style="padding:5px 9px;font-size:11px;" title="Disconnect auto-backup folder">✕ Unlink</button>
+          <span id="backupDownloadMsg" class="small muted"></span>
+          <span id="backupFolderStatus" class="small muted" style="width:100%;"></span>
+        </div>
       </div>
     </section>
 
@@ -3765,8 +3770,8 @@
     </div>
   </div>
 
-  <script src="/math-core.js?v=95"></script>
-  <script src="/app.js?v=95"></script>
+  <script src="/math-core.js?v=96"></script>
+  <script src="/app.js?v=96"></script>
   <script defer src="/qr-inventory.js"></script>
 </body>
 </html>

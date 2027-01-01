@@ -27485,7 +27485,7 @@ function applyRolePermissions() {
         ? ['quotas', 'catalogs']
         : role === 'AUDITOR'
           ? ['quotas']
-          : ['inventory', 'sales', 'cashflow', 'activity', 'finance', 'birBooks', 'receivables', 'quotas', 'catalogs', 'websiteStock', 'staffPins'];
+          : ['inventory', 'sales', 'cashflow', 'activity', 'finance', 'birBooks', 'receivables', 'quotas', 'catalogs', 'staffPins'];
 
   if (role === 'CASHIER' || role === 'ADMIN') {
     syncCashierStockSwapShortcutBtn();

@@ -1714,8 +1714,9 @@ assert(
   appJs.includes('byDedup') &&
   indexHtml.includes('data-tab="sales">INCOME STATEMENT</button>') &&
   indexHtml.includes('data-tab="finance">BALANCE SHEET</button>') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v95'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Web AB Target Recon + Cleanliness Gate + Strict Online /scan/ PWA + Month-Only Target Drill PDF + Collection-Gated Release Target + Dedup Stock Audit + Income Statement & Balance Sheet Tabs + SW v95 wired end-to-end'
+  !indexHtml.includes('data-tab="websiteStock"') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v96'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Web AB Target Recon + Cleanliness Gate + Strict Online /scan/ PWA + Month-Only Target Drill PDF + Collection-Gated Release Target + Dedup Stock Audit + Income Statement & Balance Sheet Tabs + Backup in Staff Pins & SW v96 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');
