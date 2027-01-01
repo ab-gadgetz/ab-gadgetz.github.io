@@ -14842,19 +14842,40 @@ function computeAutoSuggestReleases(branchId, ym, ciCount, data) {
   const recent = Object.entries(byMo).sort((x, y) => y[0].localeCompare(x[0])).slice(0, 6);
   const avg = recent.length ? recent.reduce((s, x) => s + x[1], 0) / recent.length : ci * 25;
 
-  // Anchor to previous month's saved target & actual releases so targets don't drop below prior month
+  // Find previous month's saved target, CI count & whether Collection Quota was hit
   const prevMonths = Object.keys(data?.quotas?.months || {}).filter((m) => m < ym).sort((a, b) => b.localeCompare(a));
+  let prevYm = '';
   let prevMin = 0;
   let prevMax = 0;
+  let prevCi = ci;
+  let prevBomQuota = 0;
   for (const pm of prevMonths) {
     const pt = data?.quotas?.months?.[pm]?.[branchId];
     if (Number(pt?.minRelease) > 0) {
+      prevYm = pm;
       prevMin = Number(pt.minRelease) || 0;
       prevMax = Number(pt.maxRelease) || 0;
+      prevCi = Math.max(1, parseInt(pt.ciCount, 10) || ci);
+      prevBomQuota = Number(pt.bomQuota) || 0;
       break;
     }
   }
   const prevAct = recent.length ? recent[0][1] : 0;
+
+  // Determine prevHitQuota without calling computeBranchMonthlyQuotaReport (avoids recursion)
+  let prevHitQuota = true;
+  if (prevYm) {
+    const archived = typeof getQuotaFinalHistoryMap === 'function' ? getQuotaFinalHistoryMap()[`${prevYm}::${branchId}`] : null;
+    if (archived && Number(archived.effectiveBomQuota) > 0) {
+      prevHitQuota = Number(archived.collForQuota || 0) >= Number(archived.effectiveBomQuota);
+    } else if (prevBomQuota > 0) {
+      const prevPays = (data?.payments || []).filter((p) => p.branch_id === branchId && String(p.payment_date || '').slice(0, 7) === prevYm);
+      const rebMapP = typeof buildRebateMap === 'function' ? buildRebateMap(prevPays) : new Map();
+      let prevColl = 0;
+      for (const p of prevPays) prevColl += (Number(p.amount) || 0) + (rebMapP.get(p) || 0);
+      prevHitQuota = prevColl >= prevBomQuota * 0.96; // allow small repo deduction margin if not archived
+    }
+  }
 
   let phoneStock = 0;
   for (const it of state.inventory?.items || []) {
@@ -14862,12 +14883,26 @@ function computeAutoSuggestReleases(branchId, ym, ciCount, data) {
     phoneStock += Number(it.byBranch?.[branchId]?.qtyAvailable) || 0;
   }
 
-  // Base Min: never drop below previous month's Min target, and reflect recent pace (blended with prev actual)
-  const paceEst = Math.round(prevAct > 0 ? Math.max(avg, (avg + prevAct) / 2) : avg);
-  let sugMin = Math.max(10, prevMin, Math.min(ci * 34, paceEst));
-  const minGap = Math.max(4, Math.round(sugMin * 0.12));
-  let sugMax = Math.max(sugMin + minGap, prevMax > sugMin ? prevMax : 0, Math.round(sugMin * 1.12));
-  return { sugMin, sugMax, avg: Math.round(avg), monthsUsed: recent.length, phoneStock };
+  // Scale proportionally if CI headcount dropped; hold equal if Collection Quota missed, else allow growth
+  const ciScale = ci < prevCi ? (ci / prevCi) : 1;
+  const scaledPrevMin = Math.round(prevMin * ciScale);
+  const scaledPrevMax = Math.round(prevMax * ciScale);
+
+  let sugMin = 10;
+  let sugMax = 14;
+  if (scaledPrevMin > 0 && !prevHitQuota) {
+    sugMin = Math.max(10, scaledPrevMin);
+    const minGap = Math.max(4, Math.round(sugMin * 0.12));
+    sugMax = Math.max(sugMin + minGap, scaledPrevMax);
+  } else {
+    const paceEst = Math.round(prevAct > 0 ? Math.max(avg, (avg + prevAct) / 2) : avg);
+    const growthFloor = scaledPrevMin > 0 && prevHitQuota ? Math.round(scaledPrevMin * 1.06) : scaledPrevMin;
+    sugMin = Math.max(10, scaledPrevMin, growthFloor, Math.min(ci * 34, paceEst));
+    const minGap = Math.max(4, Math.round(sugMin * 0.12));
+    sugMax = Math.max(sugMin + minGap, scaledPrevMax, Math.round(sugMin * 1.12));
+  }
+  const modeLabel = (scaledPrevMin > 0 && !prevHitQuota) ? 'Hold Equal (Coll. Missed)' : 'Growth (+5–10%)';
+  return { sugMin, sugMax, avg: Math.round(avg), monthsUsed: recent.length, phoneStock, prevHitQuota, modeLabel };
 }
 
 const QUOTA_STAFF_MIN_MONTH = '2026-11';
