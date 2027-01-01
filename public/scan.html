@@ -334,34 +334,75 @@
       });
 
       async function fetchState(key) {
-        const res = await fetch(`${WORKER_URL}/api/state/${encodeURIComponent(key)}`, { cache: 'no-store' });
-        if (!res.ok) return null;
-        return res.json();
+        if (!navigator.onLine) throw new Error('No internet connection.');
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 8000);
+        try {
+          const res = await fetch(`${WORKER_URL}/api/state/${encodeURIComponent(key)}?_=${Date.now()}`, { cache: 'no-store', signal: ctrl.signal });
+          if (!res.ok) throw new Error(`Cloud read failed (HTTP ${res.status})`);
+          return await res.json();
+        } finally {
+          clearTimeout(tid);
+        }
       }
       async function putState(key, val) {
-        const res = await fetch(`${WORKER_URL}/api/state/${encodeURIComponent(key)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(val),
-        });
-        return res.ok;
+        if (!navigator.onLine) throw new Error('No internet connection.');
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 8000);
+        try {
+          const res = await fetch(`${WORKER_URL}/api/state/${encodeURIComponent(key)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(val),
+            signal: ctrl.signal,
+          });
+          if (!res.ok) throw new Error(`Cloud save failed (HTTP ${res.status})`);
+          return true;
+        } finally {
+          clearTimeout(tid);
+        }
       }
 
+      function failBeep() {
+        try {
+          const ctx = new (window.AudioContext || window.webkitAudioContext)();
+          const osc = ctx.createOscillator();
+          osc.type = 'sawtooth';
+          osc.frequency.value = 220;
+          osc.connect(ctx.destination);
+          osc.start();
+          setTimeout(() => { osc.stop(); ctx.close(); }, 220);
+        } catch {}
+      }
+
+      window.addEventListener('offline', () => {
+        cloudPill.textContent = '🔴 OFFLINE — NO INTERNET';
+        cloudPill.classList.remove('ok');
+        showFeedback(false, '<strong>❌ No Internet Connection</strong><br/>Real-time internet is required. Scans will fail until back online.');
+      });
+      window.addEventListener('online', () => { syncCloud(); });
+
       async function syncCloud() {
+        if (!navigator.onLine) {
+          cloudPill.textContent = '🔴 OFFLINE — NO INTERNET';
+          cloudPill.classList.remove('ok');
+          return;
+        }
         cloudPill.textContent = 'Syncing...';
         cloudPill.classList.remove('ok');
         try {
           const [sr, ur] = await Promise.all([
-            fetchState('qr_sticker_registry').catch(() => null),
-            fetchState('qr_unit_imei_registry').catch(() => null),
+            fetchState('qr_sticker_registry'),
+            fetchState('qr_unit_imei_registry'),
           ]);
           if (sr && sr.entries) stickerReg = sr;
           if (ur && ur.entries) unitReg = ur;
-          cloudPill.textContent = '● Cloud Ready';
+          cloudPill.textContent = '● Live Real-Time';
           cloudPill.classList.add('ok');
           renderStats();
-        } catch {
-          cloudPill.textContent = 'Offline';
+        } catch (err) {
+          cloudPill.textContent = '🔴 OFFLINE / ERROR';
+          showFeedback(false, `<strong>❌ Internet / Cloud Error</strong><br/>${err?.message || 'Cannot reach cloud server.'}`);
         }
       }
 
@@ -398,17 +439,23 @@
       async function handleDecodedQr(raw) {
         const qr = window.ABQrInventory;
         if (!qr) return;
+        if (!navigator.onLine) {
+          failBeep();
+          showFeedback(false, '<strong>❌ Scan Failed — No Internet</strong><br/>Connect to the internet and scan again.');
+          return;
+        }
         const parsed = qr.parseQrPayload(raw);
         if (!parsed || parsed.kind === 'unknown') {
+          failBeep();
           showFeedback(false, `<strong>Unrecognized QR</strong><br/><code>${String(raw).slice(0, 60)}</code>`);
           return;
         }
         const sec = await qr.verifyQrSecurity(parsed, stickerReg);
         if (!sec.ok) {
+          failBeep();
           showFeedback(false, `<strong>Security Check Failed</strong><br/>${sec.reason || 'Invalid or voided QR sticker.'}`);
           return;
         }
-        beep();
         const unitKey = qr.buildUnitRegistryKey(parsed);
         const rec = (unitReg.entries && unitReg.entries[unitKey]) || {};
         const detectedBid = parsed.branchId || rec.branchId || '';
@@ -420,53 +467,78 @@
         const label = rec.model || parsed.productId || parsed.accountNo || unitKey || raw.slice(0, 24);
         const staff = staffInp.value.trim() || 'Store Staff';
 
-        if (mode === 'warranty') {
-          const sup = rec.supplier || 'Not tagged';
-          const imei = rec.imei || 'Not bound';
-          const status = rec.status || 'ON_HAND';
-          showFeedback(true, `
-            <strong>🔎 Warranty &amp; Unit Lookup</strong><br/>
-            Unit: <strong>${label}</strong> (${brName})<br/>
-            IMEI: <strong>${imei}</strong> • Supplier: <strong>${sup}</strong><br/>
-            Status: <strong>${status}</strong>${rec.soldDate ? ` (Sold ${rec.soldDate})` : ''}
-          `);
-        } else if (mode === 'sell') {
-          const res = qr.markUnitRegistrySold(unitReg, {
-            unitKey,
-            parsed,
-            soldBy: staff,
-            soldDate: new Date().toISOString().slice(0, 10),
-          });
-          if (!res.ok) {
-            showFeedback(false, `<strong>Scan-to-Sell Error</strong><br/>${res.reason}`);
-            return;
+        try {
+          if (mode === 'warranty') {
+            const liveUr = await fetchState('qr_unit_imei_registry');
+            if (liveUr && liveUr.entries) unitReg = liveUr;
+            const liveRec = (unitReg.entries && unitReg.entries[unitKey]) || rec;
+            const sup = liveRec.supplier || 'Not tagged';
+            const imei = liveRec.imei || 'Not bound';
+            const status = liveRec.status || 'ON_HAND';
+            beep();
+            showFeedback(true, `
+              <strong>🔎 Warranty &amp; Unit Lookup (Live)</strong><br/>
+              Unit: <strong>${label}</strong> (${brName})<br/>
+              IMEI: <strong>${imei}</strong> • Supplier: <strong>${sup}</strong><br/>
+              Status: <strong>${status}</strong>${liveRec.soldDate ? ` (Sold ${liveRec.soldDate})` : ''}
+            `);
+          } else if (mode === 'sell') {
+            const liveUr = await fetchState('qr_unit_imei_registry');
+            if (liveUr && liveUr.entries) unitReg = liveUr;
+            const res = qr.markUnitRegistrySold(unitReg, {
+              unitKey,
+              parsed,
+              soldBy: staff,
+              soldDate: new Date().toISOString().slice(0, 10),
+            });
+            if (!res.ok) {
+              failBeep();
+              showFeedback(false, `<strong>Scan-to-Sell Error</strong><br/>${res.reason}`);
+              return;
+            }
+            await putState('qr_unit_imei_registry', res.registry);
+            unitReg = res.registry;
+            soldCount++;
+            beep();
+            showFeedback(true, `
+              <strong>💸 Marked SOLD &amp; Synced Live</strong><br/>
+              Unit: <strong>${label}</strong> (${brName})<br/>
+              IMEI: <strong>${rec.imei || 'Unbound'}</strong> • Staff: ${staff}
+            `);
+          } else {
+            let curSession = null;
+            try { curSession = await fetchState('qr_scan_session'); } catch (e) {
+              if (!String(e?.message || '').includes('404')) throw e;
+            }
+            if (!curSession || typeof curSession !== 'object') {
+              curSession = {
+                sessionId: `S${Date.now()}`,
+                startedAt: new Date().toISOString(),
+                verifiedRepos: {},
+                verifiedDeps: {},
+                verifiedUnits: {},
+                shelfCounts: {},
+              };
+            }
+            if (parsed.kind === 'repo' && parsed.repoKey) curSession.verifiedRepos[parsed.repoKey] = { at: new Date().toISOString(), by: staff, branchId: detectedBid };
+            else if (parsed.kind === 'deposited' && parsed.depKey) curSession.verifiedDeps[parsed.depKey] = { at: new Date().toISOString(), by: staff, branchId: detectedBid };
+            else if (unitKey) curSession.verifiedUnits[unitKey] = { at: new Date().toISOString(), by: staff, branchId: detectedBid };
+            await putState('qr_scan_session', curSession);
+            beep();
+            showFeedback(true, `
+              <strong>✅ Counted &amp; Synced Live</strong><br/>
+              Unit: <strong>${label}</strong> (${brName})<br/>
+              Key: <code>${unitKey || parsed.repoKey || parsed.depKey}</code>
+            `);
           }
-          unitReg = res.registry;
-          soldCount++;
-          await putState('qr_unit_imei_registry', unitReg).catch(() => {});
-          showFeedback(true, `
-            <strong>💸 Marked SOLD &amp; Synced</strong><br/>
-            Unit: <strong>${label}</strong> (${brName})<br/>
-            IMEI: <strong>${rec.imei || 'Unbound'}</strong> • Staff: ${staff}
-          `);
-        } else {
-          const curSession = (await fetchState('qr_scan_session').catch(() => null)) || {
-            sessionId: `S${Date.now()}`,
-            startedAt: new Date().toISOString(),
-            verifiedRepos: {},
-            verifiedDeps: {},
-            verifiedUnits: {},
-            shelfCounts: {},
-          };
-          if (parsed.kind === 'repo' && parsed.repoKey) curSession.verifiedRepos[parsed.repoKey] = { at: new Date().toISOString(), by: staff, branchId: detectedBid };
-          else if (parsed.kind === 'deposited' && parsed.depKey) curSession.verifiedDeps[parsed.depKey] = { at: new Date().toISOString(), by: staff, branchId: detectedBid };
-          else if (unitKey) curSession.verifiedUnits[unitKey] = { at: new Date().toISOString(), by: staff, branchId: detectedBid };
-          await putState('qr_scan_session', curSession).catch(() => {});
-          showFeedback(true, `
-            <strong>✅ Counted &amp; Pushed to Portal</strong><br/>
-            Unit: <strong>${label}</strong> (${brName})<br/>
-            Key: <code>${unitKey || parsed.repoKey || parsed.depKey}</code>
-          `);
+          cloudPill.textContent = '● Live Real-Time';
+          cloudPill.classList.add('ok');
+        } catch (err) {
+          failBeep();
+          cloudPill.textContent = '🔴 SYNC FAILED';
+          cloudPill.classList.remove('ok');
+          showFeedback(false, `<strong>❌ Real-Time Sync Failed (No Internet)</strong><br/>Scan was <strong>NOT</strong> saved: ${err?.message || 'Network error'}.`);
+          return;
         }
 
         scanLogs.unshift({ mode, branchId: detectedBid, label, at: new Date().toISOString() });
@@ -490,14 +562,20 @@
 
       async function savePendingImei(imeiVal) {
         if (!pendingImeiAttach || !window.ABQrInventory) return;
+        if (!navigator.onLine) {
+          failBeep();
+          showFeedback(false, '<strong>❌ Save Failed — No Internet</strong><br/>Connect to the internet and try again.');
+          return;
+        }
         const cleanImei = String(imeiVal || '').trim();
         if (cleanImei.length < 5) {
+          failBeep();
           showFeedback(false, 'Enter or scan a valid IMEI / Serial number (at least 5 characters).');
           return;
         }
         const { unitKey, parsed, branchId, brName, label, staff } = pendingImeiAttach;
         const supplier = document.getElementById('attachSupplierSel')?.value || 'AB Main';
-        unitReg = window.ABQrInventory.upsertUnitImeiRecord(unitReg, {
+        const nextReg = window.ABQrInventory.upsertUnitImeiRecord(unitReg, {
           unitKey,
           kind: 'unit',
           branchId,
@@ -510,13 +588,19 @@
           boundBy: staff,
           boundAt: new Date().toISOString(),
         });
-        pendingImeiAttach = null;
-        document.getElementById('imeiAttachBox')?.classList.add('hidden');
-        camStateTxt.textContent = 'Camera active — aim at QR sticker';
-        await putState('qr_unit_imei_registry', unitReg).catch(() => {});
-        beep();
-        showFeedback(true, `<strong>✅ IMEI Attached &amp; Synced!</strong><br/>Unit: <strong>${label}</strong> (${brName})<br/>IMEI: <strong>${cleanImei}</strong> • Supplier: <strong>${supplier}</strong>`);
-        renderStats();
+        try {
+          await putState('qr_unit_imei_registry', nextReg);
+          unitReg = nextReg;
+          pendingImeiAttach = null;
+          document.getElementById('imeiAttachBox')?.classList.add('hidden');
+          camStateTxt.textContent = 'Camera active — aim at QR sticker';
+          beep();
+          showFeedback(true, `<strong>✅ IMEI Attached &amp; Synced Live!</strong><br/>Unit: <strong>${label}</strong> (${brName})<br/>IMEI: <strong>${cleanImei}</strong> • Supplier: <strong>${supplier}</strong>`);
+          renderStats();
+        } catch (err) {
+          failBeep();
+          showFeedback(false, `<strong>❌ IMEI Sync Failed (No Internet)</strong><br/>Not saved: ${err?.message || 'Network error'}`);
+        }
       }
 
       document.getElementById('attachSaveBtn')?.addEventListener('click', () => {
