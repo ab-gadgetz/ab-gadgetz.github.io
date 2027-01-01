@@ -21765,7 +21765,7 @@ function renderCashFlow() {
   const box1Label = box1Date === todayStr ? "Today's Cash Flow" : `Daily Cash Flow (${box1Date})`;
   const box2Start = isSingleDay ? monthStart : start;
   const box2End = isSingleDay ? monthEnd : end;
-  const box2Period = isSingleDay ? monthYm : '';
+  const box2Period = isSingleDay ? monthYm : `${box2Start}..${box2End}`;
   const box2Title = isSingleDay ? `WHOLE MONTH NET CASH FLOW (${box2Start} → ${box2End})` : `RANGE NET CASH FLOW (${box2Start} → ${box2End})`;
   const box2Label = isSingleDay ? `Whole Month Cash Flow (${monthYm})` : 'Range Cash Flow';
   const branchFilter = document.getElementById('globalBranch')?.value || 'ALL';
@@ -22021,13 +22021,16 @@ function openCashFlowDrilldown(branchId, periodFilter, label) {
   const bNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio', ALL: 'All Branches' };
   const exactDate = /^\d{4}-\d{2}-\d{2}$/.test(periodFilter) ? periodFilter : '';
   const exactMonth = !exactDate && /^\d{4}-\d{2}$/.test(periodFilter) ? periodFilter : '';
+  const rangeMatch = !exactDate && !exactMonth ? String(periodFilter || '').match(/^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/) : null;
+  const rStart = rangeMatch ? rangeMatch[1] : start;
+  const rEnd = rangeMatch ? rangeMatch[2] : end;
 
   const rows = buildCashFlowEntries()
     .filter((e) => {
       if (branchId !== 'ALL' && e.branchId !== branchId) return false;
       if (exactDate) return e.date === exactDate;
       if (exactMonth) return e.date.startsWith(exactMonth);
-      return e.date >= start && e.date <= end;
+      return e.date >= rStart && e.date <= rEnd;
     })
     .sort((a, b) => b.date.localeCompare(a.date));
 
@@ -22040,7 +22043,11 @@ function openCashFlowDrilldown(branchId, periodFilter, label) {
   const kindLabels = { cash_sale: 'Cash Sale', downpayment: 'Downpayment', collection: 'Installment Coll.', online_out: 'Online (Not Cash)', expense: 'Op. Expense', stock: 'Stock Paid' };
 
   document.getElementById('salesDrilldownTitle').textContent = `${label} — ${bNames[branchId] || branchId}`;
-  document.getElementById('salesDrilldownSub').textContent = periodFilter ? `Period: ${periodFilter}` : `Period: ${start} → ${end}`;
+  document.getElementById('salesDrilldownSub').textContent = exactDate
+    ? `Period: ${exactDate}`
+    : exactMonth
+      ? `Period: ${exactMonth}`
+      : `Period: ${rStart} → ${rEnd}`;
   const formulaEl = document.getElementById('salesDrilldownFormula');
   const thead = document.querySelector('#salesDrilldownTable thead');
   const tbody = document.querySelector('#salesDrilldownTable tbody');
@@ -26138,6 +26145,71 @@ async function downloadFinancialPdf(sourceTab = 'finance') {
     const doc = new jspdfNs.jsPDF({ orientation: 'portrait', unit: 'in', format: [8.5, 13], compress: true });
     const margin = 24 / 72;
     const fmtPhp = (n) => `PHP ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+    if (sourceTab === 'cashflow') {
+      const cfEntries = buildCashFlowEntries().filter((e) => e.date >= rep.start && e.date <= rep.end && (!rep.branchFilter || e.branchId === rep.branchFilter));
+      const mkB = () => ({ cashSale: 0, downpayment: 0, collection: 0, cashIn: 0, online: 0, expense: 0, stock: 0, cashOut: 0, net: 0 });
+      const byBr = { 'br-molave': mkB(), 'br-tambulig': mkB(), 'br-bonifacio': mkB(), ALL: mkB() };
+      const addE = (b, e) => {
+        if (e.kind === 'cash_sale') { b.cashSale += e.amount; b.cashIn += e.amount; }
+        else if (e.kind === 'downpayment') { b.downpayment += e.amount; b.cashIn += e.amount; }
+        else if (e.kind === 'collection') { b.collection += e.amount; b.cashIn += e.amount; }
+        else if (e.kind === 'online_out') { b.online += e.amount; }
+        else if (e.kind === 'expense') { b.expense += e.amount; b.cashOut += e.amount; }
+        else if (e.kind === 'stock') { b.stock += e.amount; b.cashOut += e.amount; }
+        b.net = b.cashIn - b.online - b.cashOut;
+      };
+      for (const e of cfEntries) {
+        if (byBr[e.branchId]) addE(byBr[e.branchId], e);
+        addE(byBr.ALL, e);
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(13);
+      doc.setTextColor(27, 25, 19);
+      doc.text(`AB Gadgetz (${rep.branchLabel}) — Cash Flow Report`, margin, 32 / 72);
+      doc.setFontSize(8.5);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(79, 73, 58);
+      doc.text(`Period: ${rep.start} to ${rep.end} (${rep.cfDailyRows.length} days) • Generated: ${todayStr} • Cash Money Only`, margin, 48 / 72);
+
+      const brCols = rep.branchFilter ? [[rep.branchFilter, rep.branchLabel]] : [['br-molave', 'Molave'], ['br-tambulig', 'Tambulig'], ['br-bonifacio', 'Bonifacio'], ['ALL', 'Total All']];
+      const brObjs = brCols.map(([k]) => byBr[k] || mkB());
+      doc.autoTable({
+        startY: 58 / 72,
+        margin: { left: margin, right: margin },
+        head: [['Cash Flow Category', ...brCols.map(([, nm]) => nm)]],
+        body: [
+          ['Cash Sales', ...brObjs.map((c) => fmtPhp(c.cashSale))],
+          ['Installment Downpayments', ...brObjs.map((c) => fmtPhp(c.downpayment))],
+          ['Installment Collections (incl. Penalties)', ...brObjs.map((c) => fmtPhp(c.collection))],
+          ['Total Cash Inflow', ...brObjs.map((c) => fmtPhp(c.cashIn))],
+          ['Less: Online Payments (Not Cash)', ...brObjs.map((c) => fmtPhp(-c.online))],
+          ['Less: Operating Expenses', ...brObjs.map((c) => fmtPhp(-c.expense))],
+          ['Less: Stock Paid / Deliveries', ...brObjs.map((c) => fmtPhp(-c.stock))],
+          ['NET CASH FLOW (CASH MONEY ONLY)', ...brObjs.map((c) => fmtPhp(c.net))],
+        ],
+        theme: 'grid',
+        styles: { font: 'helvetica', fontSize: 8, cellPadding: 3 / 72, textColor: [27, 25, 19] },
+        headStyles: { fillColor: [27, 25, 19], textColor: [246, 211, 75], fontStyle: 'bold' },
+      });
+
+      const y2 = (doc.lastAutoTable?.finalY || 3) + 12 / 72;
+      doc.autoTable({
+        startY: y2,
+        margin: { left: margin, right: margin },
+        head: [['Date', 'Cash Sales', 'Downpmts', 'Collections', 'Total In', 'Online', 'OpEx', 'Stock', 'Net Cash']],
+        body: rep.cfDailyRows.map(([dt, b]) => [
+          dt, fmtPhp(b.cashSale), fmtPhp(b.downpayment), fmtPhp(b.collection), fmtPhp(b.cashIn), fmtPhp(b.online), fmtPhp(b.expense), fmtPhp(b.stock), fmtPhp(b.net),
+        ]),
+        theme: 'grid',
+        styles: { font: 'helvetica', fontSize: 7.2, cellPadding: 2.3 / 72, textColor: [27, 25, 19] },
+        headStyles: { fillColor: [27, 25, 19], textColor: [246, 211, 75], fontStyle: 'bold' },
+      });
+
+      doc.save(`AB_Gadgetz_Cash_Flow_${rep.start}_to_${rep.end}.pdf`);
+      return;
+    }
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(13);
