@@ -21585,9 +21585,16 @@ function initCashFlowDateInputs() {
 async function loadCashFlow(forceRefresh = false) {
   initCashFlowDateInputs();
   const needSavedOrders = Boolean(document.getElementById('cfIncludeStockChk')?.checked) && !state.savedOrders;
+  const loadMov = (IS_STATIC_GH && ghBundleCache && typeof ensureGhChunk === 'function')
+    ? Promise.all([
+        ensureGhChunk(ghBundleCache, 'movements').catch(() => {}),
+        ensureGhChunk(ghBundleCache, 'history-installments').catch(() => {}),
+      ])
+    : Promise.resolve();
   if (forceRefresh) {
     await Promise.all([
       loadSalesSummary(true),
+      loadMov,
       syncFinancialCloudStores(true).catch(() => {}),
       needSavedOrders ? loadSavedOrders().catch(() => {}) : Promise.resolve(),
     ]);
@@ -21595,6 +21602,7 @@ async function loadCashFlow(forceRefresh = false) {
     syncFinancialCloudStores(false).catch(() => {});
     await Promise.all([
       loadSalesSummary(false),
+      loadMov,
       needSavedOrders ? loadSavedOrders().catch(() => {}) : Promise.resolve(),
     ]);
   }
@@ -21608,22 +21616,73 @@ function buildCashFlowEntries() {
   const entries = [];
   const bNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
 
+  const cleanCfItem = (raw) => String(raw || '').replace(/\s*ACCT\s*#:\s*\S+/gi, '').trim();
+  const txItemsByOrder = new Map();
+  const txItemsByDayPrice = new Map();
+  const movSrc = ghBundleCache?.allMovements?.length ? ghBundleCache.allMovements : (state.activity?.allMovements || []);
+  for (const m of movSrc) {
+    const dq = Number(m?.delta_qty) || 0;
+    if (dq >= 0) continue;
+    const itemName = cleanCfItem(m.product_name || m.model || '');
+    if (!itemName) continue;
+    const qty = Math.abs(dq);
+    const labelPart = qty > 1 ? `${itemName} (${qty} pcs)` : itemName;
+    const refRaw = String(m.ref_no || '').trim().toUpperCase();
+    const remMatch = !refRaw ? String(m.remarks || '').toUpperCase().match(/\b(?:MO|TA|BO)-\d{4}-\d{2}-\d+\b/) : null;
+    const ordRef = refRaw || (remMatch ? remMatch[0] : '');
+    if (ordRef) {
+      const k = `${m.branch_id}::${ordRef}`;
+      const list = txItemsByOrder.get(k) || [];
+      if (!list.includes(labelPart)) list.push(labelPart);
+      txItemsByOrder.set(k, list);
+    }
+    const mt = String(m.movement_type || '').toUpperCase();
+    if (mt.includes('ORDER') || mt === 'SALE') {
+      const dt = String(m.recorded_at || '').slice(0, 10);
+      const srp = Math.round(Number(m.base_price) || 0);
+      if (dt && srp > 0) {
+        const dpKey = `${m.branch_id}::${dt}::${srp}`;
+        if (!txItemsByDayPrice.has(dpKey)) txItemsByDayPrice.set(dpKey, labelPart);
+      }
+    }
+  }
+
+  const instUnitByAcct = new Map();
+  const instUnitByName = new Map();
+  const instSrc = [
+    ...(c.receivables?.installments || []),
+    ...(Array.isArray(ghBundleCache?.allInstallments) ? ghBundleCache.allInstallments : []),
+  ];
+  for (const inst of instSrc) {
+    const u = cleanCfItem(inst.unit || inst.item || inst.model || '');
+    if (!u) continue;
+    const ak = String(inst.account_no || '').trim().toUpperCase();
+    const nk = String(inst.customer_name || '').trim().toUpperCase();
+    if (ak && !instUnitByAcct.has(`${inst.branch_id}::${ak}`)) instUnitByAcct.set(`${inst.branch_id}::${ak}`, u);
+    if (nk && !instUnitByName.has(`${inst.branch_id}::${nk}`)) instUnitByName.set(`${inst.branch_id}::${nk}`, u);
+  }
+
   for (const tx of c.transactions || []) {
     const dt = String(tx.tx_date || '').slice(0, 10);
     const amt = Number(tx.amount) || 0;
     if (!dt || !bNames[tx.branch_id] || amt === 0) continue;
-    entries.push({ date: dt, branchId: tx.branch_id, kind: 'cash_sale', label: `Cash Sale • ${tx.order_no || ''}`, amount: amt });
+    const ordUp = String(tx.order_no || '').trim().toUpperCase();
+    const items = (ordUp && txItemsByOrder.get(`${tx.branch_id}::${ordUp}`)) || [];
+    const fallbackItem = !items.length ? (txItemsByDayPrice.get(`${tx.branch_id}::${dt}::${Math.round(Number(tx.srp) || amt)}`) || cleanCfItem(tx.item || tx.product_name || tx.model || '')) : '';
+    const itemName = items.length ? items.join(', ') : fallbackItem;
+    entries.push({ date: dt, branchId: tx.branch_id, kind: 'cash_sale', label: itemName ? `${itemName} • Cash Sale` : 'Cash Sale', amount: amt });
   }
   for (const inst of c.receivables?.installments || []) {
     if (isInstCanceled(inst.status)) continue;
     const dt = String(inst.sale_date || '').slice(0, 10);
     const amt = Number(inst.deposit) || 0;
     if (!dt || !bNames[inst.branch_id] || amt === 0) continue;
+    const itemName = cleanCfItem(inst.unit || inst.item || inst.model || '');
     entries.push({
       date: dt,
       branchId: inst.branch_id,
       kind: 'downpayment',
-      label: `Downpayment • ${inst.customer_name || inst.unit || ''}`,
+      label: itemName ? `${itemName} • Installment` : 'Installment',
       amount: amt,
       accountKey: String(inst.account_no || inst.customer_name || inst.id || '').trim().toUpperCase(),
     });
@@ -21636,11 +21695,16 @@ function buildCashFlowEntries() {
     const reb = Math.round((cfRebMap ? (cfRebMap.get(p) || 0) : 0) || (Number(p.rebates) || 0));
     const amt = (Number(p.amount) || 0) + pen;
     if (!dt || !bNames[p.branch_id] || amt === 0) continue;
+    const pAcct = String(p.account_no || '').trim().toUpperCase();
+    const pName = String(p.customer_name || '').trim().toUpperCase();
+    const itemName = (pAcct && instUnitByAcct.get(`${p.branch_id}::${pAcct}`))
+      || (pName && instUnitByName.get(`${p.branch_id}::${pName}`))
+      || '';
     entries.push({
       date: dt,
       branchId: p.branch_id,
       kind: 'collection',
-      label: `Installment Payment • ${p.customer_name || p.account_no || ''}${pen > 0 ? ` (incl. ₱${pen} penalty)` : ''}${reb > 0 ? ` (rebate ₱${reb})` : ''}`,
+      label: itemName ? `${itemName} • Installment` : 'Installment',
       amount: amt,
       baseAmount: Number(p.amount) || 0,
       penalties: pen,
