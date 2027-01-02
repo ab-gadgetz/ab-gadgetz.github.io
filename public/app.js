@@ -834,17 +834,256 @@ function getDepositDatesMap() {
   return raw?.entries && typeof raw.entries === 'object' ? raw.entries : {};
 }
 
+function getDepositRecoveryStatus(entry) {
+  const st = String(entry?.recoveryStatus || '').trim().toUpperCase();
+  if (st === 'RECOVERY_PENDING' || st === 'RECOVERED') return st;
+  return 'SUBJECT_FOR_REPO';
+}
+
 function saveDepositDateEntry(depKey, depositDate) {
   const nowIso = new Date().toISOString();
   const cleanDate = String(depositDate || '').trim().slice(0, 10);
+  const existing = getDepositDatesMap()[depKey] || {};
   return saveTimestampedCloudEntries('deposit_dates', 'ab_deposit_dates_v1', {
     [depKey]: {
+      ...existing,
       depositDate: /^\d{4}-\d{2}-\d{2}$/.test(cleanDate) ? cleanDate : '',
       autoCaptured: false,
       byRole: state.userRole || 'ADMIN',
       at: nowIso,
     },
   });
+}
+
+function saveDepositLifecycleState(depKey, updates = {}, unitMeta = null) {
+  const nowIso = new Date().toISOString();
+  const existing = getDepositDatesMap()[depKey] || {};
+  const metaPatch = unitMeta ? {
+    cachedBranchId: String(unitMeta.branch_id || existing.cachedBranchId || '').trim(),
+    cachedAccountNo: String(unitMeta.account_no || existing.cachedAccountNo || '').trim().toUpperCase(),
+    cachedItem: String(unitMeta.cleanModel || unitMeta.item || existing.cachedItem || '').trim(),
+    cachedCustomerName: String(unitMeta.customer_name || existing.cachedCustomerName || '').trim(),
+    cachedReleaseDate: String(unitMeta.release_date || existing.cachedReleaseDate || '').slice(0, 10),
+    cachedAmount: Number(unitMeta.amount ?? existing.cachedAmount ?? 0) || 0,
+    cachedBalance: Number(unitMeta.balance ?? existing.cachedBalance ?? 0) || 0,
+    cachedCiAmort: Math.round(Number(unitMeta.ciAmort ?? existing.cachedCiAmort ?? 0) || 0),
+  } : {};
+  const nextRec = {
+    ...existing,
+    ...metaPatch,
+    ...updates,
+    byRole: state.userRole || 'ADMIN',
+    at: nowIso,
+  };
+  if (nextRec.recoveryStatus === 'SUBJECT_FOR_REPO') {
+    nextRec.recoveredDate = '';
+  }
+  return saveTimestampedCloudEntries('deposit_dates', 'ab_deposit_dates_v1', {
+    [depKey]: nextRec,
+  });
+}
+
+function triggerDepositViewsRefresh() {
+  if (state.inventory && typeof renderInventory === 'function') renderInventory();
+  if (typeof renderRepoPricingTool === 'function' && (state.activeTab === 'repos' || (state.activeTab === 'inventory' && state.activeInvTool === 'repo'))) {
+    renderRepoPricingTool();
+  }
+  if (state.quotasData && typeof renderQuotas === 'function' && state.activeTab === 'quotas') renderQuotas();
+  if (typeof renderAdminAlertBar === 'function') renderAdminAlertBar();
+}
+
+async function promptAndSaveDepositRecovery(depKey, targetStatus, unitMeta = null) {
+  const existing = getDepositDatesMap()[depKey] || {};
+  const cleanStatus = targetStatus === 'RECOVERY_PENDING' || targetStatus === 'RECOVERED' ? targetStatus : 'SUBJECT_FOR_REPO';
+  const label = unitMeta?.cleanModel || unitMeta?.item || existing.cachedItem || depKey;
+  if (cleanStatus === 'RECOVERY_PENDING') {
+    const noteIn = window.prompt(
+      `Mark "${label}" as 🤝 Willing to Pay (Customer Recovery).\n\nOptional promise date / customer recovery note:`,
+      existing.recoveryNote || ''
+    );
+    if (noteIn === null) return false;
+    await saveDepositLifecycleState(depKey, {
+      recoveryStatus: 'RECOVERY_PENDING',
+      recoveryNote: String(noteIn || '').trim(),
+      recoveredDate: '',
+    }, unitMeta);
+    triggerDepositViewsRefresh();
+    return true;
+  }
+  if (cleanStatus === 'RECOVERED') {
+    const defaultDt = existing.recoveredDate || todayStr;
+    const enteredDt = window.prompt(
+      `Mark "${label}" as ✓ RECOVERED (Customer Paid Balance).\n\nEnter Recovery Date (YYYY-MM-DD):`,
+      defaultDt
+    );
+    if (enteredDt === null) return false;
+    const cleanDt = enteredDt.trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDt)) {
+      alert('Please enter Recovery Date as YYYY-MM-DD (e.g. 2027-01-05).');
+      return false;
+    }
+    const noteIn = window.prompt('Optional settlement / recovery note (leave blank if none):', existing.recoveryNote || '');
+    if (noteIn === null) return false;
+    await saveDepositLifecycleState(depKey, {
+      recoveryStatus: 'RECOVERED',
+      recoveredDate: cleanDt,
+      recoveryNote: String(noteIn || '').trim(),
+    }, unitMeta);
+    triggerDepositViewsRefresh();
+    return true;
+  }
+  await saveDepositLifecycleState(depKey, {
+    recoveryStatus: 'SUBJECT_FOR_REPO',
+    recoveredDate: '',
+  }, unitMeta);
+  triggerDepositViewsRefresh();
+  return true;
+}
+
+/**
+ * Compute deposit repo deductions, customer recovery exclusions, prior-month recovery add-backs,
+ * and post-close finalized impact for a branch in a target month (ym).
+ */
+function computeBranchDepositQuotaAdjustments(data, ym, branchId, pdByAcct, instByAcct, amortOv, depDatesMap) {
+  const out = {
+    pendingRepoCount: 0,
+    pendingRepoDed: 0,
+    deductedRows: [],
+    recoveredAddBack: 0,
+    recoveredAddBackCount: 0,
+    recoveredBackRows: [],
+    laterRecoveredAmort: 0,
+    laterRecoveredCount: 0,
+    laterRecoveredRows: [],
+    excludedRecoveryCount: 0,
+    excludedRecoveryRows: [],
+    recoveryHoldCount: 0,
+    recoveryHoldRows: [],
+  };
+  const curTodayYm = todayStr.slice(0, 7);
+  const reposSet = new Set();
+  for (const r of data?.repos || []) {
+    if (r?.branch_id !== branchId) continue;
+    const k = getDepositLifecycleKey(r);
+    if (k) reposSet.add(k);
+  }
+  const rawDeps = (Array.isArray(data?.deposits) && data.deposits.length)
+    ? data.deposits
+    : (state.quotasData?.deposits || ghBundleCache?.allDeposits || []);
+  const liveByKey = new Map();
+  for (const d of rawDeps) {
+    if (!d || d.branch_id !== branchId) continue;
+    const dk = getDepositLifecycleKey(d);
+    if (dk && !reposSet.has(dk) && !liveByKey.has(dk)) liveByKey.set(dk, d);
+  }
+
+  const combined = [...liveByKey.values()];
+  for (const [dk, entry] of Object.entries(depDatesMap || {})) {
+    if (!dk.startsWith(`${branchId}::`) || liveByKey.has(dk) || reposSet.has(dk)) continue;
+    const st = getDepositRecoveryStatus(entry);
+    if (st === 'RECOVERED' || (st === 'RECOVERY_PENDING' && (Number(entry?.cachedCiAmort) > 0 || entry?.cachedItem))) {
+      const acctFallback = dk.slice(`${branchId}::`.length);
+      combined.push({
+        branch_id: branchId,
+        account_no: entry.cachedAccountNo || acctFallback,
+        item: entry.cachedItem || acctFallback,
+        customer_name: entry.cachedCustomerName || '',
+        release_date: entry.cachedReleaseDate || '',
+        amount: Number(entry.cachedAmount) || 0,
+        balance: Number(entry.cachedBalance) || 0,
+        ciAmort: Number(entry.cachedCiAmort) || 0,
+        _fromRecoveredCache: true,
+      });
+    }
+  }
+  if (!combined.length) return out;
+
+  const evalFn = typeof evaluateDepositRepoWindow === 'function' ? evaluateDepositRepoWindow : null;
+  const pricingFn = typeof computeRepoPricingRow === 'function' ? computeRepoPricingRow : null;
+
+  for (const d of combined) {
+    const dk = getDepositLifecycleKey(d);
+    const entry = depDatesMap?.[dk] || {};
+    const ev = evalFn ? evalFn(d, depDatesMap, todayStr) : {
+      depKey: dk,
+      depositDate: String(entry.depositDate || '').slice(0, 10),
+      recoveryStatus: getDepositRecoveryStatus(entry),
+      recoveredDate: String(entry.recoveredDate || '').slice(0, 10),
+      recoveryNote: String(entry.recoveryNote || ''),
+      windowLabel: '',
+      isSubjectForRepo: getDepositRecoveryStatus(entry) === 'SUBJECT_FOR_REPO',
+    };
+    const pricing = pricingFn
+      ? pricingFn({ ...d, repo_date: ev.depositDate || d.release_date || todayStr }, pdByAcct, instByAcct, amortOv)
+      : {};
+    const unitAmort = Math.round(Number(pricing.ciAmort || d.ciAmort || entry.cachedCiAmort || 0));
+    const firstSeenYm = entry.firstSeenAt ? String(entry.firstSeenAt).slice(0, 7) : '';
+    const relYm = String(d.release_date || entry.cachedReleaseDate || '').slice(0, 7);
+    const depYm = /^\d{4}-\d{2}$/.test(String(ev.depositDate || '').slice(0, 7))
+      ? ev.depositDate.slice(0, 7)
+      : (/^\d{4}-\d{2}$/.test(firstSeenYm)
+          ? firstSeenYm
+          : ((relYm && relYm >= '2026-12') ? relYm : curTodayYm));
+    const recovStatus = ev.recoveryStatus || 'SUBJECT_FOR_REPO';
+    const recovDate = ev.recoveredDate || '';
+    const recovYm = /^\d{4}-\d{2}$/.test(recovDate.slice(0, 7)) ? recovDate.slice(0, 7) : '';
+    const rowObj = {
+      ...d,
+      ...pricing,
+      ...ev,
+      ciAmort: unitAmort,
+      depYm,
+      recoveryYm: recovYm,
+      cleanModel: pricing.cleanModel || String(d.item || '').replace(/\s*ACCT\s*#:?.*$/i, '').trim(),
+    };
+
+    if (recovStatus === 'RECOVERED') {
+      const deductedInClosedPast = Boolean(depYm && depYm < curTodayYm && (!recovYm || recovYm > depYm));
+      if (deductedInClosedPast) {
+        if (ym === depYm) {
+          out.pendingRepoCount += 1;
+          out.pendingRepoDed += unitAmort;
+          out.deductedRows.push(rowObj);
+          out.laterRecoveredCount += 1;
+          out.laterRecoveredAmort += unitAmort;
+          out.laterRecoveredRows.push(rowObj);
+        } else if (ym === recovYm) {
+          out.recoveredAddBackCount += 1;
+          out.recoveredAddBack += unitAmort;
+          out.recoveredBackRows.push(rowObj);
+        }
+      } else if (depYm === ym || recovYm === ym) {
+        out.excludedRecoveryCount += 1;
+        out.excludedRecoveryRows.push(rowObj);
+      }
+      continue;
+    }
+
+    if (recovStatus === 'RECOVERY_PENDING') {
+      if (depYm === ym || ym === curTodayYm) {
+        out.recoveryHoldCount += 1;
+        out.recoveryHoldRows.push(rowObj);
+      }
+      if (depYm === ym) {
+        if (depYm < curTodayYm) {
+          out.pendingRepoCount += 1;
+          out.pendingRepoDed += unitAmort;
+          out.deductedRows.push(rowObj);
+        } else {
+          out.excludedRecoveryCount += 1;
+          out.excludedRecoveryRows.push(rowObj);
+        }
+      }
+      continue;
+    }
+
+    if (ev.isSubjectForRepo && depYm === ym) {
+      out.pendingRepoCount += 1;
+      out.pendingRepoDed += unitAmort;
+      out.deductedRows.push(rowObj);
+    }
+  }
+  return out;
 }
 
 async function syncFinancialCloudStores(force = false) {
@@ -3399,17 +3638,22 @@ function renderAdminActionAlerts() {
   if (pendingSwaps.length > 0) {
     pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="stockswap" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(34,197,94,0.55);color:#86efac;background:rgba(22,101,52,0.35);">🔄 ${fmtNum(pendingSwaps.length)} Pending Stockswap Request${pendingSwaps.length === 1 ? '' : 's'}</button>`);
   }
-  // 1. Deposits turning repo-eligible (Overdue or This Month)
+  // 1. Deposits turning repo-eligible (Overdue or This Month) + Willing-to-Pay Recovery holds
   const deps = state.quotasData?.deposits || ghBundleCache?.allDeposits || [];
   if (deps.length && typeof evaluateDepositRepoWindow === 'function' && typeof getDepositDatesMap === 'function') {
     const depDates = getDepositDatesMap();
     let dueRepoCnt = 0;
+    let recovHoldCnt = 0;
     for (const d of deps) {
       const ev = evaluateDepositRepoWindow(d, depDates, todayStr);
-      if (ev.windowKind === 'OVERDUE' || ev.windowKind === 'THIS_MONTH') dueRepoCnt++;
+      if (ev.recoveryStatus === 'RECOVERY_PENDING') recovHoldCnt++;
+      else if (ev.windowKind === 'OVERDUE' || ev.windowKind === 'THIS_MONTH') dueRepoCnt++;
     }
     if (dueRepoCnt > 0) {
       pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="deposits" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(249,115,22,0.55);color:#fed7aa;background:rgba(124,45,18,0.35);">⏳ ${fmtNum(dueRepoCnt)} Deposit${dueRepoCnt === 1 ? '' : 's'} Due for Repo</button>`);
+    }
+    if (recovHoldCnt > 0) {
+      pills.push(`<button type="button" class="secondary adm-alert-pill" data-alert-act="recovery_hold" style="padding:3px 9px;font-size:11px;min-height:0;border-radius:999px;border-color:rgba(56,189,248,0.55);color:#bae6fd;background:rgba(12,74,110,0.35);">🤝 ${fmtNum(recovHoldCnt)} Customer Recovery Hold${recovHoldCnt === 1 ? '' : 's'}</button>`);
     }
   }
   // 2. CI Promises-to-Pay due today
@@ -3485,6 +3729,17 @@ function renderAdminActionAlerts() {
         const sv = document.getElementById('stockViewSelect');
         if (sv) sv.value = 'deposited_repo';
         switchTab('inventory');
+      } else if (act === 'recovery_hold') {
+        switchTab('inventory');
+        document.querySelector('.inv-tool-btn[data-tool="repo"]')?.click();
+        setTimeout(() => {
+          const vf = document.getElementById('repoViewMode');
+          if (vf) vf.value = 'table';
+          const dw = document.getElementById('repoDepositWindowFilter');
+          if (dw) dw.value = 'RECOVERY_PENDING';
+          if (typeof renderRepoPricingTool === 'function') renderRepoPricingTool();
+          document.getElementById('repoDepositedSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 120);
       } else if (act === 'promises') {
         switchTab('quotas');
       } else if (act === 'missing_cost') {
@@ -4600,13 +4855,23 @@ function renderInventory() {
         return;
       }
       await saveDepositDateEntry(dk, clean);
-      renderInventory();
+      triggerDepositViewsRefresh();
+    });
+  });
+
+  grid.querySelectorAll('.dep-inv-recov-btn').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const dk = btn.dataset.depKey;
+      if (!dk) return;
+      const meta = subjectDeps.find((x) => x.depKey === dk) || null;
+      await promptAndSaveDepositRecovery(dk, btn.dataset.recovStatus || 'RECOVERY_PENDING', meta);
     });
   });
 
   grid.querySelectorAll('.dep-inv-open-repo').forEach((el) => {
     el.addEventListener('click', (e) => {
-      if (e.target.closest('.dep-inv-date-btn') || e.target.closest('.inv-item-qr-btn')) return;
+      if (e.target.closest('.dep-inv-date-btn') || e.target.closest('.dep-inv-recov-btn') || e.target.closest('.inv-item-qr-btn')) return;
       if (state.userRole === 'CASHIER') {
         switchTab('repos');
       } else {
@@ -15256,22 +15521,17 @@ function renderQuotas() {
     const { ciAmort } = resolveRepoCiAmortization(r, pdByAcct, quotaInstByAcct, quotaAmortOverrides);
     a.repoMonthlyDed += ciAmort;
   }
-  const curTodayYm = todayStr.slice(0, 7);
-  const prevTodayYm = typeof addMonthsIsoClient === 'function' ? addMonthsIsoClient(`${curTodayYm}-01`, -1).slice(0, 7) : '';
-  const depositsSrc = (Array.isArray(data.deposits) && data.deposits.length) ? data.deposits : (state.quotasData?.deposits || ghBundleCache?.allDeposits || []);
-  if (typeof buildDepositedRepoRows === 'function' && depositsSrc.length) {
-    const depRows = buildDepositedRepoRows(depositsSrc, 'ALL', '', depDatesMap, pdByAcct, quotaInstByAcct, quotaAmortOverrides);
-    for (const dr of depRows) {
-      if (!dr || !dr.isSubjectForRepo || !actuals[dr.branch_id]) continue;
-      const depYm = dr.depositDate ? dr.depositDate.slice(0, 7) : '';
-      const relYm = String(dr.release_date || '').slice(0, 7);
-      const belongsToYm = depYm
-        ? depYm === ym
-        : ((ym === curTodayYm && (!relYm || relYm <= ym)) || (ym === prevTodayYm && (!relYm || relYm <= ym)));
-      if (!belongsToYm) continue;
-      const a = actuals[dr.branch_id];
-      a.pendingRepoCount = (a.pendingRepoCount || 0) + 1;
-      a.pendingRepoDed = (a.pendingRepoDed || 0) + Math.round(Number(dr.ciAmort || 0));
+  if (typeof computeBranchDepositQuotaAdjustments === 'function') {
+    for (const b of visibleBranches) {
+      const a = actuals[b.id];
+      const depAdj = computeBranchDepositQuotaAdjustments(data, ym, b.id, pdByAcct, quotaInstByAcct, quotaAmortOverrides, depDatesMap);
+      a.pendingRepoCount = depAdj.pendingRepoCount;
+      a.pendingRepoDed = depAdj.pendingRepoDed;
+      a.recoveredAddBack = depAdj.recoveredAddBack;
+      a.recoveredAddBackCount = depAdj.recoveredAddBackCount;
+      a.laterRecoveredAmort = depAdj.laterRecoveredAmort;
+      a.laterRecoveredCount = depAdj.laterRecoveredCount;
+      a.recoveryHoldCount = depAdj.recoveryHoldCount;
     }
   }
 
@@ -15330,12 +15590,19 @@ function renderQuotas() {
       : ((bom46 > 0 || bom712 > 0) ? Number((bom46 * 0.275 + bom712 * 0.11).toFixed(2)) : webAbBomQ);
     const rawBomQuota = savedBomQuota > 0 ? savedBomQuota : estBomQ;
     const repoDed = Math.round(a.repoMonthlyDed || 0) + Math.round(a.pendingRepoDed || 0);
-    const effectiveBomQuota = rawBomQuota > 0 ? Math.max(0, rawBomQuota - repoDed) : 0;
+    const recoveredAddBack = Math.round(a.recoveredAddBack || 0);
+    const recoveredAddBackCount = a.recoveredAddBackCount || 0;
+    const laterRecoveredAmort = Math.round(a.laterRecoveredAmort || 0);
+    const laterRecoveredCount = a.laterRecoveredCount || 0;
+    const recoveryHoldCount = a.recoveryHoldCount || 0;
+    const effectiveBomQuota = rawBomQuota > 0 ? Math.max(0, rawBomQuota - repoDed + recoveredAddBack) : 0;
     const rebateCredit = Math.round(a.detectedRebateCredit || 0);
     const collForQuota = a.collAmount + rebateCredit;
     const isEstBom = savedBomQuota <= 0 && estBomQ > 0;
 
     const hitQuota = effectiveBomQuota > 0 && collForQuota >= effectiveBomQuota;
+    const hitWithoutLaterRecov = (effectiveBomQuota + laterRecoveredAmort) > 0 && collForQuota >= (effectiveBomQuota + laterRecoveredAmort);
+    const laterRecoveredFlipsHit = laterRecoveredAmort > 0 && hitQuota && !hitWithoutLaterRecov;
     const hitMax = maxRel > 0 && a.relCount >= maxRel;
     const hitMin = minRel > 0 && a.relCount >= minRel;
     const commRate = (hitQuota && hitMax) ? 0.005 : (hitQuota && hitMin) ? 0.0035 : 0;
@@ -15350,7 +15617,7 @@ function renderQuotas() {
     totActColl += a.collAmount;
     totLiveQuota += Number(ws.liveQuota) || 0;
     totCommission += branchCommission;
-    return { b, t, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, realSchedQuota, webAbBomQ, webAbStartQuota, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission };
+    return { b, t, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, realSchedQuota, webAbBomQ, webAbStartQuota, estBomQ, rawBomQuota, repoDed, recoveredAddBack, recoveredAddBackCount, laterRecoveredAmort, laterRecoveredCount, laterRecoveredFlipsHit, recoveryHoldCount, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission };
   });
 
   const relPctMin = totMinRel > 0 ? Math.min(999, (totActRel / totMinRel) * 100) : 0;
@@ -15510,7 +15777,7 @@ function renderQuotas() {
     </div>
   `;
 
-  cardsEl.innerHTML = branchRows.map(({ b, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, estBomQ, rawBomQuota, repoDed, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission }) => {
+  cardsEl.innerHTML = branchRows.map(({ b, a, ws, minRel, maxRel, isEstRel, ciCount, soloOrNoManager, savedBomQuota, bom46, bom712, live46, live712, estBom46, estBom712, estBomQ, rawBomQuota, repoDed, recoveredAddBack, recoveredAddBackCount, laterRecoveredAmort, laterRecoveredCount, laterRecoveredFlipsHit, recoveryHoldCount, rebateCredit, collForQuota, effectiveBomQuota, isEstBom, hitQuota, hitMax, hitMin, commRate, branchCommission, perCiCommission }) => {
     const repoVerifiedMap = state.followupsData?.repoVerified || {};
     const verifiedRepoCount = (data.repos || []).filter((r) => {
       if (r.branch_id !== b.id || String(r.repo_date || '').slice(0, 7) !== ym) return false;
@@ -15529,6 +15796,12 @@ function renderQuotas() {
       bomQuota: effectiveBomQuota,
       rawBomQuota,
       repoDed,
+      recoveredAddBack,
+      recoveredAddBackCount,
+      laterRecoveredAmort,
+      laterRecoveredCount,
+      laterRecoveredFlipsHit,
+      recoveryHoldCount,
       rebateCredit,
       collForQuota,
       actRel: a.relCount,
@@ -15803,7 +16076,11 @@ function renderQuotas() {
     }).length;
     return {
       branchId: r.b.id, branchName: r.b.name, ym, minRel: r.minRel, maxRel: r.maxRel, ciCount: r.ciCount, soloOrNoManager: r.soloOrNoManager,
-      bomQuota: r.effectiveBomQuota, rawBomQuota: r.rawBomQuota, repoDed: r.repoDed, rebateCredit: r.rebateCredit,
+      bomQuota: r.effectiveBomQuota, rawBomQuota: r.rawBomQuota, repoDed: r.repoDed,
+      recoveredAddBack: r.recoveredAddBack || 0, recoveredAddBackCount: r.recoveredAddBackCount || 0,
+      laterRecoveredAmort: r.laterRecoveredAmort || 0, laterRecoveredCount: r.laterRecoveredCount || 0,
+      laterRecoveredFlipsHit: Boolean(r.laterRecoveredFlipsHit), recoveryHoldCount: r.recoveryHoldCount || 0,
+      rebateCredit: r.rebateCredit,
       pendingRepoCount: r.a.pendingRepoCount || 0, pendingRepoDed: Math.round(r.a.pendingRepoDed || 0),
       collForQuota: r.collForQuota, actRel: r.a.relCount, actColl: r.a.collAmount, actPenalties: r.a.penaltiesAmount,
       repoCount: r.a.repoCount, verifiedRepoCount, repoAmount: r.a.repoAmount, liveQuota: r.ws.liveQuota || 0, isEstBom: r.isEstBom,
@@ -17048,7 +17325,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
       <div style="display:grid;grid-template-columns:1.25fr 1fr 1fr 0.9fr;gap:8px;align-items:center;padding:8px 0;border-bottom:1px dashed #262f3b;">
         <div>
           <div style="font-size:12px;font-weight:700;color:#e2e8f0;">Collection Quota</div>
-          ${ctx.repoDed ? `<div style="font-size:10px;color:#94a3b8;">1st-Day ${fmtWhole(ctx.rawBomQuota)} − ${fmtWhole(ctx.repoDed)} repo</div>` : `<div style="font-size:10px;color:#94a3b8;">Total Payment + Rebates (penalties excl.)</div>`}
+          ${(ctx.repoDed || ctx.recoveredAddBack) ? `<div style="font-size:10px;color:#94a3b8;">1st-Day ${fmtWhole(ctx.rawBomQuota)}${ctx.repoDed ? ` − ${fmtWhole(ctx.repoDed)} repo` : ''}${ctx.recoveredAddBack ? ` + ${fmtWhole(ctx.recoveredAddBack)} recov.` : ''}</div>` : `<div style="font-size:10px;color:#94a3b8;">Total Payment + Rebates (penalties excl.)</div>`}
         </div>
         <div class="q-drill-cell" ${ctx.branchId ? `data-qdrill="target" data-branch="${ctx.branchId}" style="font-size:13px;font-weight:700;color:#e2e8f0;cursor:pointer;" title="Click to view monthly due accounts & paid/unpaid status"` : 'style="font-size:13px;font-weight:700;color:#e2e8f0;"'}>${ctx.bomQuota > 0 ? fmtCurrency(ctx.bomQuota) : 'Not set'}</div>
         <div>
@@ -17185,13 +17462,13 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
             <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">Tracked separately; not counted toward Collection Quota.</div>
           </div>
 
-          <div ${ctx.branchId ? `data-qdrill="repos" data-branch="${ctx.branchId}"` : ''} style="background:#151b23;border:1px solid #262f3b;border-left:3px solid #b89446;border-radius:8px;padding:8px 10px;${ctx.branchId ? 'cursor:pointer;' : ''}" title="Click to inspect repos deducted from Initial Quota">
+          <div ${ctx.branchId ? `data-qdrill="repos" data-branch="${ctx.branchId}"` : ''} style="background:#151b23;border:1px solid #262f3b;border-left:3px solid #b89446;border-radius:8px;padding:8px 10px;${ctx.branchId ? 'cursor:pointer;' : ''}" title="Click to inspect repos & customer recovery adjustments">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
               <span style="font-size:10px;font-weight:700;color:#dfd09b;">REPOS (${ctx.repoCount || 0}${Number(ctx.pendingRepoCount || 0) > 0 ? ` + ${ctx.pendingRepoCount} DEP` : ''} UNITS)</span>
-              <span style="font-size:9px;font-weight:700;background:rgba(184,148,70,0.18);color:#ecd899;padding:1px 5px;border-radius:999px;">− TARGET</span>
+              <span style="font-size:9px;font-weight:700;background:rgba(184,148,70,0.18);color:#ecd899;padding:1px 5px;border-radius:999px;">${ctx.recoveredAddBack > 0 ? 'NET ADJ' : '− TARGET'}</span>
             </div>
-            <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-top:2px;">−${fmtCurrency(ctx.repoDed || 0)}</div>
-            <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">1-month due of repo'd units (${fmtWhole(ctx.repoAmount || 0)} unit val.) deducted from Initial Quota.${ctx.repoCount > 0 ? ` <strong style="color:${(ctx.verifiedRepoCount || 0) >= ctx.repoCount ? '#8ecfb0' : '#dfd09b'};">Verified: ${ctx.verifiedRepoCount || 0}/${ctx.repoCount}</strong>` : ''}${Number(ctx.pendingRepoCount || 0) > 0 ? `<div style="color:#8ecfb0;margin-top:3px;"><b>Includes ${ctx.pendingRepoCount} Deposited (For Repo):</b> −${fmtWhole(ctx.pendingRepoDed || 0)} deducted this month</div>` : ''}</div>
+            <div style="font-size:14px;font-weight:700;color:#e2e8f0;margin-top:2px;">−${fmtCurrency(ctx.repoDed || 0)}${Number(ctx.recoveredAddBack || 0) > 0 ? ` <span style="color:#7dd3fc;">+${fmtWhole(ctx.recoveredAddBack)}</span>` : ''}</div>
+            <div style="font-size:10px;color:#94a3b8;line-height:1.35;margin-top:2px;">1-month due of repo'd units (${fmtWhole(ctx.repoAmount || 0)} unit val.) deducted from Initial Quota.${ctx.repoCount > 0 ? ` <strong style="color:${(ctx.verifiedRepoCount || 0) >= ctx.repoCount ? '#8ecfb0' : '#dfd09b'};">Verified: ${ctx.verifiedRepoCount || 0}/${ctx.repoCount}</strong>` : ''}${Number(ctx.pendingRepoCount || 0) > 0 ? `<div style="color:#8ecfb0;margin-top:3px;"><b>Includes ${ctx.pendingRepoCount} Deposited:</b> −${fmtWhole(ctx.pendingRepoDed || 0)} deducted this month</div>` : ''}${Number(ctx.recoveredAddBack || 0) > 0 ? `<div style="color:#7dd3fc;margin-top:3px;"><b>🤝 ${ctx.recoveredAddBackCount || 1} Prior-Mo Recovered:</b> +${fmtWhole(ctx.recoveredAddBack)} added back to Target</div>` : ''}${Number(ctx.laterRecoveredAmort || 0) > 0 ? `<div style="color:${ctx.laterRecoveredFlipsHit ? '#fde68a' : '#86efac'};margin-top:3px;"><b>🤝 ${ctx.laterRecoveredCount || 1} Recovered Later:</b> ${ctx.laterRecoveredFlipsHit ? `⚠ Relied on +${fmtWhole(ctx.laterRecoveredAmort)} (offset carried to recov. mo)` : `✓ Final Hit Unaffected (+${fmtWhole(ctx.laterRecoveredAmort)} recov. offset)`}</div>` : ''}${Number(ctx.recoveryHoldCount || 0) > 0 ? `<div style="color:#bae6fd;margin-top:3px;"><b>🤝 ${ctx.recoveryHoldCount} Willing to Pay:</b> Recovery hold (click to inspect)</div>` : ''}</div>
           </div>
         </div>
       </div>
@@ -18377,34 +18654,20 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     const depositsSrc = (Array.isArray(state.quotasData?.deposits) && state.quotasData.deposits.length)
       ? state.quotasData.deposits
       : (ghBundleCache?.allDeposits || []);
-    const curTodayYmModal = todayStr.slice(0, 7);
-    const prevTodayYmModal = typeof addMonthsIsoClient === 'function' ? addMonthsIsoClient(`${curTodayYmModal}-01`, -1).slice(0, 7) : '';
-    const depRows = (typeof buildDepositedRepoRows === 'function' && depositsSrc.length)
-      ? buildDepositedRepoRows(
-          depositsSrc,
-          branchId,
-          '',
-          depDatesMapForModal,
-          pdByAcct,
-          instByAcct,
-          amortOverrides
-        ).filter((dr) => {
-          if (!dr.isSubjectForRepo) return false;
-          const depYm = dr.depositDate ? dr.depositDate.slice(0, 7) : '';
-          const relYm = String(dr.release_date || '').slice(0, 7);
-          return depYm
-            ? depYm === ym
-            : ((ym === curTodayYmModal && (!relYm || relYm <= ym)) || (ym === prevTodayYmModal && (!relYm || relYm <= ym)));
-        })
-      : [];
-    const totDepAmort = depRows.reduce((s, r) => s + Math.round(Number(r.ciAmort || 0)), 0);
+    const depAdjModal = typeof computeBranchDepositQuotaAdjustments === 'function'
+      ? computeBranchDepositQuotaAdjustments(state.quotasData || {}, ym, branchId, pdByAcct, instByAcct, amortOverrides, depDatesMapForModal)
+      : { pendingRepoCount: 0, pendingRepoDed: 0, deductedRows: [], recoveredAddBack: 0, recoveredBackRows: [], laterRecoveredAmort: 0, laterRecoveredRows: [], excludedRecoveryRows: [], recoveryHoldRows: [] };
+    const depRows = depAdjModal.deductedRows;
+    const totDepAmort = depAdjModal.pendingRepoDed;
     const totDepBal = depRows.reduce((s, r) => s + (Number(r.balance ?? r.amount) || 0), 0);
     const finalizedDed = Math.max(0, (row.repoDed || 0) - totDepAmort);
+    const recovAddBack = depAdjModal.recoveredAddBack || 0;
+    const laterRecovAmort = depAdjModal.laterRecoveredAmort || 0;
 
-    if (titleEl) titleEl.textContent = `${brName} — Repos (${ym})`;
-    if (subEl) subEl.textContent = `${repos.length} finalized unit(s) (${fmtCurrency(finalizedDed)})${depRows.length > 0 ? ` + ${depRows.length} deposited (${fmtCurrency(totDepAmort)}) = Total 1-Mo. Ded.: ${fmtCurrency(row.repoDed)}` : ` • Total 1-Mo. Ded.: ${fmtCurrency(row.repoDed)}`}`;
+    if (titleEl) titleEl.textContent = `${brName} — Repos & Recovery (${ym})`;
+    if (subEl) subEl.textContent = `${repos.length} finalized unit(s) (${fmtCurrency(finalizedDed)})${depRows.length > 0 ? ` + ${depRows.length} deposited (${fmtCurrency(totDepAmort)})` : ''}${recovAddBack > 0 ? ` • Prior-Mo Recovered Add-Back: +${fmtCurrency(recovAddBack)}` : ''}`;
     if (formulaEl) {
-      formulaEl.innerHTML = `<strong>Final Target Quota Formula:</strong> Initial Quota (<code>${fmtCurrency(row.rawBomQuota)}</code>) − 1-Mo. Repo Deduction (<code>${fmtCurrency(row.repoDed)}</code>${depRows.length > 0 ? `: <code>${fmtCurrency(finalizedDed)}</code> finalized + <code>${fmtCurrency(totDepAmort)}</code> deposited` : ''}) = <strong style="color:#8ecfb0;">${fmtCurrency(row.effectiveBomQuota)}</strong>`;
+      formulaEl.innerHTML = `<strong>Final Target Quota Formula:</strong> Initial Quota (<code>${fmtCurrency(row.rawBomQuota)}</code>) − 1-Mo. Repo Deduction (<code>${fmtCurrency(row.repoDed)}</code>${depRows.length > 0 ? `: <code>${fmtCurrency(finalizedDed)}</code> finalized + <code>${fmtCurrency(totDepAmort)}</code> deposited` : ''})${recovAddBack > 0 ? ` + Prior-Mo. Recovered Add-Back (<code>+${fmtCurrency(recovAddBack)}</code>)` : ''} = <strong style="color:#8ecfb0;">${fmtCurrency(row.effectiveBomQuota)}</strong>`;
     }
     let totAmort = 0;
     const recordedHtml = repos.length
@@ -18421,7 +18684,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
             return `<tr><td class="drill-date">${String(r.repo_date || '').slice(5)}</td><td class="drill-cust"><strong>${r.customer_name || ''}</strong></td><td class="drill-acct">${r.account_no || ''}</td><td class="drill-unit">${cleanItem}</td><td class="drill-money" style="color:#dfd09b;"><strong>${fmtCurrency(r.amount)}</strong></td><td class="drill-money" style="color:#93c5fd;"><strong>${fmtCurrency(ciAmort)}</strong><div style="font-size:9.5px;color:#94a3b8;">${amortSource}</div></td><td class="drill-act">${verCell}</td></tr>`;
           }).join('')
         }</tbody><tfoot><tr style="background:#151b23;font-weight:700;"><td colspan="4">TOTAL (${repos.length} units)</td><td class="drill-money">${fmtCurrency(row.a.repoAmount)}</td><td class="drill-money" style="color:#93c5fd;">${fmtCurrency(totAmort)}</td><td></td></tr></tfoot></table>`
-      : (depRows.length ? '' : '<div class="muted small" style="padding:12px;">No repos recorded for this month.</div>');
+      : (depRows.length || recovAddBack > 0 || depAdjModal.excludedRecoveryRows.length || depAdjModal.recoveryHoldRows.length ? '' : '<div class="muted small" style="padding:12px;">No repos recorded for this month.</div>');
     const depositedHtml = depRows.length
       ? `<div style="margin-top:${repos.length ? '14px' : '2px'};">
           <div style="font-size:11.5px;font-weight:700;color:#8ecfb0;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.4px;">Deposited — Included in This Month's Repo Deduction (${depRows.length} unit${depRows.length === 1 ? '' : 's'} • −${fmtCurrency(totDepAmort)})</div>
@@ -18430,12 +18693,55 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
               const unitAmort = Math.round(Number(dr.ciAmort || 0));
               const bal = Number(dr.balance ?? dr.amount) || 0;
               const dateTxt = dr.depositDate ? `Dep ${dr.depositDate.slice(5)}` : `Rel ${String(dr.release_date || '').slice(5)}`;
-              return `<tr><td class="drill-date"><div>${dateTxt}</div><div style="font-size:9.5px;color:#dfd09b;">${dr.windowLabel || ''}</div></td><td class="drill-cust"><strong>${dr.customer_name || ''}</strong></td><td class="drill-acct">${dr.account_no || ''}</td><td class="drill-unit">${dr.cleanModel || dr.item || ''}</td><td class="drill-money" style="color:#dfd09b;"><strong>${fmtCurrency(bal)}</strong></td><td class="drill-money" style="color:#8ecfb0;"><strong>−${fmtCurrency(unitAmort)}</strong><div style="font-size:9.5px;color:#94a3b8;">${dr.amortSource || ''}</div></td></tr>`;
+              const stNote = dr.recoveryStatus === 'RECOVERED'
+                ? `<div style="font-size:9.5px;color:#86efac;">✓ Recov. ${dr.recoveredDate || ''}</div>`
+                : dr.recoveryStatus === 'RECOVERY_PENDING'
+                  ? `<div style="font-size:9.5px;color:#7dd3fc;">🤝 Willing to Pay</div>`
+                  : `<div style="font-size:9.5px;color:#dfd09b;">${dr.windowLabel || ''}</div>`;
+              return `<tr><td class="drill-date"><div>${dateTxt}</div>${stNote}</td><td class="drill-cust"><strong>${dr.customer_name || ''}</strong></td><td class="drill-acct">${dr.account_no || ''}</td><td class="drill-unit">${dr.cleanModel || dr.item || ''}</td><td class="drill-money" style="color:#dfd09b;"><strong>${fmtCurrency(bal)}</strong></td><td class="drill-money" style="color:#8ecfb0;"><strong>−${fmtCurrency(unitAmort)}</strong><div style="font-size:9.5px;color:#94a3b8;">${dr.amortSource || ''}</div></td></tr>`;
             }).join('')
           }</tbody><tfoot><tr style="background:#151b23;font-weight:700;"><td colspan="4">TOTAL DEPOSITED DEDUCTED (${depRows.length} units)</td><td class="drill-money">${fmtCurrency(totDepBal)}</td><td class="drill-money" style="color:#8ecfb0;">−${fmtCurrency(totDepAmort)}</td></tr></tfoot></table>
         </div>`
       : '';
-    bodyEl.innerHTML = recordedHtml + depositedHtml;
+    const recovAddBackHtml = depAdjModal.recoveredBackRows.length
+      ? `<div style="margin-top:14px;">
+          <div style="font-size:11.5px;font-weight:700;color:#7dd3fc;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.4px;">+ Prior-Month Deposits Recovered in ${ym} (Added Back to Target: +${fmtCurrency(recovAddBack)})</div>
+          <table class="data-table drill-table"><thead><tr><th>Deposit → Recov.</th><th>Customer</th><th>Acct #</th><th>Unit</th><th>1-Mo. Amort. (Added Back)</th></tr></thead><tbody>${
+            depAdjModal.recoveredBackRows.map((dr) => `<tr><td class="drill-date">Dep ${dr.depositDate || dr.depYm}<div style="font-size:9.5px;color:#86efac;">✓ Recov. ${dr.recoveredDate}</div></td><td class="drill-cust"><strong>${dr.customer_name || ''}</strong></td><td class="drill-acct">${dr.account_no || ''}</td><td class="drill-unit">${dr.cleanModel || dr.item || ''}</td><td class="drill-money" style="color:#7dd3fc;"><strong>+${fmtCurrency(dr.ciAmort)}</strong><div style="font-size:9.5px;color:#94a3b8;">Balances ${dr.depYm} ded.</div></td></tr>`).join('')
+          }</tbody></table>
+        </div>`
+      : '';
+    const excludedRecovHtml = depAdjModal.excludedRecoveryRows.length
+      ? `<div style="margin-top:14px;">
+          <div style="font-size:11.5px;font-weight:700;color:#cbd5e1;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.4px;">🤝 Customer Recovery Hold / Same-Month Recovered — Excluded from Repo Deduction (${depAdjModal.excludedRecoveryRows.length})</div>
+          <table class="data-table drill-table"><thead><tr><th>Deposit / Status</th><th>Customer</th><th>Acct #</th><th>Unit</th><th>1-Mo. Amort. (Not Deducted)</th></tr></thead><tbody>${
+            depAdjModal.excludedRecoveryRows.map((dr) => `<tr><td class="drill-date">${dr.depositDate || dr.depYm}<div style="font-size:9.5px;color:${dr.recoveryStatus === 'RECOVERED' ? '#86efac' : '#7dd3fc'};">${dr.recoveryStatus === 'RECOVERED' ? `✓ Recovered ${dr.recoveredDate}` : '🤝 Willing to Pay'}</div></td><td class="drill-cust"><strong>${dr.customer_name || ''}</strong></td><td class="drill-acct">${dr.account_no || ''}</td><td class="drill-unit">${dr.cleanModel || dr.item || ''}</td><td class="drill-money muted">₱0 <div style="font-size:9.5px;">${dr.recoveryNote ? dr.recoveryNote : `(${fmtCurrency(dr.ciAmort)} not ded.)`}</div></td></tr>`).join('')
+          }</tbody></table>
+        </div>`
+      : '';
+    const laterImpactHtml = laterRecovAmort > 0
+      ? (() => {
+          const unadjustedQ = (row.effectiveBomQuota || 0) + laterRecovAmort;
+          const collTotal = row.collForQuota ?? (row.a?.collAmount || 0) + (row.rebateCredit || 0);
+          const hitAfterRecov = unadjustedQ > 0 && collTotal >= unadjustedQ;
+          const hitOriginal = row.hitQuota;
+          const flipsToMiss = hitOriginal && !hitAfterRecov;
+          const diffVsUnadj = collTotal - unadjustedQ;
+          return `<div style="margin-top:14px;background:#151b23;border:1px solid ${flipsToMiss ? 'rgba(245,158,11,0.55)' : 'rgba(52,211,153,0.45)'};border-left:4px solid ${flipsToMiss ? '#f59e0b' : '#34d399'};border-radius:8px;padding:10px 12px;font-size:11.5px;line-height:1.5;">
+            <div style="font-weight:800;color:${flipsToMiss ? '#fde68a' : '#86efac'};margin-bottom:4px;">⚖️ Post-Close Recovery Impact Check (${depAdjModal.laterRecoveredRows.length} deposited unit recovered later)</div>
+            <div>• <strong>Finalized Quota (with deposit ded.):</strong> ${fmtCurrency(row.effectiveBomQuota || 0)} &nbsp;|&nbsp; <strong>Unadjusted Quota (without recovered unit):</strong> ${fmtCurrency(unadjustedQ)}</div>
+            <div>• <strong>Actual Credited (Cash + Rebates):</strong> ${fmtCurrency(collTotal)} (${diffVsUnadj >= 0 ? `+${fmtCurrency(diffVsUnadj)} vs unadjusted` : `${fmtCurrency(Math.abs(diffVsUnadj))} short vs unadjusted`})</div>
+            <div style="margin-top:4px;color:#e2e8f0;">${
+              hitAfterRecov
+                ? `<strong>✓ Result:</strong> Your finalized HIT and already-paid incentives are <strong>100% unaffected</strong> — Actual Credited still clears the unadjusted quota. The <strong>+${fmtCurrency(laterRecovAmort)}</strong> offset carries into the recovery month so collections aren't double-counted.`
+                : !hitOriginal
+                  ? `<strong>✓ Result:</strong> Month remained <strong>Not Hit</strong> either way — no incentive overpayment occurred. The <strong>+${fmtCurrency(laterRecovAmort)}</strong> recovery add-back carries into the recovery month.`
+                  : `<strong>⚠️ Result:</strong> This branch hit ${ym} only because of the <strong>−${fmtCurrency(laterRecovAmort)}</strong> deposit deduction. Keeping closed ${ym} locked avoids clawing back already-paid incentives; instead, <strong>+${fmtCurrency(laterRecovAmort)}</strong> is automatically added back to the recovery month's target quota.`
+            }</div>
+          </div>`;
+        })()
+      : '';
+    bodyEl.innerHTML = recordedHtml + depositedHtml + recovAddBackHtml + excludedRecovHtml + laterImpactHtml;
     if (canVerify) {
       bodyEl.querySelectorAll('.q-verify-repo-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
@@ -19212,6 +19518,8 @@ function saveQuotaFinalHistorySnapshot(ym, branchId, snap) {
     prev.actRel === snap.actRel &&
     Math.round(prev.actColl) === Math.round(snap.actColl) &&
     Math.round(prev.effectiveBomQuota) === Math.round(snap.effectiveBomQuota) &&
+    Math.round(prev.recoveredAddBack || 0) === Math.round(snap.recoveredAddBack || 0) &&
+    Math.round(prev.laterRecoveredAmort || 0) === Math.round(snap.laterRecoveredAmort || 0) &&
     prev.minRel === snap.minRel &&
     prev.maxRel === snap.maxRel
   ) {
@@ -19293,23 +19601,16 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
     const { ciAmort } = resolveRepoCiAmortization(r, pdByAcct, instByAcct, amortOverrides);
     a.repoMonthlyDed += ciAmort;
   }
-  let pendingRepoCount = 0;
-  let pendingRepoDed = 0;
-  const repCurYm = todayStr.slice(0, 7);
-  const repPrevYm = typeof addMonthsIsoClient === 'function' ? addMonthsIsoClient(`${repCurYm}-01`, -1).slice(0, 7) : '';
-  const repDepositsSrc = (Array.isArray(data?.deposits) && data.deposits.length) ? data.deposits : (state.quotasData?.deposits || ghBundleCache?.allDeposits || []);
-  if (typeof buildDepositedRepoRows === 'function' && repDepositsSrc.length) {
-    const depRows = buildDepositedRepoRows(repDepositsSrc, branchId, '', repDepDatesMap, pdByAcct, instByAcct, amortOverrides).filter((dr) => {
-      if (!dr.isSubjectForRepo) return false;
-      const depYm = dr.depositDate ? dr.depositDate.slice(0, 7) : '';
-      const relYm = String(dr.release_date || '').slice(0, 7);
-      return depYm
-        ? depYm === ym
-        : ((ym === repCurYm && (!relYm || relYm <= ym)) || (ym === repPrevYm && (!relYm || relYm <= ym)));
-    });
-    pendingRepoCount = depRows.length;
-    pendingRepoDed = depRows.reduce((s, r) => s + Math.round(Number(r.ciAmort || 0)), 0);
-  }
+  const repAdj = typeof computeBranchDepositQuotaAdjustments === 'function'
+    ? computeBranchDepositQuotaAdjustments(data, ym, branchId, pdByAcct, instByAcct, amortOverrides, repDepDatesMap)
+    : { pendingRepoCount: 0, pendingRepoDed: 0, recoveredAddBack: 0, recoveredAddBackCount: 0, laterRecoveredAmort: 0, laterRecoveredCount: 0, recoveryHoldCount: 0 };
+  const pendingRepoCount = repAdj.pendingRepoCount || 0;
+  const pendingRepoDed = repAdj.pendingRepoDed || 0;
+  const recoveredAddBack = Math.round(repAdj.recoveredAddBack || 0);
+  const recoveredAddBackCount = repAdj.recoveredAddBackCount || 0;
+  const laterRecoveredAmort = Math.round(repAdj.laterRecoveredAmort || 0);
+  const laterRecoveredCount = repAdj.laterRecoveredCount || 0;
+  const recoveryHoldCount = repAdj.recoveryHoldCount || 0;
 
   const allMonthKeysDesc = Object.keys(data?.quotas?.months || {}).filter((m) => m < ym).sort((x, y) => y.localeCompare(x));
   const savedCiCount = Number(t.ciCount) > 0 ? parseInt(t.ciCount, 10) : 0;
@@ -19339,7 +19640,7 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
   const estBomQ = realSchedQuota > 0 ? realSchedQuota : Number((estBom46 * 0.275 + estBom712 * 0.11).toFixed(2));
   let rawBomQuota = savedBomQuota > 0 ? savedBomQuota : estBomQ;
   let repoDed = Math.round(a.repoMonthlyDed || 0) + Math.round(pendingRepoDed || 0);
-  let effectiveBomQuota = rawBomQuota > 0 ? Math.max(0, rawBomQuota - repoDed) : 0;
+  let effectiveBomQuota = rawBomQuota > 0 ? Math.max(0, rawBomQuota - repoDed + recoveredAddBack) : 0;
   let rebateCredit = Math.round(a.detectedRebateCredit || 0);
   let actColl = a.collAmount;
   let collForQuota = actColl + rebateCredit;
@@ -19359,7 +19660,7 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
     maxRel = Number(archived.maxRel) || maxRel;
     rawBomQuota = Number(archived.rawBomQuota) || rawBomQuota;
     repoDed = Number(archived.repoDed) || 0;
-    effectiveBomQuota = Number(archived.effectiveBomQuota) || Math.max(0, rawBomQuota - repoDed);
+    effectiveBomQuota = Number(archived.effectiveBomQuota) || Math.max(0, rawBomQuota - repoDed + recoveredAddBack);
     actColl = Number(archived.actColl) || 0;
     rebateCredit = Number(archived.rebateCredit) || 0;
     collForQuota = Number(archived.collForQuota) || (actColl + rebateCredit);
@@ -19372,7 +19673,7 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
     fromArchivedSnapshot = true;
   } else if (isPastMonth && (actColl > 0 || actRel > 0)) {
     saveQuotaFinalHistorySnapshot(ym, branchId, {
-      ym, branchId, minRel, maxRel, ciCount, rawBomQuota, repoDed, effectiveBomQuota,
+      ym, branchId, minRel, maxRel, ciCount, rawBomQuota, repoDed, recoveredAddBack, laterRecoveredAmort, effectiveBomQuota,
       actRel, relPrincipal, relFinanced, actColl, collCount, rebateCredit, collForQuota,
       penaltiesAmount, repoCount,
     });
@@ -19380,6 +19681,8 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
 
   const isEstBom = savedBomQuota <= 0 && estBomQ > 0 && !fromArchivedSnapshot;
   const hitQuota = effectiveBomQuota > 0 && collForQuota >= effectiveBomQuota;
+  const hitWithoutLaterRecov = (effectiveBomQuota + laterRecoveredAmort) > 0 && collForQuota >= (effectiveBomQuota + laterRecoveredAmort);
+  const laterRecoveredFlipsHit = laterRecoveredAmort > 0 && hitQuota && !hitWithoutLaterRecov;
   const hitMax = maxRel > 0 && actRel >= maxRel;
   const hitMin = minRel > 0 && actRel >= minRel;
   const collPct = effectiveBomQuota > 0 ? (collForQuota / effectiveBomQuota) * 100 : 0;
@@ -19420,7 +19723,8 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
     ym, monthLabel, branchId, branchName, ciCount, soloOrNoManager: Boolean(t.soloOrNoManager),
     isPastMonth, isCurMonth, isFutureMonth, fromArchivedSnapshot,
     minRel, maxRel, isEstRel, rawBomQuota, repoDed, effectiveBomQuota, isEstBom,
-    pendingRepoCount, pendingRepoDed, possibleTargetQuota: effectiveBomQuota > 0 ? Math.max(0, effectiveBomQuota - pendingRepoDed) : 0,
+    pendingRepoCount, pendingRepoDed, recoveredAddBack, recoveredAddBackCount, laterRecoveredAmort, laterRecoveredCount, laterRecoveredFlipsHit, recoveryHoldCount,
+    possibleTargetQuota: effectiveBomQuota > 0 ? Math.max(0, effectiveBomQuota - pendingRepoDed) : 0,
     actRel, relPrincipal, relFinanced,
     actColl, collCount, rebateCredit, collForQuota, penaltiesAmount, repoCount,
     hitQuota, hitMin, hitMax, collPct, collDiff,
@@ -19570,8 +19874,18 @@ function renderQuotaFinalReportModal() {
       </div>
       ${r.repoDed > 0 ? `
         <div class="qfr-kv-row">
-          <span style="color:#94a3b8;">Less: Same-Month Repo Ded. (${fmtNum(r.repoCount)} unit${r.repoCount === 1 ? '' : 's'})</span>
+          <span style="color:#94a3b8;">Less: Same-Month Repo Ded. (${fmtNum(r.repoCount + (r.pendingRepoCount || 0))} unit${(r.repoCount + (r.pendingRepoCount || 0)) === 1 ? '' : 's'})</span>
           <span style="font-weight:700;color:#dfd09b;">−${fmtCurrency(r.repoDed)}</span>
+        </div>` : ''}
+      ${r.recoveredAddBack > 0 ? `
+        <div class="qfr-kv-row">
+          <span style="color:#94a3b8;">Plus: Prior-Mo. Deposits Recovered (${fmtNum(r.recoveredAddBackCount || 1)} unit${(r.recoveredAddBackCount || 1) === 1 ? '' : 's'})</span>
+          <span style="font-weight:700;color:#7dd3fc;">+${fmtCurrency(r.recoveredAddBack)}</span>
+        </div>` : ''}
+      ${r.laterRecoveredAmort > 0 ? `
+        <div class="qfr-kv-row">
+          <span style="color:#94a3b8;">Post-Close Recovery Check (${fmtNum(r.laterRecoveredCount || 1)} recov. later • ${fmtCurrency(r.laterRecoveredAmort)})</span>
+          <span style="font-weight:700;color:${r.laterRecoveredFlipsHit ? '#fde68a' : '#86efac'};">${r.laterRecoveredFlipsHit ? '⚠ Relied on ded. (offset next mo)' : '✓ Finalized Hit Unaffected'}</span>
         </div>` : ''}
       <div class="qfr-kv-row" style="border-bottom:1px dashed #253040;padding-bottom:6px;margin-bottom:4px;">
         <span style="font-weight:700;color:#cbd5e1;">Final Target Quota</span>
@@ -23638,6 +23952,10 @@ function evaluateDepositRepoWindow(dep, depositDatesMap, curToday = todayStr) {
   const entry = depositDatesMap?.[depKey] || null;
   const rawDate = String(entry?.depositDate || '').trim().slice(0, 10);
   const depositDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '';
+  const recoveryStatus = getDepositRecoveryStatus(entry);
+  const rawRecovDt = String(entry?.recoveredDate || '').trim().slice(0, 10);
+  const recoveredDate = /^\d{4}-\d{2}-\d{2}$/.test(rawRecovDt) ? rawRecovDt : '';
+  const recoveryNote = String(entry?.recoveryNote || '').trim();
   const repoDueDate = depositDate ? addMonthsIsoClient(depositDate, 1) : '';
   const curYm = String(curToday || manilaTodayClient()).slice(0, 7);
   const nextYm = addMonthsIsoClient(`${curYm}-01`, 1).slice(0, 7);
@@ -23645,7 +23963,17 @@ function evaluateDepositRepoWindow(dep, depositDatesMap, curToday = todayStr) {
   let windowLabel = 'Set Deposit Date';
   let windowOrder = 3;
   let isSubjectForRepo = true;
-  if (repoDueDate) {
+  if (recoveryStatus === 'RECOVERY_PENDING') {
+    windowKind = 'RECOVERY_PENDING';
+    windowLabel = recoveryNote ? `🤝 Willing to Pay (${recoveryNote})` : '🤝 Willing to Pay (Customer Recovery)';
+    windowOrder = 3.2;
+    isSubjectForRepo = false;
+  } else if (recoveryStatus === 'RECOVERED') {
+    windowKind = 'RECOVERED';
+    windowLabel = `✓ Recovered${recoveredDate ? ` ${recoveredDate}` : ''}`;
+    windowOrder = 5;
+    isSubjectForRepo = false;
+  } else if (repoDueDate) {
     const dueYm = repoDueDate.slice(0, 7);
     if (dueYm < curYm) {
       windowKind = 'OVERDUE';
@@ -23670,6 +23998,9 @@ function evaluateDepositRepoWindow(dep, depositDatesMap, curToday = todayStr) {
     depKey,
     depositDate,
     repoDueDate,
+    recoveryStatus,
+    recoveredDate,
+    recoveryNote,
     windowKind,
     windowLabel,
     windowOrder,
@@ -23680,13 +24011,15 @@ function evaluateDepositRepoWindow(dep, depositDatesMap, curToday = todayStr) {
 
 function buildDepositedRepoRows(depositsList, branchFilter, searchQ, depositDatesMap, pdByAcct, instByAcct, amortOv, curToday = todayStr) {
   const rows = [];
+  const seenKeys = new Set();
   for (const d of depositsList || []) {
     if (branchFilter && branchFilter !== 'ALL' && d.branch_id !== branchFilter) continue;
+    const ev = evaluateDepositRepoWindow(d, depositDatesMap, curToday);
+    seenKeys.add(ev.depKey);
     if (searchQ) {
-      const hay = `${d.item || ''} ${d.account_no || ''} ${d.customer_name || ''} ${d.release_date || ''}`.toLowerCase();
+      const hay = `${d.item || ''} ${d.account_no || ''} ${d.customer_name || ''} ${d.release_date || ''} ${ev.recoveryNote || ''}`.toLowerCase();
       if (!hay.includes(searchQ)) continue;
     }
-    const ev = evaluateDepositRepoWindow(d, depositDatesMap, curToday);
     const pricing = computeRepoPricingRow(
       { ...d, repo_date: ev.depositDate || d.release_date || curToday },
       pdByAcct,
@@ -23694,6 +24027,37 @@ function buildDepositedRepoRows(depositsList, branchFilter, searchQ, depositDate
       amortOv
     );
     rows.push({ ...d, ...pricing, ...ev, isDeposited: true });
+  }
+  for (const [dk, entry] of Object.entries(depositDatesMap || {})) {
+    if (seenKeys.has(dk)) continue;
+    const st = getDepositRecoveryStatus(entry);
+    if (st !== 'RECOVERED') continue;
+    const parts = dk.split('::');
+    const bid = entry.cachedBranchId || parts[0] || '';
+    if (!bid || (branchFilter && branchFilter !== 'ALL' && bid !== branchFilter)) continue;
+    const synthetic = {
+      branch_id: bid,
+      account_no: entry.cachedAccountNo || parts.slice(1).join('::'),
+      item: entry.cachedItem || parts.slice(1).join('::'),
+      customer_name: entry.cachedCustomerName || '',
+      release_date: entry.cachedReleaseDate || '',
+      amount: Number(entry.cachedAmount) || 0,
+      balance: Number(entry.cachedBalance) || 0,
+      _fromRecoveredCache: true,
+    };
+    const ev = evaluateDepositRepoWindow(synthetic, depositDatesMap, curToday);
+    if (searchQ) {
+      const hay = `${synthetic.item} ${synthetic.account_no} ${synthetic.customer_name} ${synthetic.release_date} ${ev.recoveryNote}`.toLowerCase();
+      if (!hay.includes(searchQ)) continue;
+    }
+    const pricing = computeRepoPricingRow(
+      { ...synthetic, repo_date: ev.depositDate || synthetic.release_date || curToday },
+      pdByAcct,
+      instByAcct,
+      amortOv
+    );
+    if (!pricing.ciAmort && entry.cachedCiAmort) pricing.ciAmort = Number(entry.cachedCiAmort) || 0;
+    rows.push({ ...synthetic, ...pricing, ...ev, isDeposited: true });
   }
   return rows.sort(
     (a, b) => a.windowOrder - b.windowOrder || String(a.repoDueDate || b.release_date || '').localeCompare(String(b.repoDueDate || a.release_date || ''))
@@ -23733,39 +24097,47 @@ function renderDepositedInvCardsHtml(depRows) {
     .map((r) => {
       const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
       const bName = branchNames[r.branch_id] || r.branch_id;
-      const badgeStyle = r.windowKind === 'OVERDUE'
-        ? 'background:rgba(239,68,68,0.2);color:#fca5a5;border-color:#ef4444;'
-        : r.windowKind === 'THIS_MONTH'
-          ? 'background:rgba(249,115,22,0.22);color:#fed7aa;border-color:#f97316;'
-          : r.windowKind === 'NEXT_MONTH'
-            ? 'background:rgba(245,158,11,0.2);color:#fde68a;border-color:#f59e0b;'
-            : 'background:rgba(148,163,184,0.16);color:#cbd5e1;border-color:rgba(148,163,184,0.4);';
+      const badgeStyle = r.windowKind === 'RECOVERY_PENDING'
+        ? 'background:rgba(56,189,248,0.18);color:#bae6fd;border-color:#38bdf8;'
+        : r.windowKind === 'RECOVERED'
+          ? 'background:rgba(52,211,153,0.18);color:#86efac;border-color:#34d399;'
+          : r.windowKind === 'OVERDUE'
+            ? 'background:rgba(239,68,68,0.2);color:#fca5a5;border-color:#ef4444;'
+            : r.windowKind === 'THIS_MONTH'
+              ? 'background:rgba(249,115,22,0.22);color:#fed7aa;border-color:#f97316;'
+              : r.windowKind === 'NEXT_MONTH'
+                ? 'background:rgba(245,158,11,0.2);color:#fde68a;border-color:#f59e0b;'
+                : 'background:rgba(148,163,184,0.16);color:#cbd5e1;border-color:rgba(148,163,184,0.4);';
       const thumb = assets.imageUrl
         ? `<img src="${assets.imageUrl}" alt="${r.cleanModel}" style="width:48px;height:48px;object-fit:contain;background:#fff;border-radius:8px;padding:2px;flex:0 0 48px;" loading="lazy" />`
         : `<div style="width:48px;height:48px;border-radius:8px;overflow:hidden;flex:0 0 48px;border:1px solid var(--border-soft);">${renderAppRepoBrandThumb(assets.brand, true)}</div>`;
+      const isRecovHold = r.recoveryStatus === 'RECOVERY_PENDING';
       return `
-        <div class="model-card dep-inv-open-repo" style="cursor:pointer;border-color:rgba(245,158,11,0.42);background:linear-gradient(165deg,#2a2114 0%,#1a1815 100%);">
+        <div class="model-card dep-inv-open-repo" style="cursor:pointer;border-color:${isRecovHold ? 'rgba(56,189,248,0.45)' : 'rgba(245,158,11,0.42)'};background:${isRecovHold ? 'linear-gradient(165deg,#122230 0%,#151b23 100%)' : 'linear-gradient(165deg,#2a2114 0%,#1a1815 100%)'};">
           <div class="model-card-head">
             <div style="display:flex;gap:9px;align-items:center;min-width:0;">
               ${thumb}
               <div style="min-width:0;">
-                <div class="model-card-name" style="color:#fef3c7;">${r.cleanModel}</div>
+                <div class="model-card-name" style="color:${isRecovHold ? '#bae6fd' : '#fef3c7'};">${r.cleanModel}</div>
                 <div class="model-card-code">${r.account_no || '—'} • ${r.customer_name || ''}</div>
               </div>
             </div>
-            <div class="model-card-qty" style="background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid rgba(245,158,11,0.5);">1 unit</div>
+            <div class="model-card-qty" style="background:${isRecovHold ? 'rgba(56,189,248,0.18)' : 'rgba(245,158,11,0.2)'};color:${isRecovHold ? '#7dd3fc' : '#fbbf24'};border:1px solid ${isRecovHold ? 'rgba(56,189,248,0.45)' : 'rgba(245,158,11,0.5)'};">${isRecovHold ? 'Recovery' : '1 unit'}</div>
           </div>
           <div class="model-branch-pills">
             <span class="branch-pill ok">${bName}</span>
             <span class="lifecycle-pill" style="${badgeStyle}">${r.windowLabel}</span>
           </div>
           <div class="model-price-row" style="padding-top:6px;border-top:1px solid rgba(255,255,255,.06);display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span>Repo SRP: <strong>${fmtCurrency(r.suggestedSrp)}</strong></span>
-            ${isOwnerView ? `<span>Possible Income: <strong style="color:#4ade80;">${fmtCurrency(r.cashPrice)}</strong></span>` : `<span>Cash: <strong style="color:var(--green);">${fmtCurrency(r.cashPrice)}</strong></span>`}
+            ${isRecovHold
+              ? `<span style="color:#7dd3fc;font-weight:700;">Held for Customer (Not For Resale)</span>`
+              : `<span>Repo SRP: <strong>${fmtCurrency(r.suggestedSrp)}</strong></span>
+                 ${isOwnerView ? `<span>Possible Income: <strong style="color:#4ade80;">${fmtCurrency(r.cashPrice)}</strong></span>` : `<span>Cash: <strong style="color:var(--green);">${fmtCurrency(r.cashPrice)}</strong></span>`}`}
           </div>
           <div class="repo-card-actions">
             <span class="small muted">Bal Due: ${fmtCurrency(r.balance)}</span>
             <button type="button" class="secondary dep-inv-date-btn" data-dep-key="${r.depKey}" data-dep-date="${r.depositDate || ''}" data-label="${r.cleanModel.replace(/"/g, '&quot;')}" style="padding:2px 7px;font-size:10.5px;min-height:0;margin-left:auto;">📅 ${r.depositDate || 'Set Date'}</button>
+            <button type="button" class="secondary dep-inv-recov-btn" data-dep-key="${r.depKey}" data-recov-status="${isRecovHold ? 'RECOVERED' : 'RECOVERY_PENDING'}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:rgba(56,189,248,0.55);color:#7dd3fc;" title="${isRecovHold ? 'Mark customer paid & recovered unit' : 'Mark customer willing to pay & recover unit'}">${isRecovHold ? '✓ Recovered' : '🤝 Recovery'}</button>
             <button type="button" class="secondary inv-item-qr-btn" data-qr-scope="deposited" data-qr-id="${r.depKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;" title="Print unique QR sticker for this deposited unit">🏷️ QR</button>
           </div>
         </div>
@@ -23777,7 +24149,7 @@ function renderDepositedInvCardsHtml(depRows) {
 function renderDepositedRepoSection(allDepositsList, branchFilter, searchQ, pdByAcct, instByAcct, amortOv) {
   const tbody = document.querySelector('#repoDepositedTable tbody');
   const sumEl = document.getElementById('repoDepositedSummary');
-  if (!tbody) return { dueCount: 0, totalCount: 0, filteredDeps: [] };
+  if (!tbody) return { dueCount: 0, totalCount: 0, recoveryPendingCount: 0, recoveredCount: 0, filteredDeps: [], subjectRepoDeps: [], recoveryPendingDeps: [] };
 
   const allDeps = buildDepositedRepoRows(
     allDepositsList,
@@ -23793,15 +24165,22 @@ function renderDepositedRepoSection(allDepositsList, branchFilter, searchQ, pdBy
   const thisMoCnt = allDeps.filter((x) => x.windowKind === 'THIS_MONTH').length;
   const nextMoCnt = allDeps.filter((x) => x.windowKind === 'NEXT_MONTH').length;
   const needsCnt = allDeps.filter((x) => x.windowKind === 'NEEDS_DATE').length;
+  const recovPendingCnt = allDeps.filter((x) => x.recoveryStatus === 'RECOVERY_PENDING').length;
+  const recovDoneCnt = allDeps.filter((x) => x.recoveryStatus === 'RECOVERED').length;
   const futureCnt = allDeps.filter((x) => x.windowKind === 'FUTURE').length;
   const dueCount = overdueCnt + thisMoCnt + nextMoCnt;
+  const subjectRepoDeps = allDeps.filter((x) => x.isSubjectForRepo && x.windowKind !== 'FUTURE');
+  const recoveryPendingDeps = allDeps.filter((x) => x.recoveryStatus === 'RECOVERY_PENDING');
 
   const filterMode = document.getElementById('repoDepositWindowFilter')?.value || 'SUBJECT_OR_PENDING';
   const visible = allDeps.filter((x) => {
-    if (filterMode === 'DUE_THIS_NEXT') return x.windowKind === 'OVERDUE' || x.windowKind === 'THIS_MONTH' || x.windowKind === 'NEXT_MONTH';
-    if (filterMode === 'THIS_MONTH') return x.windowKind === 'THIS_MONTH' || x.windowKind === 'OVERDUE';
-    if (filterMode === 'NEXT_MONTH') return x.windowKind === 'NEXT_MONTH';
-    if (filterMode === 'SUBJECT_OR_PENDING') return x.windowKind !== 'FUTURE';
+    if (filterMode === 'SUBJECT_ONLY') return x.recoveryStatus === 'SUBJECT_FOR_REPO' && x.windowKind !== 'FUTURE';
+    if (filterMode === 'RECOVERY_PENDING') return x.recoveryStatus === 'RECOVERY_PENDING';
+    if (filterMode === 'RECOVERED') return x.recoveryStatus === 'RECOVERED';
+    if (filterMode === 'DUE_THIS_NEXT') return x.recoveryStatus === 'SUBJECT_FOR_REPO' && (x.windowKind === 'OVERDUE' || x.windowKind === 'THIS_MONTH' || x.windowKind === 'NEXT_MONTH');
+    if (filterMode === 'THIS_MONTH') return x.recoveryStatus === 'SUBJECT_FOR_REPO' && (x.windowKind === 'THIS_MONTH' || x.windowKind === 'OVERDUE');
+    if (filterMode === 'NEXT_MONTH') return x.recoveryStatus === 'SUBJECT_FOR_REPO' && x.windowKind === 'NEXT_MONTH';
+    if (filterMode === 'SUBJECT_OR_PENDING') return x.recoveryStatus === 'RECOVERY_PENDING' || (x.recoveryStatus === 'SUBJECT_FOR_REPO' && x.windowKind !== 'FUTURE');
     return true;
   });
   lastDepositedRepoRows = visible;
@@ -23812,6 +24191,8 @@ function renderDepositedRepoSection(allDepositsList, branchFilter, searchQ, pdBy
       + ` • <strong style="color:#fdba74;">🟠 ${thisMoCnt} This Month</strong>`
       + ` • <strong style="color:#fde68a;">🟡 ${nextMoCnt} Next Month</strong>`
       + ` • <span style="color:#cbd5e1;">📅 ${needsCnt} Needs Date</span>`
+      + (recovPendingCnt > 0 ? ` • <strong style="color:#7dd3fc;">🤝 ${recovPendingCnt} Willing to Pay</strong>` : '')
+      + (recovDoneCnt > 0 ? ` • <strong style="color:#86efac;">✓ ${recovDoneCnt} Recovered</strong>` : '')
       + (futureCnt > 0 ? ` • <span style="color:var(--muted);">🟢 ${futureCnt} Later</span>` : '')
       + ` • Showing <strong>${visible.length}</strong> of ${allDeps.length}`;
   }
@@ -23821,18 +24202,37 @@ function renderDepositedRepoSection(allDepositsList, branchFilter, searchQ, pdBy
   tbody.innerHTML = visible.length
     ? visible.map((r) => {
         const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
-        const badgeHtml = r.windowKind === 'OVERDUE'
-          ? `<span class="badge badge-danger">${r.windowLabel}</span>`
-          : r.windowKind === 'THIS_MONTH'
-            ? `<span class="badge" style="background:rgba(249,115,22,0.22);color:#fed7aa;border:1px solid #f97316;">${r.windowLabel}</span>`
-            : r.windowKind === 'NEXT_MONTH'
-              ? `<span class="badge" style="background:rgba(245,158,11,0.2);color:#fde68a;border:1px solid #f59e0b;">${r.windowLabel}</span>`
-              : r.windowKind === 'FUTURE'
-                ? `<span class="badge badge-ok">${r.windowLabel}</span>`
-                : `<span class="badge" style="background:rgba(148,163,184,0.16);color:#cbd5e1;">📅 Set Deposit Date</span>`;
+        const badgeHtml = r.windowKind === 'RECOVERY_PENDING'
+          ? `<span class="badge" style="background:rgba(56,189,248,0.18);color:#bae6fd;border:1px solid #38bdf8;">${escHtml(r.windowLabel)}</span>`
+          : r.windowKind === 'RECOVERED'
+            ? `<span class="badge badge-ok">${escHtml(r.windowLabel)}</span>${r.recoveryNote ? `<div class="small muted" style="margin-top:2px;">${escHtml(r.recoveryNote)}</div>` : ''}`
+            : r.windowKind === 'OVERDUE'
+              ? `<span class="badge badge-danger">${r.windowLabel}</span>`
+              : r.windowKind === 'THIS_MONTH'
+                ? `<span class="badge" style="background:rgba(249,115,22,0.22);color:#fed7aa;border:1px solid #f97316;">${r.windowLabel}</span>`
+                : r.windowKind === 'NEXT_MONTH'
+                  ? `<span class="badge" style="background:rgba(245,158,11,0.2);color:#fde68a;border:1px solid #f59e0b;">${r.windowLabel}</span>`
+                  : r.windowKind === 'FUTURE'
+                    ? `<span class="badge badge-ok">${r.windowLabel}</span>`
+                    : `<span class="badge" style="background:rgba(148,163,184,0.16);color:#cbd5e1;">📅 Set Deposit Date</span>`;
         const thumbBox = assets.imageUrl
           ? `<img src="${assets.imageUrl}" alt="${assets.brand}" class="dep-calc-open" data-dep-key="${r.depKey}" style="width:34px;height:34px;object-fit:cover;border-radius:6px;cursor:pointer;flex-shrink:0;border:1px solid var(--border-soft);" />`
           : `<div class="dep-calc-open" data-dep-key="${r.depKey}" style="width:34px;height:34px;border-radius:6px;overflow:hidden;cursor:pointer;flex-shrink:0;border:1px solid var(--border-soft);">${renderAppRepoBrandThumb(assets.brand, true)}</div>`;
+        const resaleCell = r.recoveryStatus === 'RECOVERY_PENDING'
+          ? `<span style="color:#7dd3fc;font-weight:700;font-size:11.5px;">Held for Customer</span><div class="small muted">Excluded from Repo Resale</div>`
+          : r.recoveryStatus === 'RECOVERED'
+            ? `<span style="color:#86efac;font-weight:700;font-size:11.5px;">Paid &amp; Released</span><div class="small muted">Amort ${fmtCurrency(r.ciAmort)}/mo</div>`
+            : `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span><strong style="color:var(--green);">Cash ${fmtCurrency(r.cashPrice)}</strong><div class="small muted">SRP ${fmtCurrency(r.suggestedSrp)}</div></span>
+                <button type="button" class="secondary dep-calc-open" data-dep-key="${r.depKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:var(--gold);color:var(--gold-bright);">📲 Terms</button>
+              </div>`;
+        const actionSel = `
+          <select class="dep-recovery-sel" data-dep-key="${r.depKey}" style="padding:4px 6px;font-size:11px;min-height:0;width:auto;max-width:175px;border-color:${r.recoveryStatus === 'RECOVERED' ? '#34d399' : r.recoveryStatus === 'RECOVERY_PENDING' ? '#38bdf8' : '#334155'};">
+            <option value="SUBJECT_FOR_REPO" ${r.recoveryStatus === 'SUBJECT_FOR_REPO' ? 'selected' : ''}>⏳ Subject for Repo</option>
+            <option value="RECOVERY_PENDING" ${r.recoveryStatus === 'RECOVERY_PENDING' ? 'selected' : ''}>🤝 Willing to Pay (Recovery)</option>
+            <option value="RECOVERED" ${r.recoveryStatus === 'RECOVERED' ? 'selected' : ''}>✓ Recovered (Paid)</option>
+          </select>
+        `;
         return `
           <tr>
             <td>${branchNames[r.branch_id] || r.branch_id}</td>
@@ -23850,24 +24250,28 @@ function renderDepositedRepoSection(allDepositsList, branchFilter, searchQ, pdBy
               <input type="date" class="dep-date-inp" data-dep-key="${r.depKey}" value="${r.depositDate || ''}" style="width:auto;padding:3px 6px;font-size:11.5px;min-height:0;" title="Date customer deposited the unit (Repo Due = +1 month)" />
             </td>
             <td>${badgeHtml}</td>
-            <td><strong style="color:#fbbf24;">${fmtCurrency(r.balance)}</strong><div class="small muted">Contract: ${fmtCurrency(r.amount)}</div></td>
-            <td>
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <span><strong style="color:var(--green);">Cash ${fmtCurrency(r.cashPrice)}</strong><div class="small muted">SRP ${fmtCurrency(r.suggestedSrp)}</div></span>
-                <button type="button" class="secondary dep-calc-open" data-dep-key="${r.depKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:var(--gold);color:var(--gold-bright);">📲 Terms</button>
-              </div>
-            </td>
+            <td><strong style="color:#fbbf24;">${fmtCurrency(r.balance)}</strong><div class="small muted">Contract: ${fmtCurrency(r.amount)} • ${fmtCurrency(r.ciAmort)}/mo</div></td>
+            <td>${resaleCell}</td>
+            <td>${actionSel}</td>
           </tr>
         `;
       }).join('')
-    : '<tr><td colspan="7" class="muted">No deposited units match this filter.</td></tr>';
+    : '<tr><td colspan="8" class="muted">No deposited units match this filter.</td></tr>';
 
   tbody.querySelectorAll('.dep-date-inp').forEach((inp) => {
     inp.addEventListener('change', async () => {
       const dk = inp.dataset.depKey;
       await saveDepositDateEntry(dk, inp.value || '');
-      renderRepoPricingTool();
-      if (state.inventory && typeof renderInventory === 'function') renderInventory();
+      triggerDepositViewsRefresh();
+    });
+  });
+
+  tbody.querySelectorAll('.dep-recovery-sel').forEach((sel) => {
+    sel.addEventListener('change', async () => {
+      const dk = sel.dataset.depKey;
+      const r = visible.find((x) => x.depKey === dk) || null;
+      const ok = await promptAndSaveDepositRecovery(dk, sel.value, r);
+      if (!ok && r) sel.value = r.recoveryStatus || 'SUBJECT_FOR_REPO';
     });
   });
 
@@ -23905,7 +24309,7 @@ function renderDepositedRepoSection(allDepositsList, branchFilter, searchQ, pdBy
     });
   });
 
-  return { dueCount, totalCount: allDeps.length, filteredDeps: visible };
+  return { dueCount, totalCount: allDeps.length, recoveryPendingCount: recovPendingCnt, recoveredCount: recovDoneCnt, filteredDeps: visible, subjectRepoDeps, recoveryPendingDeps };
 }
 
 function mountRepoPricingPanel(mode = 'tool') {
@@ -24363,6 +24767,7 @@ function renderRepoBrandGrid({
   modelCards,
   visibleBranches,
   depRows,
+  recoveryPendingDeps = [],
   searchQ,
   viewMode,
   statusFilter = 'ACTIVE_VIEW',
@@ -24382,11 +24787,20 @@ function renderRepoBrandGrid({
 
   const isDepOnly = statusFilter === 'DEPOSITED_REPO';
   const shownCards = isDepOnly ? [] : modelCards;
-  const hasCards = shownCards.length > 0 || depRows.length > 0;
+  const hasCards = shownCards.length > 0 || depRows.length > 0 || recoveryPendingDeps.length > 0;
   if (!hasCards) {
     grid.innerHTML = '<div class="muted small">No repo units match this filter. Switch status filter to "All repos" to see Sold/Damaged history.</div>';
     return;
   }
+
+  const recoveryHoldCardHtml = recoveryPendingDeps.length ? `
+    <div class="brand-group expanded" style="margin-top:10px;border-color:rgba(56,189,248,0.45);">
+      <div class="brand-tile" style="cursor:default;--brand-accent:#38bdf8;--brand-bg:#102232;">
+        <span class="brand-tile-name" style="color:#7dd3fc;">🤝 CUSTOMER RECOVERY HOLD — WILLING TO PAY (${recoveryPendingDeps.length})</span>
+        <span style="font-size:11px;color:#bae6fd;font-weight:700;">Excluded from Repo Resale</span>
+      </div>
+      ${renderDepositedInvCardsHtml(recoveryPendingDeps)}
+    </div>` : '';
 
   if (viewMode === 'flat' || isDepOnly) {
     const depIncome = depRows.reduce((s, d) => s + (Number(d.cashPrice) || 0), 0);
@@ -24398,7 +24812,8 @@ function renderRepoBrandGrid({
             ${isOwnerView && depIncome > 0 ? `<span class="repo-tile-income">If Sold: ${fmtCurrency(depIncome)}</span>` : ''}
           </div>
           ${renderDepositedInvCardsHtml(depRows)}
-        </div>`
+        </div>
+        ${recoveryHoldCardHtml}`
       : `
         <div class="brand-group expanded">
           <div class="brand-tile" style="cursor:default;">
@@ -24414,6 +24829,7 @@ function renderRepoBrandGrid({
             </div>
             ${renderDepositedInvCardsHtml(depRows)}
           </div>` : ''}
+        ${recoveryHoldCardHtml}
       `;
   } else {
     const byBrand = new Map();
@@ -24465,7 +24881,7 @@ function renderRepoBrandGrid({
         </button>
         ${depExpanded ? renderDepositedInvCardsHtml(depRows) : ''}
       </div>
-    ` : '');
+    ` : '') + recoveryHoldCardHtml;
 
     grid.querySelectorAll('.repo-brand-tile').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -24473,7 +24889,7 @@ function renderRepoBrandGrid({
         if (!b) return;
         if (state.expandedRepoBrands.has(b)) state.expandedRepoBrands.delete(b);
         else state.expandedRepoBrands.add(b);
-        renderRepoBrandGrid({ modelCards, visibleBranches, depRows, searchQ, viewMode, statusFilter, isOwnerView, photoMap, branchNames });
+        renderRepoBrandGrid({ modelCards, visibleBranches, depRows, recoveryPendingDeps, searchQ, viewMode, statusFilter, isOwnerView, photoMap, branchNames });
       });
     });
 
@@ -24531,7 +24947,17 @@ function renderRepoBrandGrid({
         return;
       }
       await saveDepositDateEntry(dk, clean);
-      renderRepoPricingTool();
+      triggerDepositViewsRefresh();
+    });
+  });
+
+  grid.querySelectorAll('.dep-inv-recov-btn').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const dk = btn.dataset.depKey;
+      if (!dk) return;
+      const meta = depRows.find((x) => x.depKey === dk) || recoveryPendingDeps.find((x) => x.depKey === dk) || null;
+      await promptAndSaveDepositRecovery(dk, btn.dataset.recovStatus || 'RECOVERY_PENDING', meta);
     });
   });
 
@@ -24740,6 +25166,7 @@ async function renderRepoPricingTool() {
       <button type="button" class="repo-summary-chip${statusFilter === 'DAMAGED' ? ' active' : ''}" data-repo-filter="DAMAGED" style="color:#f87171 !important;">⚠️ Damaged: ${fmtNum(damagedRows.length)}${isOwnerView && damagedOrigCost > 0 ? ` (${fmtCurrency(damagedOrigCost)})` : ''}</button>
       <button type="button" class="repo-summary-chip${statusFilter === 'SOLD' ? ' active' : ''}" data-repo-filter="SOLD" style="color:#cbd5e1 !important;">✅ Sold: ${fmtNum(soldRows.length)}</button>
       ${depStat.totalCount > 0 ? `<button type="button" class="repo-summary-chip${statusFilter === 'DEPOSITED_REPO' ? ' active' : ''}" id="repoDepScrollChip" style="color:#fbbf24 !important;border-color:rgba(245,158,11,0.45) !important;">⏳ ${fmtNum(depStat.dueCount)} Deposited Due / ${fmtNum(depStat.totalCount)}</button>` : ''}
+      ${depStat.recoveryPendingCount > 0 ? `<button type="button" class="repo-summary-chip" id="repoRecovChip" style="color:#7dd3fc !important;border-color:rgba(56,189,248,0.45) !important;">🤝 ${fmtNum(depStat.recoveryPendingCount)} Willing to Pay</button>` : ''}
       ${isOwnerView ? `<span class="small muted">CI Amort Ded.: <strong style="color:var(--text);">${fmtCurrency(totalCiAmort)}</strong></span>` : ''}
       ${isOwnerView ? `<span class="repo-income-chip">💰 Possible Income: ${fmtCurrency(inInvResaleCash)}</span>` : ''}
     `;
@@ -24751,6 +25178,16 @@ async function renderRepoPricingTool() {
         sel.value = sel.value === targetVal ? 'ACTIVE_VIEW' : targetVal;
         renderRepoPricingTool();
       });
+    });
+    sumEl.querySelector('#repoRecovChip')?.addEventListener('click', () => {
+      const vmSel = document.getElementById('repoViewMode');
+      if (vmSel) vmSel.value = 'table';
+      const dw = document.getElementById('repoDepositWindowFilter');
+      if (dw) dw.value = 'RECOVERY_PENDING';
+      renderRepoPricingTool();
+      setTimeout(() => {
+        document.getElementById('repoDepositedSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
     });
     sumEl.querySelector('#repoDepScrollChip')?.addEventListener('click', () => {
       if ((document.getElementById('repoViewMode')?.value || 'brands') === 'table') {
@@ -24784,7 +25221,8 @@ async function renderRepoPricingTool() {
   renderRepoBrandGrid({
     modelCards,
     visibleBranches,
-    depRows: depStat.filteredDeps || [],
+    depRows: depStat.subjectRepoDeps || [],
+    recoveryPendingDeps: depStat.recoveryPendingDeps || [],
     searchQ,
     viewMode,
     statusFilter,

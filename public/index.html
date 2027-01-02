@@ -945,15 +945,18 @@
             <div id="repoDepositedSection" class="sub-panel" style="margin-top:14px;border-color:rgba(245,158,11,0.45);background:rgba(120,53,15,0.12);">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
                 <div>
-                  <h4 style="margin:0;color:#fbbf24;font-size:13.5px;">⏳ Deposited — Subject for Repo (This Month &amp; Next Month)</h4>
-                  <p class="small muted" style="margin:2px 0 0;">Units held on Web AB Deposits become Repo Units <strong>1 month</strong> after Deposit Date. Tap a Deposit Date below to set or update (synced across Owner &amp; Cashiers).</p>
+                  <h4 style="margin:0;color:#fbbf24;font-size:13.5px;">⏳ Deposited Units — Repo Window &amp; Customer Recovery</h4>
+                  <p class="small muted" style="margin:2px 0 0;">Units held on Web AB Deposits become Repo Units <strong>1 month</strong> after Deposit Date unless marked <strong>🤝 Willing to Pay (Customer Recovery)</strong> or <strong>✓ Recovered (Paid)</strong>. Recovery units are excluded from Repo Resale.</p>
                 </div>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                   <select id="repoDepositWindowFilter" style="width:auto;padding:5px 9px;font-size:12px;">
-                    <option value="SUBJECT_OR_PENDING" selected>Subject This/Next Mo (+ Needs Date)</option>
-                    <option value="DUE_THIS_NEXT">Subject This or Next Month Only</option>
-                    <option value="THIS_MONTH">Subject This Month Only</option>
-                    <option value="NEXT_MONTH">Subject Next Month Only</option>
+                    <option value="SUBJECT_OR_PENDING" selected>Active Deposits (For Repo + Willing to Pay)</option>
+                    <option value="SUBJECT_ONLY">⏳ Subject for Repo Only</option>
+                    <option value="RECOVERY_PENDING">🤝 Willing to Pay (Customer Recovery) Only</option>
+                    <option value="RECOVERED">✓ Recovered by Customer (History)</option>
+                    <option value="DUE_THIS_NEXT">Due This or Next Month Only</option>
+                    <option value="THIS_MONTH">Due This Month Only</option>
+                    <option value="NEXT_MONTH">Due Next Month Only</option>
                     <option value="ALL">All Deposited Units</option>
                   </select>
                 </div>
@@ -970,6 +973,7 @@
                       <th>Repo Due &amp; Window</th>
                       <th>Balance Due</th>
                       <th>Projected Repo Resale</th>
+                      <th title="Mark units customers are paying/recovering vs headed for Repo">Recovery Status &amp; Action</th>
                     </tr>
                   </thead>
                   <tbody></tbody>
@@ -1378,41 +1382,6 @@
                 <tbody></tbody>
               </table>
             </div>
-
-            <div id="repoDepositedSection" class="sub-panel" style="margin-top:14px;border-color:rgba(245,158,11,0.45);background:rgba(120,53,15,0.12);">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
-                <div>
-                  <h4 style="margin:0;color:#fbbf24;font-size:13.5px;">⏳ Deposited — Subject for Repo (This Month &amp; Next Month)</h4>
-                  <p class="small muted" style="margin:2px 0 0;">Units held on Web AB Deposits become Repo Units <strong>1 month</strong> after Deposit Date. Tap a Deposit Date below to set or update (synced across Owner &amp; Cashiers).</p>
-                </div>
-                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                  <select id="repoDepositWindowFilter" style="width:auto;padding:5px 9px;font-size:12px;">
-                    <option value="SUBJECT_OR_PENDING" selected>Subject This/Next Mo (+ Needs Date)</option>
-                    <option value="DUE_THIS_NEXT">Subject This or Next Month Only</option>
-                    <option value="THIS_MONTH">Subject This Month Only</option>
-                    <option value="NEXT_MONTH">Subject Next Month Only</option>
-                    <option value="ALL">All Deposited Units</option>
-                  </select>
-                </div>
-              </div>
-              <div id="repoDepositedSummary" class="small muted" style="margin-bottom:8px;"></div>
-              <div class="table-wrap">
-                <table class="data-table" id="repoDepositedTable">
-                  <thead>
-                    <tr>
-                      <th>Branch</th>
-                      <th>Orig. Release &amp; Order #</th>
-                      <th>Unit &amp; Customer</th>
-                      <th title="Set exact date customer deposited the phone (1 month before Repo)">Deposit Date</th>
-                      <th>Repo Due &amp; Window</th>
-                      <th>Balance Due</th>
-                      <th>Projected Repo Resale</th>
-                    </tr>
-                  </thead>
-                  <tbody></tbody>
-                </table>
-              </div>
-            </div>
           </div>
         </div>
       </div>
@@ -1502,41 +1471,6 @@
                 <tbody></tbody>
               </table>
             </div>
-
-            <div id="repoDepositedSection" class="sub-panel" style="margin-top:14px;border-color:rgba(245,158,11,0.45);background:rgba(120,53,15,0.12);">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
-                <div>
-                  <h4 style="margin:0;color:#fbbf24;font-size:13.5px;">⏳ Deposited — Subject for Repo (This Month &amp; Next Month)</h4>
-                  <p class="small muted" style="margin:2px 0 0;">Units held on Web AB Deposits become Repo Units <strong>1 month</strong> after Deposit Date. Tap a Deposit Date below to set or update (synced across Owner &amp; Cashiers).</p>
-                </div>
-                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                  <select id="repoDepositWindowFilter" style="width:auto;padding:5px 9px;font-size:12px;">
-                    <option value="SUBJECT_OR_PENDING" selected>Subject This/Next Mo (+ Needs Date)</option>
-                    <option value="DUE_THIS_NEXT">Subject This or Next Month Only</option>
-                    <option value="THIS_MONTH">Subject This Month Only</option>
-                    <option value="NEXT_MONTH">Subject Next Month Only</option>
-                    <option value="ALL">All Deposited Units</option>
-                  </select>
-                </div>
-              </div>
-              <div id="repoDepositedSummary" class="small muted" style="margin-bottom:8px;"></div>
-              <div class="table-wrap">
-                <table class="data-table" id="repoDepositedTable">
-                  <thead>
-                    <tr>
-                      <th>Branch</th>
-                      <th>Orig. Release &amp; Order #</th>
-                      <th>Unit &amp; Customer</th>
-                      <th title="Set exact date customer deposited the phone (1 month before Repo)">Deposit Date</th>
-                      <th>Repo Due &amp; Window</th>
-                      <th>Balance Due</th>
-                      <th>Projected Repo Resale</th>
-                    </tr>
-                  </thead>
-                  <tbody></tbody>
-                </table>
-              </div>
-            </div>
           </div>
         </div>
       </div>
@@ -1547,8 +1481,8 @@
       <div class="sub-panel">
         <div id="quotaFormulaBanner" class="sub-panel hidden" style="padding:10px 12px;margin-bottom:12px;font-size:12px;border-left:3px solid var(--gold);line-height:1.55;">
           <strong>Final Target Quota Formula:</strong>
-          <code>Initial Quota (1st-Day Active Scheduled Dues) − 1-Mo. Repo Deduction</code><br />
-          <span class="muted">• <strong>Collections to Hit Target:</strong> <code>Cash Collections + 2.5% On-Time Rebates</code> (Penalties excluded).<br />• <strong>Repos:</strong> Only 1 month's amortization of same-month repo'd units is deducted from the target.</span>
+          <code>Initial Quota (1st-Day Active Scheduled Dues) − 1-Mo. Repo Deduction + Prior-Mo. Recovered Deposit Add-Back</code><br />
+          <span class="muted">• <strong>Collections to Hit Target:</strong> <code>Cash Collections + 2.5% On-Time Rebates</code> (Penalties excluded).<br />• <strong>Repos &amp; Customer Recovery:</strong> 1 month's amortization of repo'd / subject-for-repo deposits is deducted. Deposits marked <strong>🤝 Willing to Pay / ✓ Recovered</strong> in the same month are not deducted; if recovered in a later month after closing, finalized hits stay locked and the recovery amount adds back to the recovery month's target.</span>
           <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border-soft);">
             <strong>Branch Incentive Pool (Uncapped — Paid on Actual Cash Collected):</strong><br />
             • Final Target Quota Hit + Maximum Release = <code>Actual Cash Collected × 0.50%</code><br />
@@ -3770,8 +3704,8 @@
     </div>
   </div>
 
-  <script src="/math-core.js?v=99"></script>
-  <script src="/app.js?v=99"></script>
+  <script src="/math-core.js?v=100"></script>
+  <script src="/app.js?v=100"></script>
   <script defer src="/qr-inventory.js"></script>
 </body>
 </html>
