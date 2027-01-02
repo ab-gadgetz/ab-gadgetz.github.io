@@ -19956,7 +19956,7 @@ function renderQuotaFinalReportModal() {
       </div>
       <div class="qfr-kv-row" style="margin-bottom:6px;">
         <span style="color:#cbd5e1;font-weight:700;">Total Branch Incentive Pool (on Cash Collected)</span>
-        <span style="font-size:15px;font-weight:900;color:${r.branchCommission > 0 ? '#6ee7b7' : '#94a3b8'};">${fmtCurrency(r.branchCommission)}</span>
+        <span style="font-size:15px;font-weight:900;color:${r.branchCommission > 0 ? '#6ee7b7' : '#94a3b8'};">${fmtPeso(r.branchCommission)}</span>
       </div>
       ${(() => {
         const effMgr = typeof resolveEffectiveMgrCashierDisplay === 'function'
@@ -19969,27 +19969,27 @@ function renderQuotaFinalReportModal() {
         return `
           <div style="padding-top:6px;border-top:1px dashed rgba(214,190,122,0.28);display:grid;gap:3px;">
             <div class="qfr-kv-row">
-              <span style="color:#cbd5e1;">Collector (70%)${r.ciCount > 1 ? ` • ÷ ${r.ciCount} CIs = <strong style="color:${valColor};">${fmtCurrency(sh.perCollector)}</strong> ea` : ''}</span>
-              <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.collectorPool)}</span>
+              <span style="color:#cbd5e1;">Collector (70%)${r.ciCount > 1 ? ` • ÷ ${r.ciCount} CIs = <strong style="color:${valColor};">${fmtPeso(sh.perCollector)}</strong> ea` : ''}</span>
+              <span style="font-weight:800;color:${valColor};">${fmtPeso(sh.collectorPool)}</span>
             </div>
             ${effMgr.merged ? `
               <div class="qfr-kv-row">
                 <span style="color:#fde68a;">${effMgr.title}</span>
-                <span style="font-weight:800;color:${valColor};">${fmtCurrency(r.branchCommission * effMgr.pct)}</span>
+                <span style="font-weight:800;color:${valColor};">${fmtPeso(r.branchCommission * effMgr.pct)}</span>
               </div>
             ` : `
               <div class="qfr-kv-row">
                 <span style="color:#cbd5e1;">Manager (15%)</span>
-                <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.manager)}</span>
+                <span style="font-weight:800;color:${valColor};">${fmtPeso(sh.manager)}</span>
               </div>
               <div class="qfr-kv-row">
                 <span style="color:#cbd5e1;">Cashier (5%)</span>
-                <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.cashier)}</span>
+                <span style="font-weight:800;color:${valColor};">${fmtPeso(sh.cashier)}</span>
               </div>
             `}
             <div class="qfr-kv-row">
               <span style="color:#cbd5e1;">Supervisor (10%)</span>
-              <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.supervisor)}</span>
+              <span style="font-weight:800;color:${valColor};">${fmtPeso(sh.supervisor)}</span>
             </div>
           </div>`;
       })()}
