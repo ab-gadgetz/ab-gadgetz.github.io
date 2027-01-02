@@ -1136,6 +1136,8 @@ async function syncFinancialCloudStores(force = false) {
       onApplied: () => {
         reRenderRepoIfOpen();
         if (state.activeTab === 'inventory' && typeof renderInventory === 'function') renderInventory();
+        if (state.activeTab === 'quotas' && state.quotasData && typeof renderQuotas === 'function') renderQuotas();
+        if (typeof renderAdminAlertBar === 'function') renderAdminAlertBar();
       },
     }),
   ]);
