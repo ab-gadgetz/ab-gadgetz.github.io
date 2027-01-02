@@ -14967,6 +14967,7 @@ async function loadQuotas(forceRefresh = false) {
     const [qRes, fRes] = await Promise.all([
       api(forceRefresh ? '/api/quotas?refresh=1' : '/api/quotas'),
       api('/api/followups').catch(() => ({ followups: {}, repoVerified: {}, paymentAudits: {} })),
+      typeof syncActingMgrChecklist === 'function' ? syncActingMgrChecklist(forceRefresh).catch(() => {}) : Promise.resolve(),
     ]);
     state.quotasData = qRes;
     state.followupsData = fRes || { followups: {}, repoVerified: {}, paymentAudits: {} };
@@ -17279,11 +17280,14 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
     : ctx.ym;
   const maxTotal = Math.max(ctx.bomQuota, ctx.actColl) * 0.005;
   const minTotal = Math.max(ctx.bomQuota, ctx.actColl) * 0.0035;
+  const effMgr = typeof resolveEffectiveMgrCashierDisplay === 'function'
+    ? resolveEffectiveMgrCashierDisplay(ctx.branchId, ctx.ym, ctx.soloOrNoManager)
+    : { merged: Boolean(ctx.soloOrNoManager), pct: ctx.soloOrNoManager ? 0.20 : 0.05, title: 'Mgr+Cashier Combined (20% Retained/Reallocated)' };
   const shareMax = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
-    ? ABMathCore.computeIncentiveSharing(maxTotal, { scheme: 'collection', ciCount: ctx.ciCount, soloOrNoManager: ctx.soloOrNoManager })
+    ? ABMathCore.computeIncentiveSharing(maxTotal, { scheme: 'collection', ciCount: ctx.ciCount, soloOrNoManager: effMgr.merged })
     : { collectorPool: maxTotal * 0.70, perCollector: (maxTotal * 0.70) / ctx.ciCount, manager: maxTotal * 0.15, supervisor: maxTotal * 0.10, cashier: maxTotal * 0.05, combinedMgrCashier: maxTotal * 0.20 };
   const shareMin = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
-    ? ABMathCore.computeIncentiveSharing(minTotal, { scheme: 'collection', ciCount: ctx.ciCount, soloOrNoManager: ctx.soloOrNoManager })
+    ? ABMathCore.computeIncentiveSharing(minTotal, { scheme: 'collection', ciCount: ctx.ciCount, soloOrNoManager: effMgr.merged })
     : { collectorPool: minTotal * 0.70, perCollector: (minTotal * 0.70) / ctx.ciCount, manager: minTotal * 0.15, supervisor: minTotal * 0.10, cashier: minTotal * 0.05, combinedMgrCashier: minTotal * 0.20 };
   const maxEach = shareMax.perCollector;
   const minEach = shareMin.perCollector;
@@ -17527,8 +17531,8 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
         <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 10px;">
           <div>• Collector (70%): <strong>${fmtWhole(shareMax.collectorPool)}</strong> / ${fmtWhole(shareMin.collectorPool)}${ctx.ciCount > 1 ? ` <span class="muted">(${fmtWhole(maxEach)} / ${fmtWhole(minEach)} ea)</span>` : ''}</div>
           <div>• Supervisor (10%): <strong>${fmtWhole(shareMax.supervisor)}</strong> / ${fmtWhole(shareMin.supervisor)}</div>
-          ${ctx.soloOrNoManager
-            ? `<div style="grid-column:1/-1;color:#fde68a;">• Mgr+Cashier Combined (20% Retained/Reallocated): <strong>${fmtWhole(shareMax.combinedMgrCashier)}</strong> / ${fmtWhole(shareMin.combinedMgrCashier)}</div>`
+          ${effMgr.merged
+            ? `<div style="grid-column:1/-1;color:#fde68a;">• ${effMgr.title}: <strong>${fmtWhole(maxTotal * effMgr.pct)}</strong> / ${fmtWhole(minTotal * effMgr.pct)}</div>`
             : `<div>• Manager (15%): <strong>${fmtWhole(shareMax.manager)}</strong> / ${fmtWhole(shareMin.manager)}</div>
                <div>• Cashier (5%): <strong>${fmtWhole(shareMax.cashier)}</strong> / ${fmtWhole(shareMin.cashier)}</div>`}
         </div>
@@ -17580,14 +17584,17 @@ async function copyQuotaText(ctx, btn) {
   const fmtWhole = (n) => `₱${Math.round(Number(n) || 0).toLocaleString('en-PH')}`;
   const maxTot = ctx.bomQuota * 0.005;
   const minTot = ctx.bomQuota * 0.0035;
+  const effMgrCopy = typeof resolveEffectiveMgrCashierDisplay === 'function'
+    ? resolveEffectiveMgrCashierDisplay(ctx.branchId, ctx.ym, ctx.soloOrNoManager)
+    : { merged: Boolean(ctx.soloOrNoManager), pct: ctx.soloOrNoManager ? 0.20 : 0.05, title: 'Mgr+Cashier (20% Combined)' };
   const shMax = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
-    ? ABMathCore.computeIncentiveSharing(maxTot, { scheme: 'collection', ciCount: ctx.ciCount, soloOrNoManager: ctx.soloOrNoManager })
+    ? ABMathCore.computeIncentiveSharing(maxTot, { scheme: 'collection', ciCount: ctx.ciCount, soloOrNoManager: effMgrCopy.merged })
     : { collectorPool: maxTot * 0.70, perCollector: (maxTot * 0.70) / ctx.ciCount, manager: maxTot * 0.15, supervisor: maxTot * 0.10, cashier: maxTot * 0.05, combinedMgrCashier: maxTot * 0.20 };
   const shMin = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
-    ? ABMathCore.computeIncentiveSharing(minTot, { scheme: 'collection', ciCount: ctx.ciCount, soloOrNoManager: ctx.soloOrNoManager })
+    ? ABMathCore.computeIncentiveSharing(minTot, { scheme: 'collection', ciCount: ctx.ciCount, soloOrNoManager: effMgrCopy.merged })
     : { collectorPool: minTot * 0.70, perCollector: (minTot * 0.70) / ctx.ciCount, manager: minTot * 0.15, supervisor: minTot * 0.10, cashier: minTot * 0.05, combinedMgrCashier: minTot * 0.20 };
-  const mgrCashierLine = ctx.soloOrNoManager
-    ? `  Mgr+Cashier (20% Combined): ${fmtWhole(shMax.combinedMgrCashier)} (Max) / ${fmtWhole(shMin.combinedMgrCashier)} (Min)`
+  const mgrCashierLine = effMgrCopy.merged
+    ? `  ${effMgrCopy.title}: ${fmtWhole(maxTot * effMgrCopy.pct)} (Max) / ${fmtWhole(minTot * effMgrCopy.pct)} (Min)`
     : `  Manager (15%): ${fmtWhole(shMax.manager)} / ${fmtWhole(shMin.manager)} • Cashier (5%): ${fmtWhole(shMax.cashier)} / ${fmtWhole(shMin.cashier)}`;
   const txt = [
     `${ctx.branchName} Branch — ${monthLabel} Targets & Incentives`,
@@ -19952,9 +19959,12 @@ function renderQuotaFinalReportModal() {
         <span style="font-size:15px;font-weight:900;color:${r.branchCommission > 0 ? '#6ee7b7' : '#94a3b8'};">${fmtCurrency(r.branchCommission)}</span>
       </div>
       ${(() => {
+        const effMgr = typeof resolveEffectiveMgrCashierDisplay === 'function'
+          ? resolveEffectiveMgrCashierDisplay(qfrState.branchId, ym, r.soloOrNoManager)
+          : { merged: Boolean(r.soloOrNoManager), pct: r.soloOrNoManager ? 0.20 : 0.05, title: 'Mgr + Cashier Combined (20% Retained / Reallocated)' };
         const sh = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
-          ? ABMathCore.computeIncentiveSharing(r.branchCommission, { scheme: 'collection', ciCount: r.ciCount, soloOrNoManager: r.soloOrNoManager })
-          : { collectorPct: 0.70, collectorPool: r.branchCommission * 0.70, perCollector: (r.branchCommission * 0.70) / r.ciCount, supervisorPct: 0.10, supervisor: r.branchCommission * 0.10, managerPct: 0.15, manager: r.branchCommission * 0.15, cashierPct: 0.05, cashier: r.branchCommission * 0.05, combinedMgrCashier: r.branchCommission * 0.20, soloOrNoManager: r.soloOrNoManager };
+          ? ABMathCore.computeIncentiveSharing(r.branchCommission, { scheme: 'collection', ciCount: r.ciCount, soloOrNoManager: effMgr.merged })
+          : { collectorPct: 0.70, collectorPool: r.branchCommission * 0.70, perCollector: (r.branchCommission * 0.70) / r.ciCount, supervisorPct: 0.10, supervisor: r.branchCommission * 0.10, managerPct: 0.15, manager: r.branchCommission * 0.15, cashierPct: 0.05, cashier: r.branchCommission * 0.05, combinedMgrCashier: r.branchCommission * 0.20, soloOrNoManager: effMgr.merged };
         const valColor = r.branchCommission > 0 ? '#f3e2a2' : '#94a3b8';
         return `
           <div style="padding-top:6px;border-top:1px dashed rgba(214,190,122,0.28);display:grid;gap:3px;">
@@ -19962,10 +19972,10 @@ function renderQuotaFinalReportModal() {
               <span style="color:#cbd5e1;">Collector (70%)${r.ciCount > 1 ? ` • ÷ ${r.ciCount} CIs = <strong style="color:${valColor};">${fmtCurrency(sh.perCollector)}</strong> ea` : ''}</span>
               <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.collectorPool)}</span>
             </div>
-            ${sh.soloOrNoManager ? `
+            ${effMgr.merged ? `
               <div class="qfr-kv-row">
-                <span style="color:#fde68a;">Mgr + Cashier Combined (20% Retained / Reallocated)</span>
-                <span style="font-weight:800;color:${valColor};">${fmtCurrency(sh.combinedMgrCashier)}</span>
+                <span style="color:#fde68a;">${effMgr.title}</span>
+                <span style="font-weight:800;color:${valColor};">${fmtCurrency(r.branchCommission * effMgr.pct)}</span>
               </div>
             ` : `
               <div class="qfr-kv-row">
@@ -19994,9 +20004,12 @@ function renderQuotaFinalReportModal() {
         : null;
       const bs = b30kRes?.branchSummary?.[qfrState.branchId] || { toClaimCount: 0, totalToPay: 0 };
       const claimGroups = (b30kRes?.groups || []).filter((g) => g.branchId === qfrState.branchId && g.toClaimCount > 0);
+      const effMgrB30k = typeof resolveEffectiveMgrCashierDisplay === 'function'
+        ? resolveEffectiveMgrCashierDisplay(qfrState.branchId, ym, r.soloOrNoManager)
+        : { merged: Boolean(r.soloOrNoManager), pct: r.soloOrNoManager ? 0.20 : 0.05, title: 'Mgr + Cashier Combined (20%)' };
       const b30kSh = (typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing)
-        ? ABMathCore.computeIncentiveSharing(bs.totalToPay, { scheme: 'below30k', ciCount: r.ciCount, soloOrNoManager: r.soloOrNoManager })
-        : { collectorPool: bs.totalToPay * 0.75, perCollector: (bs.totalToPay * 0.75) / r.ciCount, manager: bs.totalToPay * 0.15, cashier: bs.totalToPay * 0.05, supervisor: bs.totalToPay * 0.05, combinedMgrCashier: bs.totalToPay * 0.20, soloOrNoManager: r.soloOrNoManager };
+        ? ABMathCore.computeIncentiveSharing(bs.totalToPay, { scheme: 'below30k', ciCount: r.ciCount, soloOrNoManager: effMgrB30k.merged })
+        : { collectorPool: bs.totalToPay * 0.75, perCollector: (bs.totalToPay * 0.75) / r.ciCount, manager: bs.totalToPay * 0.15, cashier: bs.totalToPay * 0.05, supervisor: bs.totalToPay * 0.05, combinedMgrCashier: bs.totalToPay * 0.20, soloOrNoManager: effMgrB30k.merged };
       const collMonthlyEach = r.ciCount > 0 ? (r.branchCommission * 0.70) / r.ciCount : 0;
       const totalCiEach = roundPeso(collMonthlyEach + b30kSh.perCollector);
       const claimLines = claimGroups.length
@@ -20017,8 +20030,8 @@ function renderQuotaFinalReportModal() {
               <span style="color:#cbd5e1;">Collector (75%)${r.ciCount > 1 ? ` • ÷ ${r.ciCount} CIs = <strong style="color:#86efac;">${fmtPeso(b30kSh.perCollector)}</strong> ea` : ''}</span>
               <span style="font-weight:800;color:#86efac;">${fmtPeso(b30kSh.collectorPool)}</span>
             </div>
-            ${b30kSh.soloOrNoManager ? `
-              <div class="qfr-kv-row"><span style="color:#fde68a;">Mgr + Cashier Combined (20%)</span><span style="font-weight:800;color:#fde68a;">${fmtPeso(b30kSh.combinedMgrCashier)}</span></div>
+            ${effMgrB30k.merged ? `
+              <div class="qfr-kv-row"><span style="color:#fde68a;">${effMgrB30k.title}</span><span style="font-weight:800;color:#fde68a;">${fmtPeso(bs.totalToPay * effMgrB30k.pct)}</span></div>
             ` : `
               <div class="qfr-kv-row"><span style="color:#cbd5e1;">Manager (15%) / Cashier (5%)</span><span style="font-weight:800;color:#f3e2a2;">${fmtPeso(b30kSh.manager)} / ${fmtPeso(b30kSh.cashier)}</span></div>
             `}
@@ -20299,6 +20312,18 @@ function saveActingMgrChecklistEntry(branchId, ym, entry) {
   if (typeof putWorkerState === 'function') {
     putWorkerState('acting_manager_checklist', actingMgrCache).catch(() => {});
   }
+  if (state.quotasData && state.activeTab === 'quotas') renderQuotas();
+}
+
+function resolveEffectiveMgrCashierDisplay(branchId, ym, soloOrNoManager = false) {
+  const acting = resolveCashierActingMgrShare(branchId, ym);
+  const merged = Boolean(soloOrNoManager) || (acting.mode !== 'standard' && acting.cashierPct > 0.05);
+  const pct = soloOrNoManager ? 0.20 : (merged ? acting.cashierPct : 0.05);
+  const pctLabel = pct === 0.125 ? '12.5%' : `${Math.round(pct * 100)}%`;
+  const title = soloOrNoManager
+    ? `Mgr+Cashier Combined (${pctLabel} Retained/Reallocated)`
+    : (merged ? `Cashier / Acting Mgr (${pctLabel})` : '');
+  return { merged, soloOrNoManager: Boolean(soloOrNoManager), acting, pct, pctLabel, title };
 }
 
 function resolveCashierActingMgrShare(branchId, ym) {
@@ -20466,7 +20491,9 @@ function renderBelow30kSharingPanel() {
   const cardsHtml = branchIds.map((bid) => {
     const bs = summary.branchSummary[bid] || { groupCount: 0, toClaimCount: 0, totalToPay: 0 };
     const ci = getBranchDefaultCi(bid);
-    const shBr = ABMathCore.computeIncentiveSharing(bs.totalToPay, { scheme: 'below30k', ciCount: ci, soloOrNoManager });
+    const b30kYm = document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+    const effMgrBr = resolveEffectiveMgrCashierDisplay(bid, b30kYm, soloOrNoManager);
+    const shBr = ABMathCore.computeIncentiveSharing(bs.totalToPay, { scheme: 'below30k', ciCount: ci, soloOrNoManager: effMgrBr.merged });
     const brGroups = summary.groups.filter((g) => g.branchId === bid && (filterMode !== 'TO_CLAIM' || g.toClaimCount > 0));
     const grpBlocks = brGroups.length
       ? brGroups.map((g) => {
@@ -20529,8 +20556,8 @@ function renderBelow30kSharingPanel() {
         <div style="display:grid;gap:6px;max-height:340px;overflow-y:auto;padding-right:2px;">${grpBlocks}</div>
         <div style="border-top:1px dashed #262f3b;padding-top:6px;font-size:11px;color:#cbd5e1;display:grid;gap:2px;">
           <div style="display:flex;justify-content:space-between;"><span>Collector (75%)${ci > 1 ? ` (${fmtCurrency(shBr.perCollector)} ea)` : ''}:</span><strong style="color:#86efac;">${fmtCurrency(shBr.collectorPool)}</strong></div>
-          ${shBr.soloOrNoManager
-            ? `<div style="display:flex;justify-content:space-between;"><span>Mgr+Cashier (20%):</span><strong style="color:#fde68a;">${fmtCurrency(shBr.combinedMgrCashier)}</strong></div>`
+          ${effMgrBr.merged
+            ? `<div style="display:flex;justify-content:space-between;"><span>${effMgrBr.title}:</span><strong style="color:#fde68a;">${fmtCurrency(bs.totalToPay * effMgrBr.pct)}</strong></div>`
             : `<div style="display:flex;justify-content:space-between;"><span>Manager (15%) / Cashier (5%):</span><strong>${fmtCurrency(shBr.manager)} / ${fmtCurrency(shBr.cashier)}</strong></div>`}
           <div style="display:flex;justify-content:space-between;"><span>Supervisor (5%):</span><strong>${fmtCurrency(shBr.supervisor)}</strong></div>
         </div>
