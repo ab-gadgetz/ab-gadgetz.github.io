@@ -13916,8 +13916,12 @@ function computeConsolidatedPnlMetrics(sd, start, end, badDebtOverride = null) {
       cashNet: c.net,
       cashPhoneNet: c.phoneNet || 0,
       cashPhoneCount: c.phoneCount || 0,
+      cashPhoneCogs: c.phoneCogs || 0,
+      cashPhoneGp: c.phoneGp || 0,
       cashAccNet: c.accNet || 0,
       cashAccCount: c.accCount || 0,
+      cashAccCogs: c.accCogs || 0,
+      cashAccGp: c.accGp || 0,
       cashCogs: c.cogs,
       cashGp: c.gp,
       instRev: i.contractSales,
@@ -23329,8 +23333,12 @@ function computeSalesCashStats(sd, start, end, finance) {
       net: 0,
       phoneNet: 0,
       phoneCount: 0,
+      phoneCogs: 0,
+      phoneGp: 0,
       accNet: 0,
       accCount: 0,
+      accCogs: 0,
+      accGp: 0,
       cogs: 0,
       gp: 0,
       expenses: Number(finByBranch.get(bid)?.expenses) || 0,
@@ -23353,15 +23361,19 @@ function computeSalesCashStats(sd, start, end, finance) {
     if (classifyCashCat(tx) === 'accessory') {
       s.accNet += net;
       s.accCount += 1;
+      s.accCogs += cogs;
+      s.accGp += gp;
     } else {
       s.phoneNet += net;
       s.phoneCount += 1;
+      s.phoneCogs += cogs;
+      s.phoneGp += gp;
     }
     s.cogs += cogs;
     s.gp += gp;
   }
 
-  const tot = { gross: 0, disc: 0, net: 0, phoneNet: 0, phoneCount: 0, accNet: 0, accCount: 0, cogs: 0, gp: 0, expenses: 0, netIncome: 0 };
+  const tot = { gross: 0, disc: 0, net: 0, phoneNet: 0, phoneCount: 0, phoneCogs: 0, phoneGp: 0, accNet: 0, accCount: 0, accCogs: 0, accGp: 0, cogs: 0, gp: 0, expenses: 0, netIncome: 0 };
   for (const bid of branchIds) {
     const s = stats[bid];
     s.netIncome = s.gp - s.expenses;
@@ -23370,8 +23382,12 @@ function computeSalesCashStats(sd, start, end, finance) {
     tot.net += s.net;
     tot.phoneNet += s.phoneNet;
     tot.phoneCount += s.phoneCount;
+    tot.phoneCogs += s.phoneCogs;
+    tot.phoneGp += s.phoneGp;
     tot.accNet += s.accNet;
     tot.accCount += s.accCount;
+    tot.accCogs += s.accCogs;
+    tot.accGp += s.accGp;
     tot.cogs += s.cogs;
     tot.gp += s.gp;
     tot.expenses += s.expenses;
@@ -23638,6 +23654,8 @@ function renderSalesConsolidatedTool() {
     `<tr><td style="padding-left:20px;color:#cbd5e1;font-size:12px;">↳ Accessories (Net Cash Sales)</td>${cols.map((col, idx) => `<td class="sales-drill-cell" data-drill-kind="cash" data-drill-branch="${colBranches[idx]}" style="cursor:pointer;font-size:12px;color:#cbd5e1;">${fmtCurrency(col.cashAccNet)} <span class="small muted">(${fmtNum(col.cashAccCount)} u)</span></td>`).join('')}</tr>`,
     row('   Less: Cash Cost of Goods Sold (FIFO)', (c) => -c.cashCogs, { color: 'var(--danger)', drill: 'cash' }),
     row('   = True Cash Sales Gross Profit', (c) => c.cashGp, { bold: true, color: 'var(--green)', drill: 'cash' }),
+    `<tr><td style="padding-left:20px;color:#86efac;font-size:12px;">↳ Cellphones Gross Profit</td>${cols.map((col, idx) => `<td class="sales-drill-cell" data-drill-kind="cash" data-drill-branch="${colBranches[idx]}" style="cursor:pointer;font-size:12px;color:#86efac;">${fmtCurrency(col.cashPhoneGp)} <span class="small muted">(COGS ${fmtCurrency(col.cashPhoneCogs)})</span></td>`).join('')}</tr>`,
+    `<tr><td style="padding-left:20px;color:#86efac;font-size:12px;">↳ Accessories Gross Profit</td>${cols.map((col, idx) => `<td class="sales-drill-cell" data-drill-kind="cash" data-drill-branch="${colBranches[idx]}" style="cursor:pointer;font-size:12px;color:#86efac;">${fmtCurrency(col.cashAccGp)} <span class="small muted">(COGS ${fmtCurrency(col.cashAccCogs)})</span></td>`).join('')}</tr>`,
     row('B. Installment Sales Revenue (Cash-Equiv SRP)', (c) => c.instRev, { drill: 'installment' }),
     row('   Less: Est. Installment Unit COGS', (c) => -c.instCogs, { color: 'var(--danger)', drill: 'installment' }),
     row('   = Installment Merchandising Gross Profit', (c) => c.instGp, { color: 'var(--green)', drill: 'installment' }),
