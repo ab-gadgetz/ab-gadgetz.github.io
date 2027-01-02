@@ -944,6 +944,29 @@ async function promptAndSaveDepositRecovery(depKey, targetStatus, unitMeta = nul
  * Compute deposit repo deductions, customer recovery exclusions, prior-month recovery add-backs,
  * and post-close finalized impact for a branch in a target month (ym).
  */
+function resolveRepoCutOffYm(r, depDatesMap = null) {
+  const repoDate = String(r?.repo_date || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(repoDate)) return repoDate.slice(0, 7);
+  const repoYm = repoDate.slice(0, 7);
+  const day = Number(repoDate.slice(8, 10)) || 0;
+  if (day >= 1 && day <= 5) {
+    const [y, m] = repoYm.split('-').map(Number);
+    const prevYm = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+    const depKey = typeof getDepositLifecycleKey === 'function' ? getDepositLifecycleKey(r) : '';
+    const entry = (depKey && depDatesMap && depDatesMap[depKey]) ? depDatesMap[depKey] : null;
+    const depDate = String(entry?.depositDate || '').slice(0, 10);
+    const firstSeen = String(entry?.firstSeenAt || '').slice(0, 10);
+    const relDate = String(r?.release_date || entry?.cachedReleaseDate || '').slice(0, 10);
+    const monthStart = `${repoYm}-01`;
+    const isPriorDepositOrRelease =
+      (/^\d{4}-\d{2}-\d{2}$/.test(depDate) && depDate < monthStart) ||
+      (/^\d{4}-\d{2}-\d{2}$/.test(firstSeen) && firstSeen < monthStart) ||
+      (!depDate && !firstSeen && (!relDate || relDate < monthStart));
+    if (isPriorDepositOrRelease) return prevYm;
+  }
+  return repoYm;
+}
+
 function computeBranchDepositQuotaAdjustments(data, ym, branchId, pdByAcct, instByAcct, amortOv, depDatesMap) {
   const out = {
     pendingRepoCount: 0,
@@ -15483,7 +15506,7 @@ function renderQuotas() {
   }
   const quotaAmortOverrides = getRepoAmortOverrides();
   const depDatesMap = typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {};
-  const resolveRepoDeductionYm = (r) => String(r?.repo_date || '').slice(0, 7);
+  const resolveRepoDeductionYm = (r) => resolveRepoCutOffYm(r, depDatesMap);
   for (const r of data.repos || []) {
     const dt = resolveRepoDeductionYm(r);
     if (dt !== ym || !actuals[r.branch_id]) continue;
@@ -18532,7 +18555,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     .sort((a, b) => String(b.payment_date || '').localeCompare(String(a.payment_date || '')));
   const depDatesMapForModal = typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {};
   const repos = (state.quotasData.repos || [])
-    .filter((r) => r.branch_id === branchId && String(r.repo_date || '').slice(0, 7) === ym)
+    .filter((r) => r.branch_id === branchId && resolveRepoCutOffYm(r, depDatesMapForModal) === ym)
     .sort((a, b) => String(b.repo_date || '').localeCompare(String(a.repo_date || '')));
 
   const REBATE_FACTOR = 0.025 / 0.975;
@@ -18645,9 +18668,11 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     for (const r of repos) {
       const cleanItem = String(r.item || '').replace(/\s*ACCT\s*#:\s*\S+/gi, '').trim();
       const { ciAmort } = resolveRepoCiAmortization(r, pdByAcct, instByAcct, amortOverrides);
+      const rDate = String(r.repo_date || '').slice(5);
+      const inGrace = String(r.repo_date || '').slice(0, 7) > ym;
       summaryDedRows.push({
-        type: 'Finalized',
-        dateTxt: String(r.repo_date || '').slice(5),
+        type: inGrace ? 'Finalized (5d Grace)' : 'Finalized',
+        dateTxt: rDate,
         customer: r.customer_name || '',
         acct: r.account_no || '',
         unit: cleanItem,
@@ -19596,7 +19621,7 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
   const amortOverrides = getRepoAmortOverrides();
   const repDepDatesMap = typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {};
   for (const r of data?.repos || []) {
-    const repoYm = String(r.repo_date || '').slice(0, 7);
+    const repoYm = resolveRepoCutOffYm(r, repDepDatesMap);
     if (r.branch_id !== branchId || repoYm !== ym) continue;
     a.repoCount++;
     a.repoAmount += Number(r.amount) || 0;
