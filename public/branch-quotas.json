@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2027-01-02T15:03:51.082Z",
+  "updatedAt": "2027-01-02T17:08:38.977Z",
   "months": {
     "2026-11": {
       "br-molave": {
@@ -69,6 +69,6 @@
   "visibleMonths": {
     "2026-12": true,
     "2026-11": false,
-    "2027-01": false
+    "2027-01": true
   }
 }
