@@ -27881,9 +27881,15 @@ function renderDailyInventoryPdfDocument({ branchLabel, productType, year, asOfD
           const val = item.daily ? item.daily[d - 1] : (d <= asOfDay ? item.exportQty : null);
           return val !== null && Number(val) > 0 ? Number(val).toLocaleString('en-PH') : '';
         });
+        let displayModelTxt = String(item.model || item.name || '').trim();
+        if (isRepo && group.brand && !/DEPOSITED/i.test(group.brand)) {
+          const escBrand = String(group.brand).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const stripped = displayModelTxt.replace(new RegExp(`^${escBrand}\\s+`, 'i'), '').trim();
+          if (stripped) displayModelTxt = stripped;
+        }
         const rowCells = showOrigOrderCol
-          ? [String(item.model || item.name || ''), String(item.origOrderNo || '—'), priceText, ...dayCells]
-          : [String(item.model || item.name || ''), priceText, ...dayCells];
+          ? [displayModelTxt, String(item.origOrderNo || '—'), priceText, ...dayCells]
+          : [displayModelTxt, priceText, ...dayCells];
         bodyRows.push(rowCells);
       });
     });
