@@ -2768,7 +2768,8 @@
             <span id="qfrMonthLabel" class="qfr-month-label">Month</span>
             <button type="button" id="qfrNextMonthBtn" class="secondary qfr-icon-btn" title="Next Month" aria-label="Next Month">›</button>
           </div>
-          <div style="display:flex;align-items:center;gap:6px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button type="button" id="qfrMergeMgrCashierBtn" class="secondary qfr-action-btn admin-only-el" title="Toggle merging Cashier + Manager (20%) for this branch &amp; month">🔀 Cashier+Mgr</button>
             <button type="button" id="qfrCleanToggleBtn" class="secondary qfr-action-btn" title="Hide controls for full-screen mobile screenshot">📸 Screenshot View</button>
             <button type="button" id="closeQuotaFinalReportBtn" class="secondary qfr-icon-btn" title="Close" aria-label="Close">✕</button>
           </div>
@@ -3710,8 +3711,8 @@
     </div>
   </div>
 
-  <script src="/math-core.js?v=121"></script>
-  <script src="/app.js?v=121"></script>
+  <script src="/math-core.js?v=122"></script>
+  <script src="/app.js?v=122"></script>
   <script defer src="/qr-inventory.js"></script>
 </body>
 </html>

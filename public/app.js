@@ -19853,6 +19853,17 @@ function renderQuotaFinalReportModal() {
   modal.classList.toggle('qfr-clean', qfrState.cleanMode);
   if (exitCleanBtn) exitCleanBtn.classList.toggle('hidden', !qfrState.cleanMode);
   if (cleanBtn) cleanBtn.textContent = qfrState.cleanMode ? '↩ Controls' : '📸 Screenshot View';
+  const mergeBtn = document.getElementById('qfrMergeMgrCashierBtn');
+  if (mergeBtn) {
+    mergeBtn.classList.toggle('hidden', !isAdmin);
+    const curEff = typeof resolveEffectiveMgrCashierDisplay === 'function'
+      ? resolveEffectiveMgrCashierDisplay(qfrState.branchId, ym, r.soloOrNoManager)
+      : { merged: Boolean(r.soloOrNoManager) };
+    mergeBtn.textContent = curEff.merged ? '✓ Cashier+Mgr (20%)' : '🔀 Merge Cashier+Mgr';
+    mergeBtn.style.borderColor = curEff.merged ? 'rgba(77,158,122,0.75)' : '';
+    mergeBtn.style.color = curEff.merged ? '#8ecfb0' : '';
+    mergeBtn.style.background = curEff.merged ? 'rgba(77,158,122,0.16)' : '';
+  }
 
   const statusTag = r.isPastMonth
     ? `<span class="qfr-pill neutral">FINAL CLOSED${r.fromArchivedSnapshot ? ' • ARCHIVED' : ''}</span>`
@@ -21553,6 +21564,19 @@ document.getElementById('quotaFinalReportBtn')?.addEventListener('click', () => 
 });
 document.getElementById('qfrPrevMonthBtn')?.addEventListener('click', () => shiftQuotaFinalReportMonth(-1));
 document.getElementById('qfrNextMonthBtn')?.addEventListener('click', () => shiftQuotaFinalReportMonth(1));
+document.getElementById('qfrMergeMgrCashierBtn')?.addEventListener('click', () => {
+  if (state.userRole !== 'ADMIN') return;
+  const bid = qfrState.branchId || 'br-molave';
+  const ym = qfrState.ym || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
+  const cur = typeof resolveCashierActingMgrShare === 'function' ? resolveCashierActingMgrShare(bid, ym) : { checks: {}, mode: 'standard', cashierPct: 0.05 };
+  const isMerged = cur.mode !== 'standard' && cur.cashierPct > 0.05;
+  if (typeof saveActingMgrChecklistEntry === 'function') {
+    saveActingMgrChecklistEntry(bid, ym, { checks: cur.checks || {}, mode: isMerged ? 'standard' : 'full20' });
+  }
+  renderQuotaFinalReportModal();
+  if (state.quotasData) renderQuotas();
+});
+
 document.getElementById('qfrCleanToggleBtn')?.addEventListener('click', () => {
   qfrState.cleanMode = !qfrState.cleanMode;
   renderQuotaFinalReportModal();
