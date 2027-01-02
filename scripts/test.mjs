@@ -1731,8 +1731,9 @@ assert(
   appJs.includes('repo-cashier-verify-btn') &&
   appJs.includes('resolveRepoCutOffYm') &&
   appJs.includes('displayModelTxt') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v114'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Option A Actual-Repo-Only Quota Deduction (with 5th-Day Grace Window) + Customer Recovery Controls + Web AB Re-activate Auto-Sync + Web AB Target Recon + Cleanliness Gate + Strict Online /scan/ PWA + Month-Only Target Drill PDF + Collection-Gated Release Target + Dedup Stock Audit + CashFlow Range PDF + Finalized Payslip Display/Sync Preservation + Receivables ensureGhChunk Fix + CashFlow Order # Column + Merged Acting-Mgr Screenshot View & Compact Single-Screenshot Final Report + Each Label + Cashier Brand-Segregated Repo List + Cashier Verify Button + Top Final Report & Mobile Repo/Rebate Summaries + Repo PDF Brand-Stripped Models & SW v114 wired end-to-end'
+  appJs.includes('monthly-due-schedule-') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v115'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Option A Actual-Repo-Only Quota Deduction (with 5th-Day Grace Window) + Customer Recovery Controls + Web AB Re-activate Auto-Sync + Web AB Target Recon + Cleanliness Gate + Strict Online /scan/ PWA + Month-Only Target Drill PDF + Collection-Gated Release Target + Dedup Stock Audit + CashFlow Range PDF + Finalized Payslip Display/Sync Preservation + Receivables ensureGhChunk Fix + CashFlow Order # Column + Merged Acting-Mgr Screenshot View & Compact Single-Screenshot Final Report + Each Label + Cashier Brand-Segregated Repo List + Cashier Verify Button + Top Final Report & Mobile Repo/Rebate Summaries + Repo PDF Brand-Stripped Models + Reconciled Monthly/Daily Due Schedule PDF & SW v115 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

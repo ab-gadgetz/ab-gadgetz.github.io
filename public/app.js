@@ -15036,30 +15036,14 @@ function computeDailyTargetAndActual(branchId, dayIso) {
 
   const items = [];
   const seen = new Set();
-  for (const pd of (data.pastDues || []).filter((x) => x.branch_id === branchId && Number(x.balance) > 0)) {
-    const relYm = String(pd.release_date || '').slice(0, 7);
-    const [ry, rm, rd] = String(pd.release_date || '').slice(0, 10).split('-').map(Number);
-    const term = Number(pd.months_due) || 0;
-    if (!ry || !rm || term <= 0 || relYm >= dayYm || (ry * 12 + (rm - 1) + term) < targetIdx) continue;
-    const dueDay = Math.min(rd || 1, lastDayOfMo);
-    if (dueDay !== dD) continue;
-    const r = enrichPastDueRow(pd);
-    const acct = String(r.account_no || r.customer_name || '').trim();
-    const acctKey = acct.toUpperCase();
-    seen.add(acctKey);
-    const pm = paidByAcct.get(acctKey);
-    const paidPlusReb = (pm?.paid || 0) + (pm?.rebates || 0);
-    const isRepo = repoAccts.has(acctKey);
-    const isPaid = isRepo || Boolean(pm && paidPlusReb >= r.amountDue - 1);
-    items.push({
-      acct, customer: r.customer_name || '', contactNo: r.contact_no || pm?.contact_no || '',
-      dueAmt: r.amountDue, bal: r.bal, paidAmt: pm?.paid || 0, lastDate: pm?.lastDate || '',
-      isRepo, isPaid, days: r.effDays,
-    });
-  }
   const phoneByAcctD = new Map();
   for (const p of allPays) {
     if (p.branch_id === branchId && p.account_no && p.contact_no) phoneByAcctD.set(String(p.account_no).trim().toUpperCase(), p.contact_no);
+  }
+  for (const pd of data.pastDues || []) {
+    if (pd.branch_id === branchId && pd.account_no && pd.contact_no && !phoneByAcctD.has(String(pd.account_no).trim().toUpperCase())) {
+      phoneByAcctD.set(String(pd.account_no).trim().toUpperCase(), pd.contact_no);
+    }
   }
   for (const inst of data.installments || []) {
     if (inst.branch_id !== branchId) continue;
@@ -15474,9 +15458,11 @@ function renderQuotas() {
       if (term >= 4 && term <= 6) a.rel46 += fin;
       else if (term >= 7 && term <= 12) a.rel712 += fin;
     } else if (dt && dt < ym && term > 0) {
+      if (/^(paid|fully paid|closed|cancelled|void|repo)/i.test(String(i.status || '').trim())) continue;
       const [iy, im] = dt.split('-').map(Number);
       if (iy && im && iy * 12 + (im - 1) + term >= targetYmIdx) {
         const mon = Number(i.monthly) || 0;
+        if (mon <= 0) continue;
         a.activeBomCount++;
         a.schedMonthlyDue += mon;
         if (term >= 4 && term <= 6) a.sched46 += mon;
@@ -19214,7 +19200,9 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         bal: Math.max(0, mon - (pm?.paid || 0)),
         paidAmt: pm?.paid || 0,
         lastDate: pm?.lastDate || '',
+        dueDay,
         dueIso,
+        isScheduled: true,
         isRepo,
         isPaid,
         days: daysDiff,
@@ -19339,29 +19327,21 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
         const CW = 8.5 - M * 2;
         const T = (v) => String(v == null ? '' : v).replace(/[\u2013\u2014]/g, '-').replace(/\u20b1/g, 'PHP ').replace(/[^\x20-\x7e]/g, '');
         const php = (n) => 'PHP ' + Math.round(Number(n) || 0).toLocaleString('en-US');
-        const pctTxt = row.effectiveBomQuota > 0 ? `${((row.collForQuota / row.effectiveBomQuota) * 100).toFixed(1)}%` : '-';
-        let y = 0.55;
+        const schedList = items
+          .filter((x) => x.isScheduled)
+          .sort((a, b) => (a.dueDay - b.dueDay) || String(a.customer || '').localeCompare(String(b.customer || '')));
+        let y = 0.50;
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(13);
+        doc.setFontSize(12);
         doc.setTextColor(15, 23, 42);
-        doc.text(T(`AB GADGETZ - ${brName.toUpperCase()} MONTHLY ACCOUNTS SUMMARY (${ym})`), M, y);
-        y += 0.22;
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(9);
-        doc.setTextColor(71, 85, 105);
-        doc.text(T(`Target Quota: ${php(row.effectiveBomQuota)}  |  Collected (+Rebates): ${php(row.collForQuota)} (${pctTxt})  |  View: ${targetFilter} (${list.length} accts)`), M, y);
-        y += 0.16;
-        doc.text(T(`Unpaid: ${uMatched.length} accts (${php(uMatched.reduce((s, x) => s + x.bal, 0))} remaining)  |  Paid: ${pMatched.length} accts (${php(pMatched.reduce((s, x) => s + x.paidAmt, 0))})`), M, y);
-        y += 0.16;
-        doc.setFontSize(8);
-        doc.text(T('Note: Total collected includes advance/catch-up payments from other accounts. Below are individual accounts for this month.'), M, y);
-        y += 0.22;
+        doc.text(T(`AB GADGETZ - ${brName.toUpperCase()} (${ym})`), M, y);
+        y += 0.20;
 
         const drawHeader = () => {
           doc.setFillColor(15, 23, 42);
-          doc.rect(M, y, CW, 0.26, 'F');
+          doc.rect(M, y, CW, 0.25, 'F');
           doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8);
+          doc.setFontSize(7.8);
           doc.setTextColor(255, 255, 255);
           doc.text('#', M + 0.08, y + 0.17);
           doc.text('ACCOUNT #', M + 0.35, y + 0.17);
@@ -19371,50 +19351,72 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
           doc.text('PAID', M + 6.10, y + 0.17, { align: 'right' });
           doc.text('REMAINING', M + 7.05, y + 0.17, { align: 'right' });
           doc.text('STATUS', M + CW - 0.06, y + 0.17, { align: 'right' });
-          y += 0.26;
+          y += 0.25;
         };
         drawHeader();
 
-        list.forEach((it, idx) => {
-          if (y > 10.25) {
+        const byDay = new Map();
+        for (const it of schedList) {
+          const d = it.dueDay || 1;
+          if (!byDay.has(d)) byDay.set(d, []);
+          byDay.get(d).push(it);
+        }
+        let rowNum = 0;
+        for (const [d, dayRows] of Array.from(byDay.entries()).sort((a, b) => a[0] - b[0])) {
+          const dayDueTot = dayRows.reduce((s, x) => s + x.dueAmt, 0);
+          if (y > 10.1) {
             doc.addPage();
-            y = 0.55;
+            y = 0.50;
             drawHeader();
           }
-          if (idx % 2 === 1) {
-            doc.setFillColor(248, 250, 252);
-            doc.rect(M, y, CW, 0.23, 'F');
-          }
-          doc.setDrawColor(226, 232, 240);
-          doc.line(M, y + 0.23, M + CW, y + 0.23);
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(7.8);
-          doc.setTextColor(30, 41, 59);
-          doc.text(String(idx + 1), M + 0.08, y + 0.16);
-          doc.text(T(it.acct).slice(0, 15), M + 0.35, y + 0.16);
-          doc.text(T(it.customer).slice(0, 30), M + 1.45, y + 0.16);
-          doc.text(T(it.contactNo || '-').slice(0, 14), M + 3.75, y + 0.16);
-          doc.text(php(it.dueAmt), M + 5.25, y + 0.16, { align: 'right' });
-          doc.text(php(it.paidAmt), M + 6.10, y + 0.16, { align: 'right' });
-          doc.text(it.isPaid ? 'PHP 0' : php(it.bal), M + 7.05, y + 0.16, { align: 'right' });
+          doc.setFillColor(241, 245, 249);
+          doc.rect(M, y, CW, 0.22, 'F');
           doc.setFont('helvetica', 'bold');
-          doc.setTextColor(it.isPaid ? 22 : 185, it.isPaid ? 128 : 28, it.isPaid ? 74 : 28);
-          doc.text(it.isPaid ? (it.isRepo ? 'REPO' : 'PAID') : 'UNPAID', M + CW - 0.06, y + 0.16, { align: 'right' });
-          y += 0.23;
-        });
+          doc.setFontSize(7.8);
+          doc.setTextColor(15, 23, 42);
+          doc.text(T(`DAY ${d} (${ym}-${String(d).padStart(2, '0')}) - ${dayRows.length} acct${dayRows.length === 1 ? '' : 's'}`), M + 0.08, y + 0.15);
+          doc.text(php(dayDueTot), M + 5.25, y + 0.15, { align: 'right' });
+          y += 0.22;
 
-        if (y > 10.2) { doc.addPage(); y = 0.55; }
+          dayRows.forEach((it, idx) => {
+            rowNum++;
+            if (y > 10.25) {
+              doc.addPage();
+              y = 0.50;
+              drawHeader();
+            }
+            if (idx % 2 === 1) {
+              doc.setFillColor(248, 250, 252);
+              doc.rect(M, y, CW, 0.22, 'F');
+            }
+            doc.setDrawColor(226, 232, 240);
+            doc.line(M, y + 0.22, M + CW, y + 0.22);
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(7.6);
+            doc.setTextColor(30, 41, 59);
+            doc.text(String(rowNum), M + 0.08, y + 0.15);
+            doc.text(T(it.acct).slice(0, 15), M + 0.35, y + 0.15);
+            doc.text(T(it.customer).slice(0, 30), M + 1.45, y + 0.15);
+            doc.text(T(it.contactNo || '-').slice(0, 14), M + 3.75, y + 0.15);
+            doc.text(php(it.dueAmt), M + 5.25, y + 0.15, { align: 'right' });
+            doc.text(php(it.paidAmt), M + 6.10, y + 0.15, { align: 'right' });
+            doc.text(it.isPaid ? 'PHP 0' : php(it.bal), M + 7.05, y + 0.15, { align: 'right' });
+            y += 0.22;
+          });
+        }
+
+        if (y > 10.2) { doc.addPage(); y = 0.50; }
         doc.setFillColor(226, 232, 240);
         doc.rect(M, y, CW, 0.28, 'F');
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8.2);
         doc.setTextColor(15, 23, 42);
-        doc.text(T(`TOTAL (${list.length} ACCOUNTS)`), M + 0.08, y + 0.19);
-        doc.text(php(list.reduce((s, x) => s + x.dueAmt, 0)), M + 5.25, y + 0.19, { align: 'right' });
-        doc.text(php(list.reduce((s, x) => s + x.paidAmt, 0)), M + 6.10, y + 0.19, { align: 'right' });
-        doc.text(php(list.reduce((s, x) => s + (x.isPaid ? 0 : x.bal), 0)), M + 7.05, y + 0.19, { align: 'right' });
+        doc.text(T(`TOTAL (${schedList.length} ACCOUNTS)`), M + 0.08, y + 0.19);
+        doc.text(php(schedList.reduce((s, x) => s + x.dueAmt, 0)), M + 5.25, y + 0.19, { align: 'right' });
+        doc.text(php(schedList.reduce((s, x) => s + x.paidAmt, 0)), M + 6.10, y + 0.19, { align: 'right' });
+        doc.text(php(schedList.reduce((s, x) => s + (x.isPaid ? 0 : x.bal), 0)), M + 7.05, y + 0.19, { align: 'right' });
 
-        doc.save(`${brName.toLowerCase().replace(/\s+/g, '-')}-${targetFilter.toLowerCase()}-summary-${ym}.pdf`);
+        doc.save(`${brName.toLowerCase().replace(/\s+/g, '-')}-monthly-due-schedule-${ym}.pdf`);
       });
       bindContactActionListeners(bodyEl, renderTargetBody);
       bodyEl.querySelectorAll('.q-tgt-fulfill-btn').forEach((btn) => {
@@ -19594,10 +19596,12 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
       if (term >= 4 && term <= 6) a.rel46 += fin;
       else if (term >= 7 && term <= 12) a.rel712 += fin;
     } else if (dt && dt < ym && term > 0) {
+      if (/^(paid|fully paid|closed|cancelled|void|repo)/i.test(String(i.status || '').trim())) continue;
       const [iy, im] = dt.split('-').map(Number);
-      if (iy && im && iy * 12 + (im - 1) + term >= targetYmIdx) {
+      const mon = Number(i.monthly) || 0;
+      if (iy && im && mon > 0 && iy * 12 + (im - 1) + term >= targetYmIdx) {
         a.activeBomCount++;
-        a.schedMonthlyDue += Number(i.monthly) || 0;
+        a.schedMonthlyDue += mon;
       }
     }
   }
