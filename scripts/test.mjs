@@ -1717,8 +1717,11 @@ assert(
   !indexHtml.includes('data-tab="websiteStock"') &&
   appJs.includes('txItemsByOrder') &&
   appJs.includes('AB_Gadgetz_Cash_Flow_${rep.start}_to_${rep.end}.pdf') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v98'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Web AB Target Recon + Cleanliness Gate + Strict Online /scan/ PWA + Month-Only Target Drill PDF + Collection-Gated Release Target + Dedup Stock Audit + CashFlow Range PDF & SW v98 wired end-to-end'
+  appJs.includes('displayNetTotal') &&
+  appJs.includes('mFinalizedAmt = mPaidRec') &&
+  appJs.includes('displayB30kTotal') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v99'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Web AB Target Recon + Cleanliness Gate + Strict Online /scan/ PWA + Month-Only Target Drill PDF + Collection-Gated Release Target + Dedup Stock Audit + CashFlow Range PDF + Finalized Payslip Display/Sync Preservation & SW v99 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

@@ -19929,16 +19929,18 @@ function saveBelow30kConfig(next) {
   below30kConfigCache = { ...next, rewardsVersion: 2 };
   try { localStorage.setItem(B30K_STORAGE_KEY, JSON.stringify(below30kConfigCache)); } catch {}
   if (typeof putWorkerState === 'function') {
-    putWorkerState('below30k_config', below30kConfigCache).catch(() => {});
+    return putWorkerState('below30k_config', below30kConfigCache).catch(() => {});
   }
+  return Promise.resolve();
 }
 
 function savePayoutLedger(next) {
   payoutLedgerCache = next;
   try { localStorage.setItem(IPS_LEDGER_KEY, JSON.stringify(next)); } catch {}
   if (typeof putWorkerState === 'function') {
-    putWorkerState('incentive_payout_ledger', next).catch(() => {});
+    return putWorkerState('incentive_payout_ledger', next).catch(() => {});
   }
+  return Promise.resolve();
 }
 
 function getAllInstallmentsForAccountGroups() {
@@ -20259,7 +20261,7 @@ const roundPeso = (n) => Math.round(Number(n) || 0);
 let _lastPartialSyncAt = 0;
 
 function publishPartialIncentivesToCloud(ym) {
-  if (state.userRole !== 'ADMIN' || typeof putWorkerState !== 'function') return;
+  if (state.userRole !== 'ADMIN' || typeof putWorkerState !== 'function') return Promise.resolve();
   const targetYm = ym || document.getElementById('quotaMonthInput')?.value || todayStr.slice(0, 7);
   const branchIds = ['br-molave', 'br-tambulig', 'br-bonifacio'];
   const brNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
@@ -20274,15 +20276,32 @@ function publishPartialIncentivesToCloud(ym) {
     const effCi = qReport.ciCount || getBranchDefaultCi(bid);
     const b30k = ABMathCore.summarize100AccountGroups(installments, { branchId: bid, claimedMap: cfg.claimed, webAccountGroups });
     const colShare = ABMathCore.computeIncentiveSharing(qReport.branchCommission, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
-    const bs = b30k.branchSummary[bid] || { byBracket: {} };
+    const branchMonthRecs = (ledger.records || []).filter((r) => r && r.branchId === bid && r.ym === targetYm);
+    const finalizedKeysThisMonth = new Set();
+    for (const r of branchMonthRecs) {
+      if (Array.isArray(r.claimedKeys)) {
+        for (const ck of r.claimedKeys) finalizedKeysThisMonth.add(ck);
+      }
+    }
     const activeBrackets = [30000, 20000, 10000, 5000, 1]
-      .map((th) => ({
-        threshold: th,
-        label: th === 1 ? '₱0 (Bugas)' : `< ₱${th.toLocaleString('en-PH')}`,
-        count: (bs.byBracket?.[th]?.count) || 0,
-        pool: roundPeso((bs.byBracket?.[th]?.amount) || 0),
-        groupNames: b30k.groups.filter((g) => g.brackets.some((b) => b.threshold === th && b.status === 'to_claim')).map((g) => g.groupLabel),
-      }))
+      .map((th) => {
+        const unpaidGroups = b30k.groups.filter((g) => g.brackets.some((b) => b.threshold === th && b.status === 'to_claim'));
+        const paidGroups = b30k.groups.filter((g) => g.brackets.some((b) => b.threshold === th && b.status !== 'to_claim' && finalizedKeysThisMonth.has(b.claimKey)));
+        const unpaidPool = roundPeso(unpaidGroups.reduce((s, g) => s + (g.brackets.find((b) => b.threshold === th)?.reward || 0), 0));
+        const paidPool = roundPeso(paidGroups.reduce((s, g) => s + (g.brackets.find((b) => b.threshold === th)?.reward || 0), 0));
+        const totalPool = unpaidPool + paidPool;
+        const count = unpaidGroups.length + paidGroups.length;
+        const baseLbl = th === 1 ? '₱0 (Bugas)' : `< ₱${th.toLocaleString('en-PH')}`;
+        return {
+          threshold: th,
+          label: paidPool > 0 && unpaidPool === 0 ? `${baseLbl} (✓ Paid)` : baseLbl,
+          count,
+          pool: totalPool,
+          unpaidPool,
+          paidPool,
+          groupNames: [...unpaidGroups, ...paidGroups].map((g) => g.groupLabel),
+        };
+      })
       .filter((b) => b.count > 0);
 
     const actingMgr = resolveCashierActingMgrShare(bid, targetYm);
@@ -20300,8 +20319,14 @@ function publishPartialIncentivesToCloud(ym) {
     const roster = AB_PAYROLL_ROSTER[bid] || [];
     const employees = roster.map((emp) => {
       const mKey = `M::${bid}::${targetYm}::${emp.role}::${emp.empId}`;
-      const mPaid = Boolean(ledger.records.find((r) => r.monthlyKey === mKey));
-      const monthlyPayable = mPaid ? 0 : pickRoleAmt(colShare, emp.role, qReport.branchCommission);
+      const mPaidRec = ledger.records.find((r) => r.monthlyKey === mKey) ||
+        branchMonthRecs.find((r) => r.empId === emp.empId && r.role === emp.role && Number(r.monthlyAmount) > 0) || null;
+      const empPaidRecs = branchMonthRecs.filter((r) => r.empId === emp.empId && r.role === emp.role);
+      const mPaid = Boolean(mPaidRec);
+      const mRawAmt = pickRoleAmt(colShare, emp.role, qReport.branchCommission);
+      const mFinalizedAmt = mPaidRec ? roundPeso(mPaidRec.monthlyAmount ?? mRawAmt) : 0;
+      const monthlyPayable = mPaidRec ? mFinalizedAmt : mRawAmt;
+      const monthlyUnpaid = mPaidRec ? 0 : mRawAmt;
       let partialRoleAmt = 0;
       let partialTargetAmt = 0;
       if (!qReport.isPastMonth && !qReport.hitQuota && qReport.hitMin) {
@@ -20311,17 +20336,22 @@ function publishPartialIncentivesToCloud(ym) {
         partialRoleAmt = pickRoleAmt(ABMathCore.computeIncentiveSharing(mtdPool, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager }), emp.role, mtdPool);
         partialTargetAmt = pickRoleAmt(ABMathCore.computeIncentiveSharing(tgtPool, { scheme: 'collection', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager }), emp.role, tgtPool);
       }
-      const b30kTotal = activeBrackets.reduce((s, bd) => {
-        const sh = ABMathCore.computeIncentiveSharing(bd.pool, { scheme: 'below30k', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
-        return s + pickRoleAmt(sh, emp.role, bd.pool);
+      const unpaidB30kTotal = activeBrackets.reduce((s, bd) => {
+        if (!bd.unpaidPool) return s;
+        const sh = ABMathCore.computeIncentiveSharing(bd.unpaidPool, { scheme: 'below30k', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
+        return s + pickRoleAmt(sh, emp.role, bd.unpaidPool);
       }, 0);
+      const paidB30kTotal = empPaidRecs.reduce((s, r) => s + roundPeso(r.b30kAmount || 0), 0);
+      const b30kTotal = unpaidB30kTotal + paidB30kTotal;
       return {
         empId: emp.empId,
         empName: emp.name,
         empPosition: emp.position,
         role: emp.role,
         monthlyPayable,
-        monthlyPaid: mPaid,
+        monthlyUnpaid,
+        monthlyPaid: mPaid || (paidB30kTotal > 0 && unpaidB30kTotal === 0 && monthlyUnpaid === 0),
+        finalizedAt: mPaidRec?.finalizedAt || empPaidRecs[0]?.finalizedAt || '',
         partialRoleAmt,
         partialTargetAmt,
         b30kTotal,
@@ -20358,7 +20388,7 @@ function publishPartialIncentivesToCloud(ym) {
     };
   }
 
-  putWorkerState('incentive_partial_preview', {
+  return putWorkerState('incentive_partial_preview', {
     ym: targetYm,
     updatedAt: new Date().toISOString(),
     byBranch,
@@ -20373,7 +20403,9 @@ function buildIncentivePayslipData() {
   const branchRoster = AB_PAYROLL_ROSTER[branchId] || [];
   const payrollEmp = !isAllBranch ? (branchRoster.find((e) => e.empId === empSelVal) || null) : null;
   const role = payrollEmp ? payrollEmp.role : (document.getElementById('ipsRoleSel')?.value || 'collector');
-  const empId = payrollEmp ? payrollEmp.empId : '';
+  const empId = payrollEmp
+    ? payrollEmp.empId
+    : (empSelVal === '__SUPERVISOR__' ? 'SUP' : empSelVal === '__MANAGER__' ? 'MGR' : empSelVal === '__MGR_CASHIER__' ? 'MGR_CASHIER' : '');
   const empPosition = payrollEmp ? payrollEmp.position : (role === 'supervisor' ? 'Supervisor' : role === 'manager' ? 'Manager' : role === 'mgr_cashier' ? 'Manager + Cashier (20%)' : role === 'cashier' ? 'Cashier' : 'Credit Investigator');
   const empName = payrollEmp ? payrollEmp.name : (document.getElementById('ipsNameInp')?.value.trim() || '');
   const brNames = { 'br-molave': 'Molave', 'br-tambulig': 'Tambulig', 'br-bonifacio': 'Bonifacio' };
@@ -20426,24 +20458,49 @@ function buildIncentivePayslipData() {
       ]
     : [{ empId, empName: empName || empPosition, empPosition, role }];
 
-  // Only include Per-100 brackets that actually have >0 to_claim groups, and list exact group names!
-  const bs = b30k.branchSummary[branchId] || { byBracket: {} };
+  const branchMonthRecs = (ledger.records || []).filter((r) => r && r.branchId === branchId && r.ym === ym);
+  const finalizedKeysThisMonth = new Set();
+  for (const r of branchMonthRecs) {
+    if (Array.isArray(r.claimedKeys)) {
+      for (const ck of r.claimedKeys) finalizedKeysThisMonth.add(ck);
+    }
+  }
+
+  // Include both unpaid to_claim brackets and brackets already finalized within this selected month so finalized payslips never collapse to ₱0
   const activeBracketDefs = [30000, 20000, 10000, 5000, 1]
     .map((th) => {
-      const info = bs.byBracket?.[th] || { count: 0, amount: 0 };
-      const groupNames = b30k.groups
-        .filter((g) => g.brackets.some((b) => b.threshold === th && b.status === 'to_claim'))
-        .map((g) => g.groupLabel);
+      const unpaidGroups = b30k.groups.filter((g) => g.brackets.some((b) => b.threshold === th && b.status === 'to_claim'));
+      const paidGroups = b30k.groups.filter((g) => g.brackets.some((b) => b.threshold === th && b.status !== 'to_claim' && finalizedKeysThisMonth.has(b.claimKey)));
+      const unpaidPool = unpaidGroups.reduce((s, g) => s + (g.brackets.find((b) => b.threshold === th)?.reward || 0), 0);
+      const paidPool = paidGroups.reduce((s, g) => s + (g.brackets.find((b) => b.threshold === th)?.reward || 0), 0);
+      const count = unpaidGroups.length + paidGroups.length;
+      const groupNames = [...unpaidGroups, ...paidGroups].map((g) => g.groupLabel);
       const label = th === 1 ? '₱0 (Bugas)' : `< ₱${th.toLocaleString('en-PH')}`;
-      return { threshold: th, label, count: info.count, pool: info.amount, groupNames };
+      return {
+        threshold: th,
+        label,
+        count,
+        pool: unpaidPool + paidPool,
+        unpaidPool,
+        paidPool,
+        allPaid: paidPool > 0 && unpaidPool === 0,
+        groupNames,
+      };
     })
     .filter((b) => b.count > 0);
 
   const columns = colSpecs.map((spec) => {
     const mKey = `M::${branchId}::${ym}::${spec.role}::${spec.empId || spec.empName || 'ROLE'}`;
-    const mPaid = ledger.records.find((r) => r.monthlyKey === mKey);
+    const colPaidRecs = branchMonthRecs.filter((r) => {
+      if (spec.empId && r.empId) return r.empId === spec.empId && r.role === spec.role;
+      return r.role === spec.role && String(r.empName || '').trim().toLowerCase() === String(spec.empName || '').trim().toLowerCase();
+    });
+    const mPaid = ledger.records.find((r) => r.monthlyKey === mKey) ||
+      colPaidRecs.find((r) => Number(r.monthlyAmount) > 0) || null;
     const mRaw = pickRoleFor(colShare, spec.role, spec.empPosition, qReport.branchCommission);
+    const paidMonthlyAmt = mPaid ? roundPeso(mPaid.monthlyAmount ?? mRaw.amount) : 0;
     const mPayable = mPaid ? 0 : mRaw.amount;
+    const mDisplayAmt = mPaid ? paidMonthlyAmt : mRaw.amount;
 
     let partialRoleAmt = 0;
     let partialTargetAmt = 0;
@@ -20458,26 +20515,52 @@ function buildIncentivePayslipData() {
     }
 
     const bracketShares = activeBracketDefs.map((bd) => {
-      const sh = ABMathCore.computeIncentiveSharing(bd.pool, { scheme: 'below30k', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
-      const rPick = pickRoleFor(sh, spec.role, spec.empPosition, bd.pool);
-      return { threshold: bd.threshold, pctText: rPick.pctText, amount: rPick.amount };
+      const shUnpaid = ABMathCore.computeIncentiveSharing(bd.unpaidPool, { scheme: 'below30k', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
+      const shPaid = ABMathCore.computeIncentiveSharing(bd.paidPool, { scheme: 'below30k', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager });
+      const rUnpaid = pickRoleFor(shUnpaid, spec.role, spec.empPosition, bd.unpaidPool);
+      const rPaid = pickRoleFor(shPaid, spec.role, spec.empPosition, bd.paidPool);
+      const rTot = bd.pool > 0
+        ? pickRoleFor(ABMathCore.computeIncentiveSharing(bd.pool, { scheme: 'below30k', ciCount: effCi, soloOrNoManager: qReport.soloOrNoManager }), spec.role, spec.empPosition, bd.pool)
+        : rUnpaid;
+      return {
+        threshold: bd.threshold,
+        pctText: rTot.pctText,
+        amount: rUnpaid.amount,
+        paidAmount: rPaid.amount,
+        displayAmount: rUnpaid.amount + rPaid.amount,
+        isPaid: bd.allPaid && rPaid.amount > 0 && rUnpaid.amount === 0,
+      };
     });
     const b30kTotal = bracketShares.reduce((s, r) => s + r.amount, 0);
+    const b30kPaidFromLedger = colPaidRecs.reduce((s, r) => s + roundPeso(r.b30kAmount || 0), 0);
+    const b30kPaidFromBrackets = bracketShares.reduce((s, r) => s + r.paidAmount, 0);
+    const paidB30kRemainder = Math.max(0, b30kPaidFromLedger - b30kPaidFromBrackets);
+    const displayB30kTotal = b30kTotal + b30kPaidFromBrackets + paidB30kRemainder;
+    const finalizedDate = String(colPaidRecs[0]?.finalizedAt || mPaid?.finalizedAt || '').slice(0, 10);
+    const unpaidTotal = mPayable + b30kTotal;
+    const displayNetTotal = mDisplayAmt + displayB30kTotal;
     return {
       ...spec,
       monthlyKey: mKey,
       monthlyAlreadyPaid: mPaid,
-      monthlyRole: { ...mRaw, payable: mPayable },
+      monthlyRole: { ...mRaw, payable: mPayable, displayAmount: mDisplayAmt },
       partialRoleAmt,
       partialTargetAmt,
       bracketShares,
       b30kTotal,
-      netTotal: mPayable + b30kTotal,
+      paidB30kRemainder,
+      displayB30kTotal,
+      netTotal: unpaidTotal,
+      displayNetTotal,
+      finalizedDate,
     };
   });
 
-  const primaryCol = columns[0] || { monthlyKey: '', monthlyAlreadyPaid: null, monthlyRole: { pct: 0, pctText: '0%', payable: 0, label: '' }, b30kTotal: 0, netTotal: 0 };
+  const primaryCol = columns[0] || { monthlyKey: '', monthlyAlreadyPaid: null, monthlyRole: { pct: 0, pctText: '0%', payable: 0, displayAmount: 0, label: '' }, b30kTotal: 0, displayB30kTotal: 0, netTotal: 0, displayNetTotal: 0, finalizedDate: '' };
   const grandTotal = columns.reduce((s, c) => s + c.netTotal, 0);
+  const grandTotalDisplay = columns.reduce((s, c) => s + c.displayNetTotal, 0);
+  const hasPaidFallbackB30k = columns.some((c) => c.paidB30kRemainder > 0);
+  const finalizedDate = columns.map((c) => c.finalizedDate).find(Boolean) || '';
   const toClaimKeys = [];
   for (const g of b30k.groups) {
     for (const b of g.brackets) {
@@ -20489,9 +20572,9 @@ function buildIncentivePayslipData() {
   return {
     isAllBranch, branchId, branchName, dtiName: dtiInfo.dtiName, branchLocation: dtiInfo.location, ym, monthLabel: qReport.monthLabel,
     role, roleLabel: primaryCol.monthlyRole.label, empId, empPosition, empName,
-    effCi, qReport, columns, activeBracketDefs,
+    effCi, qReport, columns, activeBracketDefs, hasPaidFallbackB30k,
     monthlyKey: primaryCol.monthlyKey, monthlyAlreadyPaid: primaryCol.monthlyAlreadyPaid, monthlyRole: primaryCol.monthlyRole,
-    b30kPool: b30k.grandTotalToPay, b30kRoleTotal: columns.reduce((s, c) => s + c.b30kTotal, 0), grandTotal, toClaimKeys, ledgerRecords: ledger.records,
+    b30kPool: b30k.grandTotalToPay, b30kRoleTotal: columns.reduce((s, c) => s + c.b30kTotal, 0), grandTotal, grandTotalDisplay, finalizedDate, toClaimKeys, ledgerRecords: ledger.records,
   };
 }
 
@@ -20522,15 +20605,19 @@ function renderIncentivePayslipModal() {
   const tdVal = 'border:1px solid #cbd5e1;padding:4px 7px;font-size:11px;text-align:center;color:#0f172a;';
 
   const showPartialRow = !d.qReport.isPastMonth && !d.qReport.hitQuota && d.qReport.hitMin;
-  const bracketRowsHtml = d.activeBracketDefs.length
+  const bracketRowsHtml = (d.activeBracketDefs.length || d.hasPaidFallbackB30k)
     ? d.activeBracketDefs.map((bd, idx) => `
         <tr>
-          <td style="${tdLbl}"><strong>${escHtml(bd.label)}</strong> (${bd.count} acct group${bd.count > 1 ? 's' : ''}: <span style="color:#475569;">${escHtml(bd.groupNames.join(', '))}</span> • Pool ${fmtPeso(bd.pool)})</td>
+          <td style="${tdLbl}"><strong>${escHtml(bd.label)}</strong> (${bd.count} acct group${bd.count > 1 ? 's' : ''}: <span style="color:#475569;">${escHtml(bd.groupNames.join(', '))}</span> • Pool ${fmtPeso(bd.pool)}${bd.allPaid ? ` <span style="color:#047857;font-weight:700;">• ✓ PAID</span>` : ''})</td>
           ${cols.map((c) => {
-            const bs = c.bracketShares[idx] || { pctText: '0%', amount: 0 };
-            return `<td style="${tdVal};font-weight:700;color:${bs.amount > 0 ? '#047857' : '#64748b'};">${fmtPeso(bs.amount)} <span style="font-weight:500;font-size:9.5px;color:#64748b;">(${bs.pctText})</span></td>`;
+            const bs = c.bracketShares[idx] || { pctText: '0%', amount: 0, displayAmount: 0, isPaid: false };
+            return `<td style="${tdVal};font-weight:700;color:${bs.displayAmount > 0 ? '#047857' : '#64748b'};">${fmtPeso(bs.displayAmount)} <span style="font-weight:500;font-size:9.5px;color:#64748b;">(${bs.pctText})</span>${bs.isPaid ? `<br><span style="font-size:9.5px;color:#047857;font-weight:800;">✓ PAID</span>` : ''}</td>`;
           }).join('')}
-        </tr>`).join('')
+        </tr>`).join('') + (d.hasPaidFallbackB30k ? `
+        <tr>
+          <td style="${tdLbl}"><strong>Per-100 Accounts (Finalized)</strong></td>
+          ${cols.map((c) => `<td style="${tdVal};font-weight:700;color:${c.paidB30kRemainder > 0 ? '#047857' : '#64748b'};">${c.paidB30kRemainder > 0 ? `${fmtPeso(c.paidB30kRemainder)}<br><span style="font-size:9.5px;color:#047857;font-weight:800;">✓ PAID</span>` : '—'}</td>`).join('')}
+        </tr>` : '')
     : `<tr><td style="${tdLbl}" colspan="${cols.length + 1}"><span style="color:#64748b;">No claimable Per-100 Account brackets (&lt; ₱30,000) for ${escHtml(d.branchName)}.</span></td></tr>`;
 
   card.innerHTML = `
@@ -20573,7 +20660,7 @@ function renderIncentivePayslipModal() {
           </tr>
           <tr>
             <td style="${tdLbl};font-weight:700;">Monthly Target Incentive Share</td>
-            ${cols.map((c) => `<td style="${tdVal};font-weight:800;color:${c.monthlyAlreadyPaid ? '#b91c1c' : (c.monthlyRole.payable > 0 ? '#047857' : '#64748b')};">${c.monthlyAlreadyPaid ? `🔒 PAID (${String(c.monthlyAlreadyPaid.finalizedAt || '').slice(0, 10)})` : `${fmtPeso(c.monthlyRole.payable)} <span style="font-weight:500;font-size:9.5px;color:#64748b;">(${c.monthlyRole.pctText})</span>`}</td>`).join('')}
+            ${cols.map((c) => `<td style="${tdVal};font-weight:800;color:${(c.monthlyRole.displayAmount > 0 || c.monthlyAlreadyPaid) ? '#047857' : '#64748b'};">${fmtPeso(c.monthlyRole.displayAmount)} <span style="font-weight:500;font-size:9.5px;color:#64748b;">(${c.monthlyRole.pctText})</span>${c.monthlyAlreadyPaid ? `<br><span style="font-size:9.5px;color:#047857;font-weight:800;">✓ PAID (${escHtml(String(c.monthlyAlreadyPaid.finalizedAt || '').slice(0, 10))})</span>` : ''}</td>`).join('')}
           </tr>
           ${showPartialRow ? `
           <tr style="background:#fffbeb;">
@@ -20586,7 +20673,7 @@ function renderIncentivePayslipModal() {
 
           <tr style="border-top:2px solid #0f172a;background:#ecfdf5;">
             <td style="${tdLbl};font-weight:900;font-size:12px;">Net Incentive Payout</td>
-            ${cols.map((c) => `<td style="${tdVal};font-weight:900;font-size:13px;color:#047857;">${fmtPeso(c.netTotal)}</td>`).join('')}
+            ${cols.map((c) => `<td style="${tdVal};font-weight:900;font-size:13px;color:#047857;">${fmtPeso(c.displayNetTotal)}${c.netTotal <= 0 && c.displayNetTotal > 0 ? `<br><span style="font-size:9.5px;color:#047857;font-weight:800;">✓ FINALIZED</span>` : ''}</td>`).join('')}
           </tr>
           <tr>
             <td style="${tdLbl};padding-top:16px;">SIGNATURE</td>
@@ -20611,7 +20698,9 @@ function renderIncentivePayslipModal() {
   }
   if (statusEl) {
     statusEl.innerHTML = d.grandTotal <= 0
-      ? 'No unpaid incentives left for this selection (already paid or not hit).'
+      ? (d.grandTotalDisplay > 0
+          ? `<span style="color:#86efac;">✓ Finalized (${fmtPeso(d.grandTotalDisplay)} recorded${d.finalizedDate ? ` on ${escHtml(d.finalizedDate)}` : ''} • Double payout locked).</span> <span class="muted">In Payroll: select ${escHtml(d.ym)} and click Incentive Payslips to import.</span>`
+          : 'No unpaid incentives left for this selection (already paid or not hit).')
       : `Ready to record ${fmtPeso(d.grandTotal)} total across ${cols.length} column${cols.length > 1 ? 's' : ''} &amp; prevent double payout.`;
   }
   if (Date.now() - _lastPartialSyncAt > 15000) {
@@ -20727,10 +20816,13 @@ document.getElementById('ipsSaveRosterBtn')?.addEventListener('click', () => {
   refreshIpsRosterDatalist(branchId, role);
   renderIncentivePayslipModal();
 });
-document.getElementById('ipsFinalizeBtn')?.addEventListener('click', () => {
+document.getElementById('ipsFinalizeBtn')?.addEventListener('click', async () => {
   const d = buildIncentivePayslipData();
   renderActingMgrChecklistPanel(d.branchId, d.ym);
   if (d.grandTotal <= 0) return;
+  const finBtn = document.getElementById('ipsFinalizeBtn');
+  const statusEl = document.getElementById('ipsFinalizeStatus');
+  if (finBtn) { finBtn.disabled = true; finBtn.textContent = '⏳ Finalizing & Syncing...'; }
   const nowIso = new Date().toISOString();
   const todayIso = nowIso.slice(0, 10);
   const newRecs = d.columns
@@ -20769,15 +20861,26 @@ document.getElementById('ipsFinalizeBtn')?.addEventListener('click', () => {
     }));
   if (!newRecs.length) return;
   const led = getPayoutLedger();
-  savePayoutLedger({ records: [...newRecs, ...led.records] });
+  const nextLed = { records: [...newRecs, ...(led.records || [])], updatedAt: nowIso };
+  const cloudWrites = [savePayoutLedger(nextLed)];
   if (d.toClaimKeys.length > 0) {
     const curCfg = getBelow30kConfig();
     const nextClaimed = { ...curCfg.claimed };
     for (const ck of d.toClaimKeys) nextClaimed[ck] = `Paid ${todayIso}`;
-    saveBelow30kConfig({ ...curCfg, claimed: nextClaimed });
+    cloudWrites.push(saveBelow30kConfig({ ...curCfg, claimed: nextClaimed }));
   }
+  _lastPartialSyncAt = Date.now();
+  cloudWrites.push(publishPartialIncentivesToCloud(d.ym));
   renderBelow30kSharingPanel();
   renderIncentivePayslipModal();
+  try {
+    await Promise.all(cloudWrites);
+    if (statusEl) {
+      statusEl.innerHTML = `<span style="color:#86efac;">✓ Finalized ${fmtPeso(d.grandTotal)} &amp; synced to Cloud Ledger + Payroll Preview.</span> <span class="muted">In Payroll: select ${escHtml(d.ym)} and click Incentive Payslips to import.</span>`;
+    }
+  } finally {
+    if (finBtn) finBtn.textContent = '🔒 Finalize & Record Payout';
+  }
 });
 document.getElementById('ipsExportCsvBtn')?.addEventListener('click', () => {
   const recs = getPayoutLedger().records || [];
@@ -20813,14 +20916,14 @@ document.getElementById('ipsCopyBtn')?.addEventListener('click', async () => {
     `${d.dtiName} (${d.branchLocation})`,
     `INCENTIVE PAYSLIP — ${d.branchName} (${d.monthLabel})`,
     ``,
-    ...d.columns.map((c) => `${c.empName} (${c.empPosition}): Monthly ${fmtPeso(c.monthlyRole.payable)} + Per-100 Accts ${fmtPeso(c.b30kTotal)} = ${fmtPeso(c.netTotal)}`),
+    ...d.columns.map((c) => `${c.empName} (${c.empPosition}): Monthly ${fmtPeso(c.monthlyRole.displayAmount)} + Per-100 Accts ${fmtPeso(c.displayB30kTotal)} = ${fmtPeso(c.displayNetTotal)}${c.netTotal <= 0 && c.displayNetTotal > 0 ? ' [PAID]' : ''}`),
     ``,
-    `Per-100 Accounts Claimable:`,
+    `Per-100 Accounts Claimable / Finalized:`,
     ...(d.activeBracketDefs.length
-      ? d.activeBracketDefs.map((bd) => `  - ${bd.label} (${bd.groupNames.join(', ')}) — Pool ${fmtPeso(bd.pool)}`)
+      ? d.activeBracketDefs.map((bd) => `  - ${bd.label} (${bd.groupNames.join(', ')}) — Pool ${fmtPeso(bd.pool)}${bd.allPaid ? ' [PAID]' : ''}`)
       : ['  - None']),
     ``,
-    `GRAND TOTAL PAYOUT: ${fmtPeso(d.grandTotal)}`,
+    `GRAND TOTAL PAYOUT: ${fmtPeso(d.grandTotalDisplay)}${d.grandTotal <= 0 && d.grandTotalDisplay > 0 ? ' (FINALIZED)' : ''}`,
   ].join('\n');
   try {
     await navigator.clipboard.writeText(lines);
