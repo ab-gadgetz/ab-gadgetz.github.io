@@ -18527,13 +18527,17 @@ function downloadDailySchedulePdf(branchId, ym, row) {
   doc.save(`${sched.branchName.toLowerCase().replace(/\s+/g, '-')}-daily-targets-${ym}.pdf`);
 }
 
-function openQuotaDrillModal(branchId, kind, ym, row) {
+function openQuotaDrillModal(branchId, kind, ym, row, opts = {}) {
   const modal = document.getElementById('quotaDrillModal');
   const titleEl = document.getElementById('quotaDrillTitle');
   const subEl = document.getElementById('quotaDrillSub');
   const formulaEl = document.getElementById('quotaDrillFormula');
   const bodyEl = document.getElementById('quotaDrillBody');
   if (!modal || !state.quotasData || !bodyEl) return;
+  const screenshotBtn = document.getElementById('quotaDrillScreenshotBtn');
+  const useShot = Boolean(opts?.screenshotMode);
+  modal.classList.toggle('qd-screenshot-mode', useShot);
+  if (screenshotBtn) screenshotBtn.textContent = useShot ? '↩ Full View' : '📸 Screenshot';
 
   const brName = row.b.name;
   const pays = (state.quotasData.payments || [])
@@ -20082,7 +20086,7 @@ function renderQuotaFinalReportModal() {
         effectiveBomQuota: r.effectiveBomQuota,
         a: { repoAmount: r.repoAmount || 0 },
       };
-      openQuotaDrillModal(qfrState.branchId, kind, ym, rowObj);
+      openQuotaDrillModal(qfrState.branchId, kind, ym, rowObj, { screenshotMode: true });
     });
   });
 }

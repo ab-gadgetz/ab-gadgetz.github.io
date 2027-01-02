@@ -3425,6 +3425,9 @@ body.role-cashier input[type="date"] {
   border-radius: 10px;
   padding: 7px 10px;
 }
+#quotaDrillModal {
+  z-index: 1250;
+}
 #quotaDrillModal.qd-screenshot-mode .calc-modal-sheet {
   max-width: 440px !important;
   padding: 10px !important;
