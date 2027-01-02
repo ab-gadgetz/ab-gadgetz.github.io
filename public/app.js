@@ -19852,24 +19852,24 @@ function renderQuotaFinalReportModal() {
         : 'Release target not set';
 
   cardEl.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:10px;margin-bottom:11px;border-bottom:1px solid rgba(214,190,122,0.32);">
-      <div style="display:flex;align-items:center;gap:9px;min-width:0;">
-        <img src="${LOGO_SQUARE_SRC}" alt="AB Gadgetz" style="width:38px;height:38px;border-radius:10px;object-fit:cover;border:1.5px solid rgba(214,190,122,0.65);flex-shrink:0;" />
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid rgba(214,190,122,0.32);">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+        <img src="${LOGO_SQUARE_SRC}" alt="AB Gadgetz" style="width:32px;height:32px;border-radius:8px;object-fit:cover;border:1.5px solid rgba(214,190,122,0.65);flex-shrink:0;" />
         <div style="min-width:0;">
-          <div style="font-size:9.5px;font-weight:800;letter-spacing:1px;color:#d6be7a;text-transform:uppercase;">AB-GADGETZ • FINAL MONTHLY REPORT</div>
-          <div style="font-size:17px;font-weight:800;color:#ffffff;line-height:1.15;">${r.branchName.toUpperCase()} BRANCH</div>
-          <div style="font-size:12px;font-weight:700;color:#cbd5e1;margin-top:1px;">${r.monthLabel}</div>
+          <div style="font-size:8.5px;font-weight:800;letter-spacing:0.8px;color:#d6be7a;text-transform:uppercase;">AB-GADGETZ • FINAL MONTHLY REPORT</div>
+          <div style="font-size:15px;font-weight:800;color:#ffffff;line-height:1.1;">${r.branchName.toUpperCase()} BRANCH</div>
+          <div style="font-size:11px;font-weight:700;color:#cbd5e1;">${r.monthLabel}</div>
         </div>
       </div>
-      <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0;">
+      <div style="display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex-shrink:0;">
         ${statusTag}
-        <span style="font-size:10px;font-weight:700;color:#d6be7a;">${r.ciCount} Collector${r.ciCount > 1 ? 's' : ''} (CI)</span>
+        <span style="font-size:9.5px;font-weight:700;color:#d6be7a;">${r.ciCount} Collector${r.ciCount > 1 ? 's' : ''} (CI)</span>
       </div>
     </div>
 
     <div class="qfr-verdict ${r.verdictClass}">
-      <div style="font-size:16px;font-weight:900;letter-spacing:0.4px;color:${verdictColor};">${verdictIcon} ${r.verdictTitle}</div>
-      <div style="font-size:11.5px;font-weight:600;color:#e2e8f0;margin-top:3px;">${r.verdictSub}</div>
+      <div style="font-size:14px;font-weight:900;letter-spacing:0.3px;color:${verdictColor};">${verdictIcon} ${r.verdictTitle}</div>
+      <div style="font-size:10.5px;font-weight:600;color:#e2e8f0;margin-top:1px;">${r.verdictSub}</div>
     </div>
 
     <div class="qfr-sec">
@@ -20019,13 +20019,13 @@ function renderQuotaFinalReportModal() {
           }).join('')
         : `<div class="small muted">No claimable Per-100 Account brackets (&lt; ₱30,000) right now.</div>`;
       return `
-        <div class="qfr-incentive-box" style="margin-top:8px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
-            <span style="font-size:10.5px;font-weight:800;letter-spacing:0.6px;color:#f3e2a2;text-transform:uppercase;">4. Per-100 Accounts (&lt; ₱30,000) To Claim</span>
-            <span style="font-size:11px;font-weight:800;color:${bs.totalToPay > 0 ? '#6ee7b7' : '#94a3b8'};">${bs.toClaimCount} bracket${bs.toClaimCount === 1 ? '' : 's'} • ${fmtPeso(bs.totalToPay)}</span>
+        <div class="qfr-incentive-box" style="margin-top:6px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:3px;flex-wrap:wrap;">
+            <span style="font-size:9.5px;font-weight:800;letter-spacing:0.6px;color:#f3e2a2;text-transform:uppercase;">4. Per-100 Accounts (&lt; ₱30,000) To Claim</span>
+            <span style="font-size:10.5px;font-weight:800;color:${bs.totalToPay > 0 ? '#6ee7b7' : '#94a3b8'};">${bs.toClaimCount} bracket${bs.toClaimCount === 1 ? '' : 's'} • ${fmtPeso(bs.totalToPay)}</span>
           </div>
-          <div style="display:grid;gap:3px;margin-bottom:6px;">${claimLines}</div>
-          <div style="padding-top:6px;border-top:1px dashed rgba(214,190,122,0.28);display:grid;gap:3px;">
+          <div style="display:grid;gap:1px;margin-bottom:4px;">${claimLines}</div>
+          <div style="padding-top:4px;border-top:1px dashed rgba(214,190,122,0.28);display:grid;gap:1px;">
             <div class="qfr-kv-row">
               <span style="color:#cbd5e1;">Collector (75%)${r.ciCount > 1 ? ` • ÷ ${r.ciCount} CIs = <strong style="color:#86efac;">${fmtPeso(b30kSh.perCollector)}</strong> ea` : ''}</span>
               <span style="font-weight:800;color:#86efac;">${fmtPeso(b30kSh.collectorPool)}</span>
@@ -20044,7 +20044,7 @@ function renderQuotaFinalReportModal() {
         </div>`;
     })()}
 
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid #1f2835;font-size:9.5px;color:#64748b;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;padding-top:5px;border-top:1px solid #1f2835;font-size:9px;color:#64748b;">
       <span>AB-Gadgetz Official Branch Scorecard</span>
       <span>${todayStr}</span>
     </div>
@@ -28918,7 +28918,7 @@ function renderEodClosingModal() {
         </div>
       </div>` : ''}
 
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid #1f2835;font-size:9.5px;color:#64748b;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;padding-top:5px;border-top:1px solid #1f2835;font-size:9px;color:#64748b;">
       <span>AB-Gadgetz Branch Daily Closing Card</span>
       <span>${s.date}</span>
     </div>
