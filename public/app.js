@@ -22089,7 +22089,7 @@ function buildCashFlowEntries() {
     const items = (ordUp && txItemsByOrder.get(`${tx.branch_id}::${ordUp}`)) || [];
     const fallbackItem = !items.length ? (txItemsByDayPrice.get(`${tx.branch_id}::${dt}::${Math.round(Number(tx.srp) || amt)}`) || cleanCfItem(tx.item || tx.product_name || tx.model || '')) : '';
     const itemName = items.length ? items.join(', ') : fallbackItem;
-    entries.push({ date: dt, branchId: tx.branch_id, kind: 'cash_sale', label: itemName ? `${itemName} • Cash Sale` : 'Cash Sale', amount: amt });
+    entries.push({ date: dt, branchId: tx.branch_id, orderNo: String(tx.order_no || tx.ref_no || '').trim(), kind: 'cash_sale', label: itemName ? `${itemName} • Cash Sale` : 'Cash Sale', amount: amt });
   }
   for (const inst of c.receivables?.installments || []) {
     if (isInstCanceled(inst.status)) continue;
@@ -22100,6 +22100,7 @@ function buildCashFlowEntries() {
     entries.push({
       date: dt,
       branchId: inst.branch_id,
+      orderNo: String(inst.order_no || inst.account_no || inst.id || '').trim(),
       kind: 'downpayment',
       label: itemName ? `${itemName} • Installment` : 'Installment',
       amount: amt,
@@ -22122,6 +22123,7 @@ function buildCashFlowEntries() {
     entries.push({
       date: dt,
       branchId: p.branch_id,
+      orderNo: String(p.order_no || p.account_no || p.receipt_no || p.pay_id || '').trim(),
       kind: 'collection',
       label: itemName ? `${itemName} • Installment` : 'Installment',
       amount: amt,
@@ -22135,7 +22137,7 @@ function buildCashFlowEntries() {
     const dt = String(e.expense_date || '').slice(0, 10);
     const amt = Number(e.amount) || 0;
     if (!dt || !bNames[e.branch_id] || amt === 0) continue;
-    entries.push({ date: dt, branchId: e.branch_id, kind: 'expense', label: `${e.expense_type || 'Expense'}${e.particular ? ` — ${e.particular}` : ''}`, amount: amt });
+    entries.push({ date: dt, branchId: e.branch_id, orderNo: String(e.ref_no || e.order_no || e.voucher_no || e.id || '').trim(), kind: 'expense', label: `${e.expense_type || 'Expense'}${e.particular ? ` — ${e.particular}` : ''}`, amount: amt });
   }
   const includeOnline = Boolean(document.getElementById('cfSeparateOnlineChk')?.checked ?? true);
   if (includeOnline) {
@@ -22163,7 +22165,7 @@ function buildCashFlowEntries() {
         const dt = String(it.receivedDate || o.updatedAt || '').slice(0, 10);
         const amt = qty * cost;
         if (!dt || !bNames[it.branchId] || amt <= 0) continue;
-        entries.push({ date: dt, branchId: it.branchId, kind: 'stock', label: `Stock Receipt • ${it.displayModel || it.model || ''} (${qty} pcs)`, amount: amt });
+        entries.push({ date: dt, branchId: it.branchId, orderNo: String(o.orderNo || o.poNumber || o.id || '').trim(), kind: 'stock', label: `Stock Receipt • ${it.displayModel || it.model || ''} (${qty} pcs)`, amount: amt });
       }
     }
   }
@@ -22574,7 +22576,7 @@ function openCashFlowDrilldown(branchId, periodFilter, label) {
     document.getElementById('cfDrillBackSummaryBtn')?.addEventListener('click', renderSummaryView);
     document.getElementById('cfDrillShowAllCatBtn')?.addEventListener('click', () => renderItemsView('all'));
 
-    thead.innerHTML = '<tr><th>Date</th><th>Branch</th><th>Type</th><th>Description</th><th>Cash In</th><th>Online / Out</th></tr>';
+    thead.innerHTML = '<tr><th>Date</th><th>Order #</th><th>Type</th><th>Description</th><th>Cash In</th><th>Online / Out</th></tr>';
     let shown = Math.min(CHUNK, filtered.length);
     const draw = () => {
       const bodyHtml = filtered.length
@@ -22584,7 +22586,7 @@ function openCashFlowDrilldown(branchId, periodFilter, label) {
               const isOut = r.kind === 'expense' || r.kind === 'stock' || r.kind === 'online_out';
               const outClr = r.kind === 'online_out' ? '#60a5fa' : 'var(--danger)';
               const inVal = cat === 'penalties' ? (Number(r.penalties) || 0) : cat === 'rebates' ? (Number(r.rebates) || 0) : r.amount;
-              return `<tr><td>${r.date}</td><td>${bNames[r.branchId] || r.branchId}</td><td>${kindLabels[r.kind] || r.kind}</td><td>${r.label}</td><td style="color:var(--green);">${isOut ? '—' : fmtCurrency(inVal)}</td><td style="color:${outClr};">${isOut ? fmtCurrency(r.amount) : '—'}</td></tr>`;
+              return `<tr><td>${r.date}</td><td>${r.orderNo || '—'}</td><td>${kindLabels[r.kind] || r.kind}</td><td>${r.label}</td><td style="color:var(--green);">${isOut ? '—' : fmtCurrency(inVal)}</td><td style="color:${outClr};">${isOut ? fmtCurrency(r.amount) : '—'}</td></tr>`;
             })
             .join('')
         : '<tr><td colspan="6" class="muted">No cash flow entries in this category.</td></tr>';
