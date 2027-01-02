@@ -13914,6 +13914,10 @@ function computeConsolidatedPnlMetrics(sd, start, end, badDebtOverride = null) {
       cashGross: c.gross,
       cashDisc: c.disc,
       cashNet: c.net,
+      cashPhoneNet: c.phoneNet || 0,
+      cashPhoneCount: c.phoneCount || 0,
+      cashAccNet: c.accNet || 0,
+      cashAccCount: c.accCount || 0,
       cashCogs: c.cogs,
       cashGp: c.gp,
       instRev: i.contractSales,
@@ -22105,6 +22109,55 @@ async function loadCashFlow(forceRefresh = false) {
   renderCashFlow();
 }
 
+function buildCashSaleCategoryLookup() {
+  const itemTypeByName = new Map();
+  const invItems = state.inventory?.items || ghBundleCache?.inventory?.items || [];
+  for (const it of invItems) {
+    const pt = String(it?.product_type || '').trim().toLowerCase();
+    const cat = pt === 'accessories' ? 'accessory' : 'cellphone';
+    const keys = [it?.model, it?.product_name, it?.displayModel].map((v) => String(v || '').trim().toUpperCase()).filter(Boolean);
+    for (const k of keys) {
+      if (!itemTypeByName.has(k)) itemTypeByName.set(k, cat);
+    }
+  }
+  const movCatByOrder = new Map();
+  const movSrc = ghBundleCache?.allMovements?.length ? ghBundleCache.allMovements : (state.activity?.allMovements || []);
+  for (const m of movSrc) {
+    if ((Number(m?.delta_qty) || 0) >= 0) continue;
+    const refRaw = String(m.ref_no || '').trim().toUpperCase();
+    const remMatch = !refRaw ? String(m.remarks || '').toUpperCase().match(/\b(?:MO|TA|BO)-\d{4}-\d{2}-\d+\b/) : null;
+    const ordRef = refRaw || (remMatch ? remMatch[0] : '');
+    if (!ordRef) continue;
+    const pt = String(m.product_type || '').trim().toLowerCase();
+    const nm = String(m.product_name || m.model || '').trim().toUpperCase();
+    const cat = pt === 'accessories' ? 'accessory' : (pt ? 'cellphone' : (itemTypeByName.get(nm) || ''));
+    if (cat) {
+      const k = `${m.branch_id}::${ordRef}`;
+      if (!movCatByOrder.has(k)) movCatByOrder.set(k, cat);
+    }
+  }
+  const phoneBrandRe = /\b(INFINIX|TECNO|REDMI|REALME|VIVO|OPPO|ITEL|SAMSUNG|HONOR|IPHONE|XIAOMI|POCO|HUAWEI|ZTE|NUBIA|NOKIA|CHERRY|MYPHONE|IPAD|TABLET|LAPTOP)\b/i;
+  const accWordRe = /\b(CASE|TEMPERED|GLASS|CHARGER|CABLE|CORD|POWERBANK|POWER\s*BANK|EARPHONE|HEADSET|EARBUD|BUDS|AIRPOD|SPEAKER|WATCH|SMARTWATCH|ADAPTER|MEMORY|SD\s*CARD|FLASH\s*DRIVE|OTG|MICROPHONE|MIC|BATTERY|HOLDER|STAND|SIM|RING|LENS|PROTECTOR|BRUDO|BAVIN|ORASHARE|ANANK|REMAX|WK)\b/i;
+  const classify = (tx, resolvedItemName = '') => {
+    const pt = String(tx?.product_type || tx?.category || '').trim().toLowerCase();
+    if (pt === 'accessories' || pt === 'accessory') return 'accessory';
+    if (pt === 'cellphones' || pt === 'cellphone' || pt === 'smartphones') return 'cellphone';
+    const ordUp = String(tx?.order_no || '').trim().toUpperCase();
+    if (ordUp && movCatByOrder.has(`${tx?.branch_id}::${ordUp}`)) {
+      return movCatByOrder.get(`${tx.branch_id}::${ordUp}`);
+    }
+    const rawName = String(resolvedItemName || tx?.item || tx?.product_name || tx?.model || '').trim();
+    const upName = rawName.toUpperCase();
+    if (upName && itemTypeByName.has(upName)) return itemTypeByName.get(upName);
+    if (accWordRe.test(rawName)) return 'accessory';
+    if (phoneBrandRe.test(rawName)) return 'cellphone';
+    const amt = Number(tx?.amount) || 0;
+    if (amt > 0 && amt < 1500) return 'accessory';
+    return 'cellphone';
+  };
+  return classify;
+}
+
 function buildCashFlowEntries() {
   const c = state.salesFullCache;
   if (!c) return [];
@@ -22158,6 +22211,7 @@ function buildCashFlowEntries() {
     if (nk && !instUnitByName.has(`${inst.branch_id}::${nk}`)) instUnitByName.set(`${inst.branch_id}::${nk}`, u);
   }
 
+  const classifyCashCat = buildCashSaleCategoryLookup();
   for (const tx of c.transactions || []) {
     const dt = String(tx.tx_date || '').slice(0, 10);
     const amt = Number(tx.amount) || 0;
@@ -22166,7 +22220,8 @@ function buildCashFlowEntries() {
     const items = (ordUp && txItemsByOrder.get(`${tx.branch_id}::${ordUp}`)) || [];
     const fallbackItem = !items.length ? (txItemsByDayPrice.get(`${tx.branch_id}::${dt}::${Math.round(Number(tx.srp) || amt)}`) || cleanCfItem(tx.item || tx.product_name || tx.model || '')) : '';
     const itemName = items.length ? items.join(', ') : fallbackItem;
-    entries.push({ date: dt, branchId: tx.branch_id, orderNo: String(tx.order_no || tx.ref_no || '').trim(), kind: 'cash_sale', label: itemName ? `${itemName} • Cash Sale` : 'Cash Sale', amount: amt });
+    const prodCat = classifyCashCat(tx, itemName);
+    entries.push({ date: dt, branchId: tx.branch_id, orderNo: String(tx.order_no || tx.ref_no || '').trim(), kind: 'cash_sale', prodCat, label: itemName ? `${itemName} • Cash Sale` : 'Cash Sale', amount: amt });
   }
   for (const inst of c.receivables?.installments || []) {
     if (isInstCanceled(inst.status)) continue;
@@ -22551,6 +22606,8 @@ function openCashFlowDrilldown(branchId, periodFilter, label) {
   const tbody = document.querySelector('#salesDrilldownTable tbody');
 
   const cashSaleRows = rows.filter((r) => r.kind === 'cash_sale');
+  const cashPhoneRows = cashSaleRows.filter((r) => r.prodCat !== 'accessory');
+  const cashAccRows = cashSaleRows.filter((r) => r.prodCat === 'accessory');
   const dpRows = rows.filter((r) => r.kind === 'downpayment');
   const collRows = rows.filter((r) => r.kind === 'collection');
   const penRows = collRows.filter((r) => (Number(r.penalties) || 0) > 0);
@@ -22563,6 +22620,8 @@ function openCashFlowDrilldown(branchId, periodFilter, label) {
   const countUniqueAccts = (arr) => new Set(arr.map((r, idx) => r.accountKey || r.label || String(idx))).size;
 
   const cashSaleAmt = sumAmt(cashSaleRows);
+  const cashPhoneAmt = sumAmt(cashPhoneRows);
+  const cashAccAmt = sumAmt(cashAccRows);
   const dpAmt = sumAmt(dpRows);
   const zeroDpCnt = dpRows.filter((r) => (Number(r.amount) || 0) === 0).length;
   const collAmt = sumAmt(collRows);
@@ -22583,6 +22642,8 @@ function openCashFlowDrilldown(branchId, periodFilter, label) {
     thead.innerHTML = '<tr><th>Category</th><th>Count / Units</th><th style="text-align:right;">Cash In</th><th style="text-align:right;">Online / Out</th></tr>';
     const subRows = [
       { key: 'cash_sale', label: '📱 Units Sold in Cash (Cash Sales)', count: `${cashSaleRows.length} unit${cashSaleRows.length === 1 ? '' : 's'}`, inAmt: cashSaleAmt, outAmt: 0, show: true },
+      { key: 'cash_sale_phones', label: '↳ Cellphones (Cash Sales)', count: `${cashPhoneRows.length} unit${cashPhoneRows.length === 1 ? '' : 's'}`, inAmt: cashPhoneAmt, outAmt: 0, isSub: true, show: cashSaleRows.length > 0 },
+      { key: 'cash_sale_accessories', label: '↳ Accessories (Cash Sales)', count: `${cashAccRows.length} unit${cashAccRows.length === 1 ? '' : 's'}`, inAmt: cashAccAmt, outAmt: 0, isSub: true, show: cashSaleRows.length > 0 },
       { key: 'downpayment', label: '📝 Installment Units (Downpayments)', count: `${dpRows.length} unit${dpRows.length === 1 ? '' : 's'}${zeroDpCnt > 0 ? ` (${dpRows.length - zeroDpCnt} paid DP + ${zeroDpCnt} ₱0 DP)` : ''}`, inAmt: dpAmt, outAmt: 0, show: true },
       { key: 'collection', label: '💵 Account Payments (Installment Collections)', count: `${collAcctCnt} account${collAcctCnt === 1 ? '' : 's'}${collRows.length !== collAcctCnt ? ` (${collRows.length} pmts)` : ''}`, inAmt: collAmt, outAmt: 0, show: true },
       { key: 'penalties', label: '↳ Penalties (Included in Payments)', count: `${penAcctCnt} account${penAcctCnt === 1 ? '' : 's'}`, inAmt: penAmt, outAmt: 0, isSub: true, note: 'incl.', show: true },
@@ -22620,6 +22681,8 @@ function openCashFlowDrilldown(branchId, periodFilter, label) {
     const catTitles = {
       all: 'All Entries',
       cash_sale: 'Units Sold in Cash (Cash Sales)',
+      cash_sale_phones: 'Cellphones Sold in Cash',
+      cash_sale_accessories: 'Accessories Sold in Cash',
       downpayment: 'Installment Units (Downpayments)',
       collection: 'Account Payments (Installment Collections)',
       penalties: 'Accounts with Penalties',
@@ -22629,6 +22692,8 @@ function openCashFlowDrilldown(branchId, periodFilter, label) {
       stock: 'Stock Paid / Deliveries',
     };
     const filtered = cat === 'all' ? rows
+      : cat === 'cash_sale_phones' ? cashPhoneRows
+      : cat === 'cash_sale_accessories' ? cashAccRows
       : cat === 'penalties' ? penRows
       : cat === 'rebates' ? rebRows
       : rows.filter((r) => r.kind === cat);
@@ -23105,6 +23170,10 @@ function computeSalesCashStats(sd, start, end, finance) {
       gross: 0,
       disc: 0,
       net: 0,
+      phoneNet: 0,
+      phoneCount: 0,
+      accNet: 0,
+      accCount: 0,
       cogs: 0,
       gp: 0,
       expenses: Number(finByBranch.get(bid)?.expenses) || 0,
@@ -23112,6 +23181,7 @@ function computeSalesCashStats(sd, start, end, finance) {
     };
   }
 
+  const classifyCashCat = typeof buildCashSaleCategoryLookup === 'function' ? buildCashSaleCategoryLookup() : (() => 'cellphone');
   for (const tx of sd.transactions || []) {
     const dt = String(tx.tx_date || '').slice(0, 10);
     if (dt < start || dt > end || !stats[tx.branch_id]) continue;
@@ -23123,17 +23193,28 @@ function computeSalesCashStats(sd, start, end, finance) {
     s.gross += gross;
     s.disc += disc;
     s.net += net;
+    if (classifyCashCat(tx) === 'accessory') {
+      s.accNet += net;
+      s.accCount += 1;
+    } else {
+      s.phoneNet += net;
+      s.phoneCount += 1;
+    }
     s.cogs += cogs;
     s.gp += gp;
   }
 
-  const tot = { gross: 0, disc: 0, net: 0, cogs: 0, gp: 0, expenses: 0, netIncome: 0 };
+  const tot = { gross: 0, disc: 0, net: 0, phoneNet: 0, phoneCount: 0, accNet: 0, accCount: 0, cogs: 0, gp: 0, expenses: 0, netIncome: 0 };
   for (const bid of branchIds) {
     const s = stats[bid];
     s.netIncome = s.gp - s.expenses;
     tot.gross += s.gross;
     tot.disc += s.disc;
     tot.net += s.net;
+    tot.phoneNet += s.phoneNet;
+    tot.phoneCount += s.phoneCount;
+    tot.accNet += s.accNet;
+    tot.accCount += s.accCount;
     tot.cogs += s.cogs;
     tot.gp += s.gp;
     tot.expenses += s.expenses;
@@ -23396,6 +23477,8 @@ function renderSalesConsolidatedTool() {
     row('A. Gross Cash Sales (SRP)', (c) => c.cashGross, { drill: 'cash' }),
     row('   Less: Cash Sales Discounts', (c) => -c.cashDisc, { color: 'var(--muted)', drill: 'cash' }),
     row('   = Net Cash Sales', (c) => c.cashNet, { bold: true, drill: 'cash' }),
+    `<tr><td style="padding-left:20px;color:#cbd5e1;font-size:12px;">↳ Cellphones (Net Cash Sales)</td>${cols.map((col, idx) => `<td class="sales-drill-cell" data-drill-kind="cash" data-drill-branch="${colBranches[idx]}" style="cursor:pointer;font-size:12px;color:#cbd5e1;">${fmtCurrency(col.cashPhoneNet)} <span class="small muted">(${fmtNum(col.cashPhoneCount)} u)</span></td>`).join('')}</tr>`,
+    `<tr><td style="padding-left:20px;color:#cbd5e1;font-size:12px;">↳ Accessories (Net Cash Sales)</td>${cols.map((col, idx) => `<td class="sales-drill-cell" data-drill-kind="cash" data-drill-branch="${colBranches[idx]}" style="cursor:pointer;font-size:12px;color:#cbd5e1;">${fmtCurrency(col.cashAccNet)} <span class="small muted">(${fmtNum(col.cashAccCount)} u)</span></td>`).join('')}</tr>`,
     row('   Less: Cash Cost of Goods Sold (FIFO)', (c) => -c.cashCogs, { color: 'var(--danger)', drill: 'cash' }),
     row('   = True Cash Sales Gross Profit', (c) => c.cashGp, { bold: true, color: 'var(--green)', drill: 'cash' }),
     row('B. Installment Sales Revenue (Cash-Equiv SRP)', (c) => c.instRev, { drill: 'installment' }),
