@@ -1038,21 +1038,7 @@ function computeBranchDepositQuotaAdjustments(data, ym, branchId, pdByAcct, inst
     };
 
     if (recovStatus === 'RECOVERED') {
-      const deductedInClosedPast = Boolean(depYm && depYm < curTodayYm && (!recovYm || recovYm > depYm));
-      if (deductedInClosedPast) {
-        if (ym === depYm) {
-          out.pendingRepoCount += 1;
-          out.pendingRepoDed += unitAmort;
-          out.deductedRows.push(rowObj);
-          out.laterRecoveredCount += 1;
-          out.laterRecoveredAmort += unitAmort;
-          out.laterRecoveredRows.push(rowObj);
-        } else if (ym === recovYm) {
-          out.recoveredAddBackCount += 1;
-          out.recoveredAddBack += unitAmort;
-          out.recoveredBackRows.push(rowObj);
-        }
-      } else if (depYm === ym || recovYm === ym) {
+      if (depYm === ym || recovYm === ym) {
         out.excludedRecoveryCount += 1;
         out.excludedRecoveryRows.push(rowObj);
       }
@@ -1065,23 +1051,12 @@ function computeBranchDepositQuotaAdjustments(data, ym, branchId, pdByAcct, inst
         out.recoveryHoldRows.push(rowObj);
       }
       if (depYm === ym) {
-        if (depYm < curTodayYm) {
-          out.pendingRepoCount += 1;
-          out.pendingRepoDed += unitAmort;
-          out.deductedRows.push(rowObj);
-        } else {
-          out.excludedRecoveryCount += 1;
-          out.excludedRecoveryRows.push(rowObj);
-        }
+        out.excludedRecoveryCount += 1;
+        out.excludedRecoveryRows.push(rowObj);
       }
       continue;
     }
-
-    if (ev.isSubjectForRepo && depYm === ym) {
-      out.pendingRepoCount += 1;
-      out.pendingRepoDed += unitAmort;
-      out.deductedRows.push(rowObj);
-    }
+    // Option A: Actual finalized repos (repo_date) only — deposited (paused) units are tracked in alerts/lists without deducting Target Quota until repo'd.
   }
   return out;
 }
@@ -15508,13 +15483,7 @@ function renderQuotas() {
   }
   const quotaAmortOverrides = getRepoAmortOverrides();
   const depDatesMap = typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {};
-  const resolveRepoDeductionYm = (r) => {
-    const repoYm = String(r?.repo_date || '').slice(0, 7);
-    const depKey = typeof getDepositLifecycleKey === 'function' ? getDepositLifecycleKey(r) : '';
-    const depYm = depKey && depDatesMap?.[depKey]?.depositDate ? String(depDatesMap[depKey].depositDate).slice(0, 7) : '';
-    if (/^\d{4}-\d{2}$/.test(depYm) && (!repoYm || depYm < repoYm)) return depYm;
-    return repoYm;
-  };
+  const resolveRepoDeductionYm = (r) => String(r?.repo_date || '').slice(0, 7);
   for (const r of data.repos || []) {
     const dt = resolveRepoDeductionYm(r);
     if (dt !== ym || !actuals[r.branch_id]) continue;
@@ -18563,14 +18532,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
     .sort((a, b) => String(b.payment_date || '').localeCompare(String(a.payment_date || '')));
   const depDatesMapForModal = typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {};
   const repos = (state.quotasData.repos || [])
-    .filter((r) => {
-      if (r.branch_id !== branchId) return false;
-      const repoYm = String(r.repo_date || '').slice(0, 7);
-      const depKey = typeof getDepositLifecycleKey === 'function' ? getDepositLifecycleKey(r) : '';
-      const depYm = depKey && depDatesMapForModal?.[depKey]?.depositDate ? String(depDatesMapForModal[depKey].depositDate).slice(0, 7) : '';
-      const effYm = (/^\d{4}-\d{2}$/.test(depYm) && (!repoYm || depYm < repoYm)) ? depYm : repoYm;
-      return effYm === ym;
-    })
+    .filter((r) => r.branch_id === branchId && String(r.repo_date || '').slice(0, 7) === ym)
     .sort((a, b) => String(b.repo_date || '').localeCompare(String(a.repo_date || '')));
 
   const REBATE_FACTOR = 0.025 / 0.975;
@@ -19635,10 +19597,7 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
   const repDepDatesMap = typeof getDepositDatesMap === 'function' ? getDepositDatesMap() : {};
   for (const r of data?.repos || []) {
     const repoYm = String(r.repo_date || '').slice(0, 7);
-    const depKey = typeof getDepositLifecycleKey === 'function' ? getDepositLifecycleKey(r) : '';
-    const depYm = depKey && repDepDatesMap?.[depKey]?.depositDate ? String(repDepDatesMap[depKey].depositDate).slice(0, 7) : '';
-    const effYm = (/^\d{4}-\d{2}$/.test(depYm) && (!repoYm || depYm < repoYm)) ? depYm : repoYm;
-    if (r.branch_id !== branchId || effYm !== ym) continue;
+    if (r.branch_id !== branchId || repoYm !== ym) continue;
     a.repoCount++;
     a.repoAmount += Number(r.amount) || 0;
     const { ciAmort } = resolveRepoCiAmortization(r, pdByAcct, instByAcct, amortOverrides);
