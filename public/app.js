@@ -15446,6 +15446,7 @@ function renderQuotas() {
   for (const i of data.installments || []) {
     const a = actuals[i.branch_id];
     if (!a) continue;
+    if (isInstCanceled(i.status)) continue;
     const sd = String(i.sale_date || '');
     const dt = sd.slice(0, 7);
     const term = Number(i.term) || 0;
@@ -19588,6 +19589,7 @@ function computeBranchMonthlyQuotaReport(data, ym, branchId) {
 
   for (const i of data?.installments || []) {
     if (i.branch_id !== branchId) continue;
+    if (isInstCanceled(i.status)) continue;
     const sd = String(i.sale_date || '');
     const dt = sd.slice(0, 7);
     const term = Number(i.term) || 0;
@@ -22170,7 +22172,7 @@ function buildCashFlowEntries() {
     if (isInstCanceled(inst.status)) continue;
     const dt = String(inst.sale_date || '').slice(0, 10);
     const amt = Number(inst.deposit) || 0;
-    if (!dt || !bNames[inst.branch_id] || amt === 0) continue;
+    if (!dt || !bNames[inst.branch_id]) continue;
     const itemName = cleanCfItem(inst.unit || inst.item || inst.model || '');
     entries.push({
       date: dt,
@@ -22562,6 +22564,7 @@ function openCashFlowDrilldown(branchId, periodFilter, label) {
 
   const cashSaleAmt = sumAmt(cashSaleRows);
   const dpAmt = sumAmt(dpRows);
+  const zeroDpCnt = dpRows.filter((r) => (Number(r.amount) || 0) === 0).length;
   const collAmt = sumAmt(collRows);
   const collAcctCnt = countUniqueAccts(collRows);
   const penAmt = penRows.reduce((s, r) => s + (Number(r.penalties) || 0), 0);
@@ -22580,7 +22583,7 @@ function openCashFlowDrilldown(branchId, periodFilter, label) {
     thead.innerHTML = '<tr><th>Category</th><th>Count / Units</th><th style="text-align:right;">Cash In</th><th style="text-align:right;">Online / Out</th></tr>';
     const subRows = [
       { key: 'cash_sale', label: '📱 Units Sold in Cash (Cash Sales)', count: `${cashSaleRows.length} unit${cashSaleRows.length === 1 ? '' : 's'}`, inAmt: cashSaleAmt, outAmt: 0, show: true },
-      { key: 'downpayment', label: '📝 Installment Units (Downpayments)', count: `${dpRows.length} unit${dpRows.length === 1 ? '' : 's'}`, inAmt: dpAmt, outAmt: 0, show: true },
+      { key: 'downpayment', label: '📝 Installment Units (Downpayments)', count: `${dpRows.length} unit${dpRows.length === 1 ? '' : 's'}${zeroDpCnt > 0 ? ` (${dpRows.length - zeroDpCnt} paid DP + ${zeroDpCnt} ₱0 DP)` : ''}`, inAmt: dpAmt, outAmt: 0, show: true },
       { key: 'collection', label: '💵 Account Payments (Installment Collections)', count: `${collAcctCnt} account${collAcctCnt === 1 ? '' : 's'}${collRows.length !== collAcctCnt ? ` (${collRows.length} pmts)` : ''}`, inAmt: collAmt, outAmt: 0, show: true },
       { key: 'penalties', label: '↳ Penalties (Included in Payments)', count: `${penAcctCnt} account${penAcctCnt === 1 ? '' : 's'}`, inAmt: penAmt, outAmt: 0, isSub: true, note: 'incl.', show: true },
       { key: 'rebates', label: '↳ Rebates Granted (On Payments)', count: `${rebAcctCnt} account${rebAcctCnt === 1 ? '' : 's'}`, inAmt: rebAmt, outAmt: 0, isSub: true, note: 'rebate', show: true },
