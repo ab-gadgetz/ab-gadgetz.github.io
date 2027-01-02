@@ -24837,6 +24837,31 @@ function renderRepoBrandGrid({
 
   const isCashierList = state.userRole === 'CASHIER' && viewMode === 'brands' && !isDepOnly;
   if (isCashierList) {
+    const curYm = todayStr.slice(0, 7);
+    const [cy, cm] = curYm.split('-').map(Number);
+    const prevYm = cm === 1 ? `${cy - 1}-12` : `${cy}-${String(cm - 1).padStart(2, '0')}`;
+    const cutoffRows = filteredRows.filter((r) => {
+      const ym = String(r.repo_date || '').slice(0, 7);
+      return ym === curYm || ym === '2026-12' || ym === prevYm;
+    });
+    const cutoffVerified = cutoffRows.filter((r) => r.lifecycleStatus === 'in_inventory').length;
+    const cutoffPending = cutoffRows.filter((r) => r.lifecycleStatus === 'untagged').length;
+    const verifyBannerHtml = cutoffRows.length ? `
+      <div class="repo-cashier-verify-banner">
+        <div style="font-size:12px;">
+          <strong style="color:var(--gold-bright);">📋 Dec 2026 Cut-Off &amp; Current Month Verification:</strong>
+          <span style="color:#86efac;font-weight:700;">${cutoffVerified} Verified In Inv.</span>
+          <span class="muted"> • </span>
+          <span style="color:${cutoffPending > 0 ? '#fde68a' : '#86efac'};font-weight:700;">${cutoffPending} Pending Review</span>
+          <span class="small muted"> (of ${cutoffRows.length} units)</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${cutoffPending > 0 ? `<button type="button" class="secondary repo-cashier-filter-pending-btn" style="padding:4px 9px;font-size:11px;min-height:0;border-color:rgba(245,158,11,0.55);color:#fde68a;">Show Pending (${cutoffPending})</button>` : ''}
+          <button type="button" class="secondary repo-cashier-filter-dec-btn" style="padding:4px 9px;font-size:11px;min-height:0;border-color:rgba(96,165,250,0.5);color:#93c5fd;">Dec 2026 Cut-Off</button>
+          <button type="button" class="secondary repo-cashier-filter-cur-btn" style="padding:4px 9px;font-size:11px;min-height:0;border-color:rgba(77,158,122,0.5);color:#8ecfb0;">This Month (${curYm})</button>
+        </div>
+      </div>` : '';
+
     const byBrandRows = new Map();
     for (const r of filteredRows) {
       const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
@@ -24852,7 +24877,7 @@ function renderRepoBrandGrid({
       return oa - ob || a[0].localeCompare(b[0]);
     });
     const depExpanded = state.expandedRepoBrands.has('__DEPOSITED_REPO__') || Boolean(searchQ);
-    grid.innerHTML = sortedBrandRows.map(([brand, items]) => {
+    grid.innerHTML = verifyBannerHtml + sortedBrandRows.map(([brand, items]) => {
       items.sort((x, y) => {
         const px = Number(x.r.suggestedSrp || x.r.cashPrice) || 0;
         const py = Number(y.r.suggestedSrp || y.r.cashPrice) || 0;
@@ -24863,38 +24888,47 @@ function renderRepoBrandGrid({
       const theme = INVENTORY_BRAND_THEMES[brand.toLowerCase()] || { label: brand, accent: '#e7c55f', bg: '#252c35', style: '' };
       const rowsHtml = items.map(({ r, assets }) => {
         const thumb = assets.imageUrl
-          ? `<img src="${assets.imageUrl}" alt="${brand}" class="repo-list-terms-btn" data-repo-key="${r.repoKey}" style="width:32px;height:32px;object-fit:contain;background:#fff;border-radius:6px;padding:1px;cursor:pointer;flex-shrink:0;" />`
-          : `<div class="repo-list-terms-btn" data-repo-key="${r.repoKey}" style="width:32px;height:32px;border-radius:6px;overflow:hidden;cursor:pointer;flex-shrink:0;border:1px solid var(--border-soft);">${renderAppRepoBrandThumb(brand, true)}</div>`;
-        const stPill = r.lifecycleStatus === 'damaged'
-          ? '<span class="badge badge-danger" style="font-size:9.5px;padding:1px 5px;">Damaged</span>'
-          : r.lifecycleStatus === 'sold'
-            ? '<span class="badge" style="font-size:9.5px;padding:1px 5px;background:rgba(148,163,184,0.18);color:#cbd5e1;">Sold</span>'
-            : r.lifecycleStatus === 'untagged'
-              ? '<span class="badge" style="font-size:9.5px;padding:1px 5px;background:rgba(245,158,11,0.18);color:#fde68a;">Review</span>'
-              : '';
+          ? `<img src="${assets.imageUrl}" alt="${brand}" class="repo-list-terms-btn" data-repo-key="${r.repoKey}" style="width:34px;height:34px;object-fit:contain;background:#fff;border-radius:6px;padding:1px;cursor:pointer;flex-shrink:0;" />`
+          : `<div class="repo-list-terms-btn" data-repo-key="${r.repoKey}" style="width:34px;height:34px;border-radius:6px;overflow:hidden;cursor:pointer;flex-shrink:0;border:1px solid var(--border-soft);">${renderAppRepoBrandThumb(brand, true)}</div>`;
+        const ym = String(r.repo_date || '').slice(0, 7);
+        const cutoffBadge = ym === '2026-12'
+          ? '<span class="badge" style="font-size:9.5px;padding:1px 5px;background:rgba(96,165,250,0.18);color:#93c5fd;">Dec 2026 Cut-Off</span>'
+          : (ym === curYm ? '<span class="badge" style="font-size:9.5px;padding:1px 5px;background:rgba(77,158,122,0.2);color:#8ecfb0;">Current Mo</span>' : '');
+        const stPill = r.lifecycleStatus === 'in_inventory'
+          ? '<span class="badge badge-ok" style="font-size:9.5px;padding:1px 5px;">✓ In Inv.</span>'
+          : r.lifecycleStatus === 'damaged'
+            ? '<span class="badge badge-danger" style="font-size:9.5px;padding:1px 5px;">Damaged</span>'
+            : r.lifecycleStatus === 'sold'
+              ? '<span class="badge" style="font-size:9.5px;padding:1px 5px;background:rgba(148,163,184,0.18);color:#cbd5e1;">Sold</span>'
+              : '<span class="badge" style="font-size:9.5px;padding:1px 5px;background:rgba(245,158,11,0.18);color:#fde68a;">Needs Verify</span>';
         return `
           <tr>
-            <td>
+            <td class="repo-cashier-model-cell">
               <div style="display:flex;align-items:center;gap:8px;">
                 ${thumb}
                 <div style="min-width:0;">
-                  <strong class="repo-list-terms-btn" data-repo-key="${r.repoKey}" style="cursor:pointer;">${r.cleanModel}</strong> ${stPill}
+                  <strong class="repo-list-terms-btn" data-repo-key="${r.repoKey}" style="cursor:pointer;">${r.cleanModel}</strong> ${stPill} ${cutoffBadge}
                   <div class="small muted">${r.customer_name || ''}</div>
                 </div>
               </div>
             </td>
-            <td><strong style="color:var(--gold-bright);white-space:nowrap;">${r.account_no || '—'}</strong></td>
-            <td style="white-space:nowrap;">${r.repo_date || '—'}</td>
-            <td style="color:var(--green);font-weight:700;white-space:nowrap;">${r.suggestedSrp > 0 ? fmtCurrency(r.suggestedSrp) : '—'}</td>
-            <td style="color:var(--gold-bright);font-weight:700;white-space:nowrap;">${r.cashPrice > 0 ? fmtCurrency(r.cashPrice) : '—'}</td>
-            <td style="white-space:nowrap;">
-              <button type="button" class="secondary repo-list-terms-btn" data-repo-key="${r.repoKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:var(--gold);color:var(--gold-bright);">📲 Terms</button>
-              <button type="button" class="secondary repo-list-qr-btn" data-qr-id="${r.repoKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;">🏷️ QR</button>
+            <td data-label="Orig. Order #"><strong style="color:var(--gold-bright);white-space:nowrap;">${r.account_no || '—'}</strong></td>
+            <td data-label="Repo Date" style="white-space:nowrap;">${r.repo_date || '—'}</td>
+            <td data-label="Repo SRP" style="color:var(--green);font-weight:700;white-space:nowrap;">${r.suggestedSrp > 0 ? fmtCurrency(r.suggestedSrp) : '—'}</td>
+            <td data-label="Cash Price" style="color:var(--gold-bright);font-weight:700;white-space:nowrap;">${r.cashPrice > 0 ? fmtCurrency(r.cashPrice) : '—'}</td>
+            <td class="repo-cashier-act-cell" style="white-space:nowrap;">
+              <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+                <button type="button" class="repo-tag-btn repo-list-tag-btn${r.lifecycleStatus === 'in_inventory' ? ' is-ininv' : ''}" data-repo-key="${r.repoKey}" data-tag="in_inventory" title="Verify unit is physically in branch inventory">${r.lifecycleStatus === 'in_inventory' ? '✓ In Inv.' : '📦 Verify In Inv.'}</button>
+                <button type="button" class="repo-tag-btn repo-list-tag-btn${r.lifecycleStatus === 'damaged' ? ' is-damaged' : ''}" data-repo-key="${r.repoKey}" data-tag="damaged" title="Mark Damaged">⚠️</button>
+                <button type="button" class="repo-tag-btn repo-list-tag-btn${r.lifecycleStatus === 'sold' ? ' is-sold' : ''}" data-repo-key="${r.repoKey}" data-tag="sold" title="Mark Sold">✅</button>
+                <button type="button" class="secondary repo-list-terms-btn" data-repo-key="${r.repoKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:var(--gold);color:var(--gold-bright);">📲 Terms</button>
+                <button type="button" class="secondary repo-list-qr-btn" data-qr-id="${r.repoKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;">🏷️ QR</button>
+              </div>
             </td>
           </tr>`;
       }).join('');
       return `
-        <div class="brand-group expanded" style="grid-column:1 / -1;border:1px solid #263140;border-radius:10px;overflow:hidden;margin-bottom:8px;">
+        <div class="repo-cashier-brand-box">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 11px;background:${theme.bg};border-bottom:2px solid ${theme.accent};">
             <span style="font-size:14px;font-weight:800;${theme.style}">${theme.label}</span>
             <span style="display:flex;align-items:center;gap:8px;">
@@ -24903,7 +24937,7 @@ function renderRepoBrandGrid({
             </span>
           </div>
           <div class="table-wrap" style="margin:0;">
-            <table class="data-table" style="margin:0;">
+            <table class="data-table repo-cashier-table" style="margin:0;">
               <thead>
                 <tr>
                   <th>Model / Unit</th>
@@ -24911,7 +24945,7 @@ function renderRepoBrandGrid({
                   <th>Repo Date</th>
                   <th>Repo SRP</th>
                   <th>Cash Price</th>
-                  <th>Actions</th>
+                  <th>Verify &amp; Actions</th>
                 </tr>
               </thead>
               <tbody>${rowsHtml}</tbody>
@@ -24930,6 +24964,42 @@ function renderRepoBrandGrid({
       </div>
     ` : '') + recoveryHoldCardHtml;
 
+    grid.querySelector('.repo-cashier-filter-pending-btn')?.addEventListener('click', () => {
+      const cf = document.getElementById('repoConfirmFilter');
+      if (cf) cf.value = 'UNREVIEWED';
+      renderRepoPricingTool();
+    });
+    grid.querySelector('.repo-cashier-filter-dec-btn')?.addEventListener('click', () => {
+      const sf = document.getElementById('repoScopeFilter');
+      const mi = document.getElementById('repoMonthInput');
+      if (sf) sf.value = 'MONTH';
+      if (mi) { mi.value = '2026-12'; mi.classList.remove('hidden'); }
+      renderRepoPricingTool();
+    });
+    grid.querySelector('.repo-cashier-filter-cur-btn')?.addEventListener('click', () => {
+      const sf = document.getElementById('repoScopeFilter');
+      if (sf) sf.value = 'THIS_MONTH';
+      renderRepoPricingTool();
+    });
+    grid.querySelectorAll('.repo-list-tag-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const rk = btn.dataset.repoKey;
+        const tag = btn.dataset.tag;
+        if (!rk || !tag) return;
+        const curRow = filteredRows.find((x) => x.repoKey === rk);
+        const curStatus = curRow?.lifecycleStatus || String(getRepoLifecycleMap()[rk]?.status || 'untagged').trim().toLowerCase();
+        const nextStatus = curStatus === tag ? 'untagged' : tag;
+        saveRepoLifecycleUpdates({
+          [rk]: {
+            status: nextStatus,
+            byRole: state.userRole || 'CASHIER',
+            at: new Date().toISOString(),
+          },
+        });
+        renderRepoPricingTool();
+      });
+    });
     grid.querySelectorAll('.repo-brand-tile').forEach((btn) => {
       btn.addEventListener('click', () => {
         const b = btn.dataset.repoBrand;
@@ -25194,6 +25264,15 @@ async function renderRepoPricingTool() {
   }
   const branchFilter = document.getElementById('globalBranch')?.value || 'ALL';
   const thisMonth = todayStr.slice(0, 7);
+  const [tmY, tmM] = thisMonth.split('-').map(Number);
+  const lastMonth = tmM === 1 ? `${tmY - 1}-12` : `${tmY}-${String(tmM - 1).padStart(2, '0')}`;
+  const scopeEl = document.getElementById('repoScopeFilter');
+  if (scopeEl) {
+    const oThis = scopeEl.querySelector('option[value="THIS_MONTH"]');
+    const oLast = scopeEl.querySelector('option[value="LAST_MONTH"]');
+    if (oThis) oThis.textContent = `This Month (${thisMonth})`;
+    if (oLast) oLast.textContent = `Last Month (${lastMonth})`;
+  }
   const pickedMonth = monthInp?.value || thisMonth;
   const searchQ = String(document.getElementById('repoSearchInput')?.value || '').trim().toLowerCase();
   const statusFilter = document.getElementById('repoConfirmFilter')?.value || 'ACTIVE_VIEW';
@@ -25203,8 +25282,11 @@ async function renderRepoPricingTool() {
     .filter((r) => {
       if (branchFilter !== 'ALL' && r.branch_id !== branchFilter) return false;
       const dt = String(r.repo_date || '').slice(0, 10);
-      if (scope === 'THIS_MONTH' && !dt.startsWith(thisMonth)) return false;
-      if (scope === 'MONTH' && !dt.startsWith(pickedMonth)) return false;
+      const ym = dt.slice(0, 7);
+      if (scope === 'THIS_MONTH' && ym !== thisMonth) return false;
+      if (scope === 'LAST_MONTH' && ym !== lastMonth) return false;
+      if (scope === 'OTHER_MONTHS' && (!ym || ym >= thisMonth)) return false;
+      if (scope === 'MONTH' && ym !== pickedMonth) return false;
       return true;
     })
     .map((r) => {

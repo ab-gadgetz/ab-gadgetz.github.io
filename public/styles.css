@@ -326,6 +326,87 @@ button.danger { background: #a33a35; color: #fff; }
   .brand-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 .brand-group { min-width: 0; }
+.repo-cashier-brand-box {
+  grid-column: 1 / -1;
+  display: block;
+  width: 100%;
+  border: 1px solid #263140;
+  border-radius: 10px;
+  overflow: hidden;
+  margin-bottom: 10px;
+  background: #141921;
+}
+.repo-cashier-verify-banner {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border: 1px solid rgba(214, 190, 122, 0.45);
+  border-radius: 10px;
+  background: rgba(214, 190, 122, 0.08);
+  margin-bottom: 8px;
+}
+.repo-cashier-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.repo-cashier-table th,
+.repo-cashier-table td {
+  padding: 8px 10px;
+  vertical-align: middle;
+}
+@media (max-width: 640px) {
+  .repo-cashier-table thead {
+    display: none;
+  }
+  .repo-cashier-table,
+  .repo-cashier-table tbody,
+  .repo-cashier-table tr,
+  .repo-cashier-table td {
+    display: block;
+    width: 100%;
+  }
+  .repo-cashier-table tr {
+    padding: 8px 10px;
+    border-bottom: 1px solid #222c3a;
+  }
+  .repo-cashier-table td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 0;
+    border: none !important;
+    text-align: right;
+  }
+  .repo-cashier-table td[data-label]::before {
+    content: attr(data-label);
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #94a3b8;
+    text-align: left;
+    flex-shrink: 0;
+  }
+  .repo-cashier-table td.repo-cashier-model-cell {
+    display: block;
+    text-align: left;
+    padding-bottom: 5px;
+  }
+  .repo-cashier-table td.repo-cashier-model-cell::before {
+    display: none;
+  }
+  .repo-cashier-table td.repo-cashier-act-cell {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    padding-top: 5px;
+  }
+  .repo-cashier-table td.repo-cashier-act-cell::before {
+    display: none;
+  }
+}
 .brand-group.expanded {
   grid-column: 1 / -1;
   display: grid;
