@@ -24861,14 +24861,18 @@ function renderRepoBrandGrid({
     });
     const cutoffVerified = cutoffRows.filter((r) => r.lifecycleStatus === 'in_inventory').length;
     const cutoffPending = cutoffRows.filter((r) => r.lifecycleStatus === 'untagged').length;
+    const repoVerifiedMap = state.followupsData?.repoVerified || {};
+    const getVerKey = (r) => `${r.branch_id || ''}::${r.account_no || r.customer_name || ''}::${r.repo_date || ''}`;
+    const cutoffCashierVer = cutoffRows.filter((r) => Boolean(repoVerifiedMap[getVerKey(r)]?.verified)).length;
+    const cutoffCashierUnver = cutoffRows.length - cutoffCashierVer;
     const verifyBannerHtml = cutoffRows.length ? `
       <div class="repo-cashier-verify-banner">
         <div style="font-size:12px;">
           <strong style="color:var(--gold-bright);">📋 Dec 2026 Cut-Off &amp; Current Month Verification:</strong>
-          <span style="color:#86efac;font-weight:700;">${cutoffVerified} Verified In Inv.</span>
+          <span style="color:#86efac;font-weight:700;">${cutoffCashierVer} / ${cutoffRows.length} Verified</span>
           <span class="muted"> • </span>
-          <span style="color:${cutoffPending > 0 ? '#fde68a' : '#86efac'};font-weight:700;">${cutoffPending} Pending Review</span>
-          <span class="small muted"> (of ${cutoffRows.length} units)</span>
+          <span style="color:${cutoffCashierUnver > 0 ? '#fde68a' : '#86efac'};font-weight:700;">${cutoffCashierUnver} Unverified</span>
+          <span class="small muted"> (In Inv: ${cutoffVerified}${cutoffPending > 0 ? ` • Pending Tag: ${cutoffPending}` : ''})</span>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           ${cutoffPending > 0 ? `<button type="button" class="secondary repo-cashier-filter-pending-btn" style="padding:4px 9px;font-size:11px;min-height:0;border-color:rgba(245,158,11,0.55);color:#fde68a;">Show Pending (${cutoffPending})</button>` : ''}
@@ -24916,6 +24920,9 @@ function renderRepoBrandGrid({
             : r.lifecycleStatus === 'sold'
               ? '<span class="badge" style="font-size:9.5px;padding:1px 5px;background:rgba(148,163,184,0.18);color:#cbd5e1;">Sold</span>'
               : '<span class="badge" style="font-size:9.5px;padding:1px 5px;background:rgba(245,158,11,0.18);color:#fde68a;">Needs Verify</span>';
+        const verKey = getVerKey(r);
+        const isVer = Boolean(repoVerifiedMap[verKey]?.verified);
+        const verBtnHtml = `<button type="button" class="secondary repo-cashier-verify-btn" data-ver-key="${verKey}" data-ver="${isVer ? '1' : '0'}" style="padding:3px 9px;font-size:11px;min-height:0;font-weight:700;${isVer ? 'border-color:rgba(77,158,122,0.65);background:rgba(77,158,122,0.18);color:#8ecfb0;' : 'border-color:rgba(245,158,11,0.7);background:rgba(245,158,11,0.14);color:#fde68a;'}" title="Click to verify this repo unit">${isVer ? '✓ Verified' : 'Verify'}</button>`;
         return `
           <tr>
             <td class="repo-cashier-model-cell">
@@ -24933,7 +24940,8 @@ function renderRepoBrandGrid({
             <td data-label="Cash Price" style="color:var(--gold-bright);font-weight:700;white-space:nowrap;">${r.cashPrice > 0 ? fmtCurrency(r.cashPrice) : '—'}</td>
             <td class="repo-cashier-act-cell" style="white-space:nowrap;">
               <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
-                <button type="button" class="repo-tag-btn repo-list-tag-btn${r.lifecycleStatus === 'in_inventory' ? ' is-ininv' : ''}" data-repo-key="${r.repoKey}" data-tag="in_inventory" title="Verify unit is physically in branch inventory">${r.lifecycleStatus === 'in_inventory' ? '✓ In Inv.' : '📦 Verify In Inv.'}</button>
+                ${verBtnHtml}
+                <button type="button" class="repo-tag-btn repo-list-tag-btn${r.lifecycleStatus === 'in_inventory' ? ' is-ininv' : ''}" data-repo-key="${r.repoKey}" data-tag="in_inventory" title="Unit is physically in branch inventory">${r.lifecycleStatus === 'in_inventory' ? '✓ In Inv.' : '📦 In Inv.'}</button>
                 <button type="button" class="repo-tag-btn repo-list-tag-btn${r.lifecycleStatus === 'damaged' ? ' is-damaged' : ''}" data-repo-key="${r.repoKey}" data-tag="damaged" title="Mark Damaged">⚠️</button>
                 <button type="button" class="repo-tag-btn repo-list-tag-btn${r.lifecycleStatus === 'sold' ? ' is-sold' : ''}" data-repo-key="${r.repoKey}" data-tag="sold" title="Mark Sold">✅</button>
                 <button type="button" class="secondary repo-list-terms-btn" data-repo-key="${r.repoKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:var(--gold);color:var(--gold-bright);">📲 Terms</button>
@@ -24995,6 +25003,27 @@ function renderRepoBrandGrid({
       const sf = document.getElementById('repoScopeFilter');
       if (sf) sf.value = 'THIS_MONTH';
       renderRepoPricingTool();
+    });
+    grid.querySelectorAll('.repo-cashier-verify-btn').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const key = btn.dataset.verKey;
+        if (!key) return;
+        const nextVer = btn.dataset.ver !== '1';
+        btn.disabled = true;
+        try {
+          const res = await api('/api/quotas/repo-verify', { method: 'POST', body: JSON.stringify({ key, verified: nextVer }) });
+          if (!state.followupsData) state.followupsData = { followups: {}, repoVerified: {}, paymentAudits: {} };
+          if (!state.followupsData.repoVerified) state.followupsData.repoVerified = {};
+          if (res?.repoVerified) state.followupsData.repoVerified = res.repoVerified;
+          else if (nextVer) state.followupsData.repoVerified[key] = { verified: true, byRole: state.userRole || 'CASHIER', at: new Date().toISOString() };
+          else delete state.followupsData.repoVerified[key];
+          renderRepoPricingTool();
+        } catch (err) {
+          alert(err?.message || 'Failed to verify repo');
+          btn.disabled = false;
+        }
+      });
     });
     grid.querySelectorAll('.repo-list-tag-btn').forEach((btn) => {
       btn.addEventListener('click', (e) => {
@@ -25225,6 +25254,9 @@ async function renderRepoPricingTool() {
   }
   if (!state.inventory?.items?.length) {
     jobs.push(api('/api/inventory').then((inv) => { if (inv) state.inventory = inv; }).catch(() => {}));
+  }
+  if (!state.followupsData) {
+    jobs.push(api('/api/followups').then((f) => { state.followupsData = f || { followups: {}, repoVerified: {}, paymentAudits: {} }; }).catch(() => {}));
   }
   if (jobs.length) await Promise.all(jobs);
 
