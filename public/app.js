@@ -24796,6 +24796,7 @@ function renderRepoCardHtml(g, visibleBranches, isOwnerView) {
 
 function renderRepoBrandGrid({
   modelCards,
+  filteredRows = [],
   visibleBranches,
   depRows,
   recoveryPendingDeps = [],
@@ -24805,6 +24806,7 @@ function renderRepoBrandGrid({
   isOwnerView,
   photoMap,
   branchNames,
+  sortDir = 1,
 }) {
   const grid = document.getElementById('repoBrandGrid');
   if (!grid) return;
@@ -24833,7 +24835,131 @@ function renderRepoBrandGrid({
       ${renderDepositedInvCardsHtml(recoveryPendingDeps)}
     </div>` : '';
 
-  if (viewMode === 'flat' || isDepOnly) {
+  const isCashierList = state.userRole === 'CASHIER' && viewMode === 'brands' && !isDepOnly;
+  if (isCashierList) {
+    const byBrandRows = new Map();
+    for (const r of filteredRows) {
+      const assets = resolveRepoCatalogAssets(r.item, state.inventory?.items || [], photoMap);
+      const b = assets.brand || 'Other';
+      if (!byBrandRows.has(b)) byBrandRows.set(b, []);
+      byBrandRows.get(b).push({ r, assets });
+    }
+    const sortedBrandRows = Array.from(byBrandRows.entries()).sort((a, b) => {
+      const ra = INVENTORY_BRAND_ORDER.indexOf(a[0].toLowerCase());
+      const rb = INVENTORY_BRAND_ORDER.indexOf(b[0].toLowerCase());
+      const oa = ra < 0 ? INVENTORY_BRAND_ORDER.length : ra;
+      const ob = rb < 0 ? INVENTORY_BRAND_ORDER.length : rb;
+      return oa - ob || a[0].localeCompare(b[0]);
+    });
+    const depExpanded = state.expandedRepoBrands.has('__DEPOSITED_REPO__') || Boolean(searchQ);
+    grid.innerHTML = sortedBrandRows.map(([brand, items]) => {
+      items.sort((x, y) => {
+        const px = Number(x.r.suggestedSrp || x.r.cashPrice) || 0;
+        const py = Number(y.r.suggestedSrp || y.r.cashPrice) || 0;
+        return sortDir * (px - py)
+          || String(x.r.cleanModel || '').localeCompare(String(y.r.cleanModel || ''))
+          || String(y.r.repo_date || '').localeCompare(String(x.r.repo_date || ''));
+      });
+      const theme = INVENTORY_BRAND_THEMES[brand.toLowerCase()] || { label: brand, accent: '#e7c55f', bg: '#252c35', style: '' };
+      const rowsHtml = items.map(({ r, assets }) => {
+        const thumb = assets.imageUrl
+          ? `<img src="${assets.imageUrl}" alt="${brand}" class="repo-list-terms-btn" data-repo-key="${r.repoKey}" style="width:32px;height:32px;object-fit:contain;background:#fff;border-radius:6px;padding:1px;cursor:pointer;flex-shrink:0;" />`
+          : `<div class="repo-list-terms-btn" data-repo-key="${r.repoKey}" style="width:32px;height:32px;border-radius:6px;overflow:hidden;cursor:pointer;flex-shrink:0;border:1px solid var(--border-soft);">${renderAppRepoBrandThumb(brand, true)}</div>`;
+        const stPill = r.lifecycleStatus === 'damaged'
+          ? '<span class="badge badge-danger" style="font-size:9.5px;padding:1px 5px;">Damaged</span>'
+          : r.lifecycleStatus === 'sold'
+            ? '<span class="badge" style="font-size:9.5px;padding:1px 5px;background:rgba(148,163,184,0.18);color:#cbd5e1;">Sold</span>'
+            : r.lifecycleStatus === 'untagged'
+              ? '<span class="badge" style="font-size:9.5px;padding:1px 5px;background:rgba(245,158,11,0.18);color:#fde68a;">Review</span>'
+              : '';
+        return `
+          <tr>
+            <td>
+              <div style="display:flex;align-items:center;gap:8px;">
+                ${thumb}
+                <div style="min-width:0;">
+                  <strong class="repo-list-terms-btn" data-repo-key="${r.repoKey}" style="cursor:pointer;">${r.cleanModel}</strong> ${stPill}
+                  <div class="small muted">${r.customer_name || ''}</div>
+                </div>
+              </div>
+            </td>
+            <td><strong style="color:var(--gold-bright);white-space:nowrap;">${r.account_no || '—'}</strong></td>
+            <td style="white-space:nowrap;">${r.repo_date || '—'}</td>
+            <td style="color:var(--green);font-weight:700;white-space:nowrap;">${r.suggestedSrp > 0 ? fmtCurrency(r.suggestedSrp) : '—'}</td>
+            <td style="color:var(--gold-bright);font-weight:700;white-space:nowrap;">${r.cashPrice > 0 ? fmtCurrency(r.cashPrice) : '—'}</td>
+            <td style="white-space:nowrap;">
+              <button type="button" class="secondary repo-list-terms-btn" data-repo-key="${r.repoKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:var(--gold);color:var(--gold-bright);">📲 Terms</button>
+              <button type="button" class="secondary repo-list-qr-btn" data-qr-id="${r.repoKey}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:rgba(214,190,122,0.55);color:#dfd09b;">🏷️ QR</button>
+            </td>
+          </tr>`;
+      }).join('');
+      return `
+        <div class="brand-group expanded" style="grid-column:1 / -1;border:1px solid #263140;border-radius:10px;overflow:hidden;margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 11px;background:${theme.bg};border-bottom:2px solid ${theme.accent};">
+            <span style="font-size:14px;font-weight:800;${theme.style}">${theme.label}</span>
+            <span style="display:flex;align-items:center;gap:8px;">
+              <button type="button" class="secondary brand-qr-btn repo-brand-qr-btn" data-repo-qr-brand="${brand}" style="padding:2px 7px;font-size:10.5px;min-height:0;border-color:rgba(214,190,122,0.5);color:#dfd09b;">🏷️ QR</button>
+              <span class="small" style="color:#cbd5e1;font-weight:700;">${fmtNum(items.length)} ${items.length === 1 ? 'unit' : 'units'}</span>
+            </span>
+          </div>
+          <div class="table-wrap" style="margin:0;">
+            <table class="data-table" style="margin:0;">
+              <thead>
+                <tr>
+                  <th>Model / Unit</th>
+                  <th>Orig. Order #</th>
+                  <th>Repo Date</th>
+                  <th>Repo SRP</th>
+                  <th>Cash Price</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        </div>`;
+    }).join('') + (depRows.length ? `
+      <div class="brand-group ${depExpanded ? 'expanded' : ''}" style="grid-column:1 / -1;border-color:rgba(245,158,11,0.45);">
+        <button type="button" class="brand-tile repo-brand-tile" data-repo-brand="__DEPOSITED_REPO__" style="--brand-accent:#f59e0b;--brand-bg:#2a1d0d;">
+          <span class="brand-tile-name" style="color:#fbbf24;">⏳ DEPOSITED — SUBJECT FOR REPO</span>
+          <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;">
+            <span class="brand-tile-meta" style="color:#fde68a;">${fmtNum(depRows.length)} ${depRows.length === 1 ? 'unit' : 'units'} ${depExpanded ? '▲' : '▼'}</span>
+          </span>
+        </button>
+        ${depExpanded ? renderDepositedInvCardsHtml(depRows) : ''}
+      </div>
+    ` : '') + recoveryHoldCardHtml;
+
+    grid.querySelectorAll('.repo-brand-tile').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const b = btn.dataset.repoBrand;
+        if (!b) return;
+        if (state.expandedRepoBrands.has(b)) state.expandedRepoBrands.delete(b);
+        else state.expandedRepoBrands.add(b);
+        renderRepoBrandGrid({ modelCards, filteredRows, visibleBranches, depRows, recoveryPendingDeps, searchQ, viewMode, statusFilter, isOwnerView, photoMap, branchNames, sortDir });
+      });
+    });
+    grid.querySelectorAll('.repo-brand-qr-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const br = btn.dataset.repoQrBrand || '';
+        window.ABQrInventory?.openQrStickerModal('repo', { focusBrand: br });
+      });
+    });
+    grid.querySelectorAll('.repo-list-terms-btn').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const row = filteredRows.find((x) => x.repoKey === el.dataset.repoKey);
+        if (row) openRepoInstallmentTermsForRow(row, photoMap, branchNames);
+      });
+    });
+    grid.querySelectorAll('.repo-list-qr-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (btn.dataset.qrId) window.ABQrInventory?.openQrStickerModal('repo', { focusId: btn.dataset.qrId });
+      });
+    });
+  } else if (viewMode === 'flat' || isDepOnly) {
     const depIncome = depRows.reduce((s, d) => s + (Number(d.cashPrice) || 0), 0);
     grid.innerHTML = isDepOnly
       ? `
@@ -25237,11 +25363,18 @@ async function renderRepoPricingTool() {
   document.getElementById('repoDepositedSection')?.classList.toggle('hidden', viewMode !== 'table');
 
   const modelCards = buildRepoGroupedCards(filtered, photoMap).sort((a, b) => {
-    const ba = a.brand.localeCompare(b.brand);
-    if (viewMode === 'brands' && ba !== 0) return ba;
+    if (viewMode === 'brands') {
+      const ra = INVENTORY_BRAND_ORDER.indexOf(a.brand.toLowerCase());
+      const rb = INVENTORY_BRAND_ORDER.indexOf(b.brand.toLowerCase());
+      const oa = ra < 0 ? INVENTORY_BRAND_ORDER.length : ra;
+      const ob = rb < 0 ? INVENTORY_BRAND_ORDER.length : rb;
+      if (oa !== ob) return oa - ob;
+      const ba = a.brand.localeCompare(b.brand);
+      if (ba !== 0) return ba;
+    }
     const pa = Number.isFinite(a.minSrp) ? a.minSrp : 0;
     const pb = Number.isFinite(b.minSrp) ? b.minSrp : 0;
-    return sortDir * (pa - pb) || ba || a.displayModel.localeCompare(b.displayModel);
+    return sortDir * (pa - pb) || a.brand.localeCompare(b.brand) || a.displayModel.localeCompare(b.displayModel);
   });
   lastRepoModalContext = { inScopeRows, groupKey: lastRepoModalContext.groupKey, branchNames, isOwnerView, photoMap };
   const activeModal = document.getElementById('repoUnitDetailModal');
@@ -25251,6 +25384,7 @@ async function renderRepoPricingTool() {
 
   renderRepoBrandGrid({
     modelCards,
+    filteredRows: filtered,
     visibleBranches,
     depRows: depStat.subjectRepoDeps || [],
     recoveryPendingDeps: depStat.recoveryPendingDeps || [],
@@ -25260,6 +25394,7 @@ async function renderRepoPricingTool() {
     isOwnerView,
     photoMap,
     branchNames,
+    sortDir,
   });
 
   if (viewMode !== 'table') {
