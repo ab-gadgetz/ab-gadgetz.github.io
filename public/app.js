@@ -17508,7 +17508,7 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
         </div>
         <div style="text-align:right;">
           <div style="font-size:15px;font-weight:700;color:#8ecfb0;">${fmtWhole(maxTotal)}</div>
-          <div style="font-size:10px;font-weight:600;color:#94a3b8;">CI (70%): ${fmtWhole(shareMax.collectorPool)}${ctx.ciCount > 1 ? ` (${fmtWhole(maxEach)} ea)` : ''}</div>
+          <div style="font-size:10px;font-weight:600;color:#94a3b8;">CI (70%): ${fmtWhole(shareMax.collectorPool)}${ctx.ciCount > 1 ? ` (${fmtWhole(maxEach)} each)` : ''}</div>
         </div>
       </div>
 
@@ -17522,14 +17522,14 @@ function buildQuotaPosterHtml(ctx, { includeMtd = true } = {}) {
         </div>
         <div style="text-align:right;">
           <div style="font-size:15px;font-weight:700;color:#dfd09b;">${fmtWhole(minTotal)}</div>
-          <div style="font-size:10px;font-weight:600;color:#94a3b8;">CI (70%): ${fmtWhole(shareMin.collectorPool)}${ctx.ciCount > 1 ? ` (${fmtWhole(minEach)} ea)` : ''}</div>
+          <div style="font-size:10px;font-weight:600;color:#94a3b8;">CI (70%): ${fmtWhole(shareMin.collectorPool)}${ctx.ciCount > 1 ? ` (${fmtWhole(minEach)} each)` : ''}</div>
         </div>
       </div>
 
       <div style="background:#151b23;border:1px solid #262f3b;border-radius:8px;padding:8px 10px;font-size:10.5px;color:#cbd5e1;">
         <div style="font-weight:700;color:#d6be7a;margin-bottom:4px;text-transform:uppercase;letter-spacing:0.4px;">Incentive Sharing (Memo 0125-110926 • Max / Min)</div>
         <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 10px;">
-          <div>• Collector (70%): <strong>${fmtWhole(shareMax.collectorPool)}</strong> / ${fmtWhole(shareMin.collectorPool)}${ctx.ciCount > 1 ? ` <span class="muted">(${fmtWhole(maxEach)} / ${fmtWhole(minEach)} ea)</span>` : ''}</div>
+          <div>• Collector (70%): <strong>${fmtWhole(shareMax.collectorPool)}</strong> / ${fmtWhole(shareMin.collectorPool)}${ctx.ciCount > 1 ? ` <span class="muted">(${fmtWhole(maxEach)} / ${fmtWhole(minEach)} each)</span>` : ''}</div>
           <div>• Supervisor (10%): <strong>${fmtWhole(shareMax.supervisor)}</strong> / ${fmtWhole(shareMin.supervisor)}</div>
           ${effMgr.merged
             ? `<div style="grid-column:1/-1;color:#fde68a;">• ${effMgr.title}: <strong>${fmtWhole(maxTotal * effMgr.pct)}</strong> / ${fmtWhole(minTotal * effMgr.pct)}</div>`
@@ -17606,7 +17606,7 @@ async function copyQuotaText(ctx, btn) {
     `• Hit Max Release + Collection Quota (0.50%): ${fmtWhole(maxTot)}`,
     `• Hit Min Release + Collection Quota (0.35%): ${fmtWhole(minTot)}`,
     `• Sharing (Memo 0125-110926):`,
-    `  Collector (70%): ${fmtWhole(shMax.collectorPool)} (Max)${ctx.ciCount > 1 ? ` [${fmtWhole(shMax.perCollector)} ea]` : ''} / ${fmtWhole(shMin.collectorPool)} (Min)${ctx.ciCount > 1 ? ` [${fmtWhole(shMin.perCollector)} ea]` : ''}`,
+    `  Collector (70%): ${fmtWhole(shMax.collectorPool)} (Max)${ctx.ciCount > 1 ? ` [${fmtWhole(shMax.perCollector)} each]` : ''} / ${fmtWhole(shMin.collectorPool)} (Min)${ctx.ciCount > 1 ? ` [${fmtWhole(shMin.perCollector)} each]` : ''}`,
     `  Supervisor (10%): ${fmtWhole(shMax.supervisor)} (Max) / ${fmtWhole(shMin.supervisor)} (Min)`,
     mgrCashierLine,
     `• Collection Not Hit or Release Not Hit = No Incentives`,
@@ -19969,7 +19969,7 @@ function renderQuotaFinalReportModal() {
         return `
           <div style="padding-top:6px;border-top:1px dashed rgba(214,190,122,0.28);display:grid;gap:3px;">
             <div class="qfr-kv-row">
-              <span style="color:#cbd5e1;">Collector (70%)${r.ciCount > 1 ? ` • ÷ ${r.ciCount} CIs = <strong style="color:${valColor};">${fmtPeso(sh.perCollector)}</strong> ea` : ''}</span>
+              <span style="color:#cbd5e1;">Collector (70%)${r.ciCount > 1 ? ` • ÷ ${r.ciCount} CIs = <strong style="color:${valColor};">${fmtPeso(sh.perCollector)}</strong> each` : ''}</span>
               <span style="font-weight:800;color:${valColor};">${fmtPeso(sh.collectorPool)}</span>
             </div>
             ${effMgr.merged ? `
@@ -20027,7 +20027,7 @@ function renderQuotaFinalReportModal() {
           <div style="display:grid;gap:1px;margin-bottom:4px;">${claimLines}</div>
           <div style="padding-top:4px;border-top:1px dashed rgba(214,190,122,0.28);display:grid;gap:1px;">
             <div class="qfr-kv-row">
-              <span style="color:#cbd5e1;">Collector (75%)${r.ciCount > 1 ? ` • ÷ ${r.ciCount} CIs = <strong style="color:#86efac;">${fmtPeso(b30kSh.perCollector)}</strong> ea` : ''}</span>
+              <span style="color:#cbd5e1;">Collector (75%)${r.ciCount > 1 ? ` • ÷ ${r.ciCount} CIs = <strong style="color:#86efac;">${fmtPeso(b30kSh.perCollector)}</strong> each` : ''}</span>
               <span style="font-weight:800;color:#86efac;">${fmtPeso(b30kSh.collectorPool)}</span>
             </div>
             ${effMgrB30k.merged ? `
@@ -20038,7 +20038,7 @@ function renderQuotaFinalReportModal() {
             <div class="qfr-kv-row"><span style="color:#cbd5e1;">Supervisor (5%)</span><span style="font-weight:800;color:#cbd5e1;">${fmtPeso(b30kSh.supervisor)}</span></div>
             <div class="qfr-kv-row" style="margin-top:4px;padding-top:5px;border-top:1px solid rgba(214,190,122,0.25);">
               <span style="color:#f8fafc;font-weight:800;">Total Collector Incentive (Monthly + Per-100)</span>
-              <span style="font-size:14px;font-weight:900;color:#6ee7b7;">${fmtPeso(totalCiEach)}${r.ciCount > 1 ? ' ea' : ''}</span>
+              <span style="font-size:14px;font-weight:900;color:#6ee7b7;">${fmtPeso(totalCiEach)}${r.ciCount > 1 ? ' each' : ''}</span>
             </div>
           </div>
         </div>`;
@@ -20555,7 +20555,7 @@ function renderBelow30kSharingPanel() {
         ${yearBoxHtml}
         <div style="display:grid;gap:6px;max-height:340px;overflow-y:auto;padding-right:2px;">${grpBlocks}</div>
         <div style="border-top:1px dashed #262f3b;padding-top:6px;font-size:11px;color:#cbd5e1;display:grid;gap:2px;">
-          <div style="display:flex;justify-content:space-between;"><span>Collector (75%)${ci > 1 ? ` (${fmtCurrency(shBr.perCollector)} ea)` : ''}:</span><strong style="color:#86efac;">${fmtCurrency(shBr.collectorPool)}</strong></div>
+          <div style="display:flex;justify-content:space-between;"><span>Collector (75%)${ci > 1 ? ` (${fmtCurrency(shBr.perCollector)} each)` : ''}:</span><strong style="color:#86efac;">${fmtCurrency(shBr.collectorPool)}</strong></div>
           ${effMgrBr.merged
             ? `<div style="display:flex;justify-content:space-between;"><span>${effMgrBr.title}:</span><strong style="color:#fde68a;">${fmtCurrency(bs.totalToPay * effMgrBr.pct)}</strong></div>`
             : `<div style="display:flex;justify-content:space-between;"><span>Manager (15%) / Cashier (5%):</span><strong>${fmtCurrency(shBr.manager)} / ${fmtCurrency(shBr.cashier)}</strong></div>`}
