@@ -1650,7 +1650,7 @@ assert(
   !indexHtml.includes('id="cashierSwapModeFilter"') &&
   indexHtml.includes('id="receivablesYearlyTable"') &&
   appJs.includes('receivablesYearlyTable') &&
-  appJs.includes("ensureGhChunk('history-installments'") &&
+  appJs.includes("ensureGhChunk(ghBundleCache, 'history-installments'") &&
   indexHtml.includes('id="stockDeductionAuditPanel"') &&
   indexHtml.includes('id="deductionAuditTable"') &&
   appJs.includes('renderStockDeductionAudit') &&
@@ -1724,8 +1724,8 @@ assert(
   appJs.includes('RECOVERY_PENDING') &&
   appJs.includes('recoveredAddBack') &&
   indexHtml.includes('value="RECOVERY_PENDING"') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v101'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Customer Recovery Controls & Post-Close Quota Impact + Web AB Re-activate Auto-Sync + Web AB Target Recon + Cleanliness Gate + Strict Online /scan/ PWA + Month-Only Target Drill PDF + Collection-Gated Release Target + Dedup Stock Audit + CashFlow Range PDF + Finalized Payslip Display/Sync Preservation & SW v101 wired end-to-end'
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v102'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Customer Recovery Controls & Post-Close Quota Impact + Web AB Re-activate Auto-Sync + Web AB Target Recon + Cleanliness Gate + Strict Online /scan/ PWA + Month-Only Target Drill PDF + Collection-Gated Release Target + Dedup Stock Audit + CashFlow Range PDF + Finalized Payslip Display/Sync Preservation + Receivables ensureGhChunk Fix & SW v102 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

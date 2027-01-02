@@ -1645,7 +1645,7 @@ async function getGhChunk(name, force = false, opts = {}) {
 }
 
 async function ensureGhChunk(bundle, kind) {
-  if (!bundle) return;
+  if (!bundle || typeof bundle !== 'object') return;
   if (!bundle._chunkPromises) bundle._chunkPromises = new Map();
   if (bundle._chunkPromises.has(kind)) return bundle._chunkPromises.get(kind);
 
@@ -13187,8 +13187,8 @@ async function loadActivity() {
   if (globalBranch) state.actBranchFilter = globalBranch;
   const seq = ++activeActivityReqSeq;
 
-  if (IS_STATIC_GH && typeof ensureGhChunk === 'function') {
-    ensureGhChunk('movements').then(() => {
+  if (IS_STATIC_GH && typeof ensureGhChunk === 'function' && ghBundleCache) {
+    ensureGhChunk(ghBundleCache, 'movements').then(() => {
       if (state.activeTab === 'activity') renderStockDeductionAudit();
       renderAdminActionAlerts();
     }).catch(() => {});
@@ -14684,8 +14684,8 @@ async function loadReceivables(forceRefresh = false) {
   if (!forceRefresh && state.receivables && state._recLoadedBranch === branchId && Date.now() - (state._recLoadedAt || 0) < 120000) {
     return;
   }
-  if (IS_STATIC_GH && typeof ensureGhChunk === 'function') {
-    await ensureGhChunk('history-installments', forceRefresh);
+  if (IS_STATIC_GH && typeof ensureGhChunk === 'function' && ghBundleCache) {
+    await ensureGhChunk(ghBundleCache, 'history-installments');
   }
   state.receivables = await api(`/api/receivables/summary?branchId=${branchId}${forceRefresh ? '&refresh=1' : ''}`);
   state._recLoadedBranch = branchId;
