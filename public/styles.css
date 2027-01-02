@@ -3425,6 +3425,42 @@ body.role-cashier input[type="date"] {
   border-radius: 10px;
   padding: 7px 10px;
 }
+#quotaDrillModal.qd-screenshot-mode .calc-modal-sheet {
+  max-width: 440px !important;
+  padding: 10px !important;
+  background: #0e131a !important;
+}
+#quotaDrillModal.qd-screenshot-mode #quotaDrillBody {
+  max-height: none !important;
+  overflow: visible !important;
+}
+#quotaDrillModal.qd-screenshot-mode .qd-detail-only {
+  display: none !important;
+}
+#quotaDrillModal.qd-screenshot-mode #quotaDrillSearchWrap {
+  display: none !important;
+}
+.qd-summary-table th,
+.qd-summary-table td {
+  padding: 5px 6px !important;
+  font-size: 11px !important;
+  line-height: 1.25;
+}
+@media (max-width: 640px) {
+  #quotaDrillModal .calc-modal-sheet {
+    padding: 10px !important;
+  }
+  .drill-table th,
+  .drill-table td {
+    padding: 5px 5px !important;
+    font-size: 10.5px !important;
+  }
+  .qd-summary-table th,
+  .qd-summary-table td {
+    padding: 4px 5px !important;
+    font-size: 10px !important;
+  }
+}
 @media (max-width: 520px) {
   .qfr-modal {
     padding: max(8px, calc(env(safe-area-inset-top, 0px) + 6px)) max(6px, env(safe-area-inset-right, 0px)) max(12px, calc(env(safe-area-inset-bottom, 0px) + 8px)) max(6px, env(safe-area-inset-left, 0px)) !important;

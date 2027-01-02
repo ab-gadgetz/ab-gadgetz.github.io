@@ -1727,8 +1727,9 @@ assert(
   appJs.includes('resolveEffectiveMgrCashierDisplay') &&
   appJs.includes('isCashierList') &&
   appJs.includes('repo-cashier-brand-box') &&
-  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v109'),
-  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Customer Recovery Controls & Post-Close Quota Impact + Web AB Re-activate Auto-Sync + Web AB Target Recon + Cleanliness Gate + Strict Online /scan/ PWA + Month-Only Target Drill PDF + Collection-Gated Release Target + Dedup Stock Audit + CashFlow Range PDF + Finalized Payslip Display/Sync Preservation + Receivables ensureGhChunk Fix + CashFlow Order # Column + Merged Acting-Mgr Screenshot View & Compact Single-Screenshot Final Report + Each Label + Cashier Brand-Segregated Repo List (PC/Mobile + Month Filter + Dec 2026 Verify) & SW v109 wired end-to-end'
+  appJs.includes('Same-Month Repo Deductions Summary') &&
+  fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8').includes('ab-gadgetz-shell-v110'),
+  'Quick Card-Click Restock + IMEI/Supplier Binding + Web AB Account Group Sync & Multi-Employee Payroll-Sheet Payslip + Acting-Mgr Checklist + Deposited Repo Deduction + Customer Recovery Controls & Post-Close Quota Impact + Web AB Re-activate Auto-Sync + Web AB Target Recon + Cleanliness Gate + Strict Online /scan/ PWA + Month-Only Target Drill PDF + Collection-Gated Release Target + Dedup Stock Audit + CashFlow Range PDF + Finalized Payslip Display/Sync Preservation + Receivables ensureGhChunk Fix + CashFlow Order # Column + Merged Acting-Mgr Screenshot View & Compact Single-Screenshot Final Report + Each Label + Cashier Brand-Segregated Repo List + Top Final Report & Mobile Repo/Rebate Summaries & SW v110 wired end-to-end'
 );
 
 console.log('3. Portal, catalog, PWA, inquiry, alerts & test-gate integrity checks passed.');

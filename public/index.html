@@ -149,6 +149,7 @@
             </label>
             <button type="button" id="quotaRefreshBtn" class="secondary cf-apply-icon-btn" title="Refresh Live Web AB Quota" aria-label="Refresh Live Web AB Quota">🔄</button>
             <button type="button" id="quotaTopPayslipBtn" class="secondary cf-apply-icon-btn admin-only-el" title="Partial / Final Incentive Payslip Preview" aria-label="Incentive Payslip Preview" style="border-color:rgba(214,190,122,0.55);color:#dfd09b;">🧾</button>
+            <button type="button" id="quotaFinalReportBtn" class="secondary cf-apply-icon-btn" title="Open Final Monthly Report" aria-label="Final Monthly Report" style="border-color:rgba(214,190,122,0.55);color:#dfd09b;">🏆</button>
             <div id="quotaToolsWrap" style="position:relative;display:inline-block;margin-bottom:0;">
               <button type="button" id="quotaToolsMenuBtn" class="grid-menu-btn inv-tools-icon-btn" style="position:relative;" aria-expanded="false" aria-controls="quotaToolsMenu" title="Target &amp; Quota Tools" aria-label="Target &amp; Quota Tools">
                 <svg width="16" height="16" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
@@ -2725,7 +2726,10 @@
           <h3 id="quotaDrillTitle" style="margin:0;color:#dfd09b;font-size:15px;">Computation Details</h3>
           <div id="quotaDrillSub" class="small muted"></div>
         </div>
-        <button type="button" id="closeQuotaDrillBtn" class="secondary" style="padding:5px 10px;">✕</button>
+        <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+          <button type="button" id="quotaDrillScreenshotBtn" class="secondary" style="padding:5px 9px;font-size:11px;min-height:0;" title="Toggle Mobile Screenshot View">📸 Screenshot</button>
+          <button type="button" id="closeQuotaDrillBtn" class="secondary" style="padding:5px 10px;">✕</button>
+        </div>
       </div>
       <div id="quotaDrillFormula" style="margin-bottom:8px;padding:9px 11px;border-radius:8px;background:#151b23;border:1px solid #28313e;border-left:3px solid #b89446;font-size:11.5px;color:#cbd5e1;line-height:1.45;"></div>
       <div id="quotaDrillSearchWrap" class="hidden" style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
@@ -3706,8 +3710,8 @@
     </div>
   </div>
 
-  <script src="/math-core.js?v=109"></script>
-  <script src="/app.js?v=109"></script>
+  <script src="/math-core.js?v=110"></script>
+  <script src="/app.js?v=110"></script>
   <script defer src="/qr-inventory.js"></script>
 </body>
 </html>

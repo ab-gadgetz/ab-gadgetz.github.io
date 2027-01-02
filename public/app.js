@@ -18679,8 +18679,41 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       formulaEl.innerHTML = `<strong>Final Target Quota Formula:</strong> Initial Quota (<code>${fmtCurrency(row.rawBomQuota)}</code>) − 1-Mo. Repo Deduction (<code>${fmtCurrency(row.repoDed)}</code>${depRows.length > 0 ? `: <code>${fmtCurrency(finalizedDed)}</code> finalized + <code>${fmtCurrency(totDepAmort)}</code> deposited` : ''})${recovAddBack > 0 ? ` + Prior-Mo. Recovered Add-Back (<code>+${fmtCurrency(recovAddBack)}</code>)` : ''} = <strong style="color:#8ecfb0;">${fmtCurrency(row.effectiveBomQuota)}</strong>`;
     }
     let totAmort = 0;
+    const summaryDedRows = [];
+    for (const r of repos) {
+      const cleanItem = String(r.item || '').replace(/\s*ACCT\s*#:\s*\S+/gi, '').trim();
+      const { ciAmort } = resolveRepoCiAmortization(r, pdByAcct, instByAcct, amortOverrides);
+      summaryDedRows.push({
+        type: 'Finalized',
+        dateTxt: String(r.repo_date || '').slice(5),
+        customer: r.customer_name || '',
+        acct: r.account_no || '',
+        unit: cleanItem,
+        amort: Math.round(Number(ciAmort || 0)),
+      });
+    }
+    for (const dr of depRows) {
+      const dateTxt = dr.depositDate ? `Dep ${dr.depositDate.slice(5)}` : `Rel ${String(dr.release_date || '').slice(5)}`;
+      summaryDedRows.push({
+        type: 'Deposited',
+        dateTxt,
+        customer: dr.customer_name || '',
+        acct: dr.account_no || '',
+        unit: dr.cleanModel || dr.item || '',
+        amort: Math.round(Number(dr.ciAmort || 0)),
+      });
+    }
+    const totSummaryDed = summaryDedRows.reduce((s, x) => s + x.amort, 0);
+    const dedSummaryHtml = summaryDedRows.length
+      ? `<div style="margin-bottom:10px;">
+          <div style="font-size:11px;font-weight:800;color:#dfd09b;margin-bottom:5px;text-transform:uppercase;letter-spacing:0.4px;">Same-Month Repo Deductions Summary (${summaryDedRows.length} unit${summaryDedRows.length === 1 ? '' : 's'} • −${fmtCurrency(totSummaryDed)})</div>
+          <table class="data-table qd-summary-table"><thead><tr><th>Date / Type</th><th>Customer / Acct #</th><th>Unit</th><th style="text-align:right;">Deducted</th></tr></thead><tbody>${
+            summaryDedRows.map((sr) => `<tr><td><div>${sr.dateTxt}</div><div class="small" style="color:${sr.type === 'Deposited' ? '#8ecfb0' : '#93c5fd'};">${sr.type}</div></td><td><strong>${sr.customer}</strong><div class="small muted">${sr.acct}</div></td><td>${sr.unit}</td><td style="text-align:right;color:#fca5a5;font-weight:700;white-space:nowrap;">−${fmtCurrency(sr.amort)}</td></tr>`).join('')
+          }</tbody><tfoot><tr style="background:#151b23;font-weight:800;"><td colspan="3">TOTAL REPO DEDUCTION (${summaryDedRows.length} units)</td><td style="text-align:right;color:#fca5a5;white-space:nowrap;">−${fmtCurrency(totSummaryDed)}</td></tr></tfoot></table>
+        </div>`
+      : '';
     const recordedHtml = repos.length
-      ? `<table class="data-table drill-table"><thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Unit</th><th>Balance</th><th>1-Mo. Amort. (CI Ded.)</th><th>Slip &amp; IMEI</th></tr></thead><tbody>${
+      ? `<div class="qd-detail-only"><table class="data-table drill-table"><thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Unit</th><th>Balance</th><th>1-Mo. Amort. (CI Ded.)</th><th>Slip &amp; IMEI</th></tr></thead><tbody>${
           repos.map((r) => {
             const rk = `${branchId}::${r.account_no || r.customer_name}::${r.repo_date || ''}`;
             const isVer = Boolean(repoVerifiedMap[rk]?.verified);
@@ -18692,10 +18725,10 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
               : `<span style="font-size:10px;color:${isVer ? '#8ecfb0' : '#94a3b8'};">${isVer ? '✓ Verified' : 'Pending'}</span>`;
             return `<tr><td class="drill-date">${String(r.repo_date || '').slice(5)}</td><td class="drill-cust"><strong>${r.customer_name || ''}</strong></td><td class="drill-acct">${r.account_no || ''}</td><td class="drill-unit">${cleanItem}</td><td class="drill-money" style="color:#dfd09b;"><strong>${fmtCurrency(r.amount)}</strong></td><td class="drill-money" style="color:#93c5fd;"><strong>${fmtCurrency(ciAmort)}</strong><div style="font-size:9.5px;color:#94a3b8;">${amortSource}</div></td><td class="drill-act">${verCell}</td></tr>`;
           }).join('')
-        }</tbody><tfoot><tr style="background:#151b23;font-weight:700;"><td colspan="4">TOTAL (${repos.length} units)</td><td class="drill-money">${fmtCurrency(row.a.repoAmount)}</td><td class="drill-money" style="color:#93c5fd;">${fmtCurrency(totAmort)}</td><td></td></tr></tfoot></table>`
+        }</tbody><tfoot><tr style="background:#151b23;font-weight:700;"><td colspan="4">TOTAL (${repos.length} units)</td><td class="drill-money">${fmtCurrency(row.a.repoAmount)}</td><td class="drill-money" style="color:#93c5fd;">${fmtCurrency(totAmort)}</td><td></td></tr></tfoot></table></div>`
       : (depRows.length || recovAddBack > 0 || depAdjModal.excludedRecoveryRows.length || depAdjModal.recoveryHoldRows.length ? '' : '<div class="muted small" style="padding:12px;">No repos recorded for this month.</div>');
     const depositedHtml = depRows.length
-      ? `<div style="margin-top:${repos.length ? '14px' : '2px'};">
+      ? `<div class="qd-detail-only" style="margin-top:${repos.length ? '14px' : '2px'};">
           <div style="font-size:11.5px;font-weight:700;color:#8ecfb0;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.4px;">Deposited — Included in This Month's Repo Deduction (${depRows.length} unit${depRows.length === 1 ? '' : 's'} • −${fmtCurrency(totDepAmort)})</div>
           <table class="data-table drill-table"><thead><tr><th>Deposit / Window</th><th>Customer</th><th>Acct #</th><th>Unit</th><th>Balance</th><th>1-Mo. Amort. (Deducted)</th></tr></thead><tbody>${
             depRows.map((dr) => {
@@ -18750,7 +18783,7 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
           </div>`;
         })()
       : '';
-    bodyEl.innerHTML = recordedHtml + depositedHtml + recovAddBackHtml + excludedRecovHtml + laterImpactHtml;
+    bodyEl.innerHTML = dedSummaryHtml + recordedHtml + depositedHtml + recovAddBackHtml + excludedRecovHtml + laterImpactHtml;
     if (canVerify) {
       bodyEl.querySelectorAll('.q-verify-repo-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
@@ -18798,15 +18831,16 @@ function openQuotaDrillModal(branchId, kind, ym, row) {
       if (reb > 0) rebRows.push({ ...p, reb, fullAmort: amt + reb });
     }
     const totReb = rebRows.reduce((s, r) => s + r.reb, 0);
+    const totRebCash = rebRows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
     if (titleEl) titleEl.textContent = `${brName} — 2.5% On-Time Rebates (${ym})`;
     if (subEl) subEl.textContent = `${rebRows.length} rebated payment(s) • Total Rebate Credit: ${fmtCurrency(totReb)}`;
     if (formulaEl) {
       formulaEl.innerHTML = `<strong>Formula:</strong> Net Cash Paid (<code>97.5%</code>) × <code>(2.5% ÷ 97.5%)</code> = <strong>2.5% Rebate Credit</strong> (<code>${fmtCurrency(totReb)}</code>), added to Cash Collections to hit Final Target Quota.`;
     }
     bodyEl.innerHTML = rebRows.length
-      ? `<table class="data-table drill-table"><thead><tr><th>Date</th><th>Customer</th><th>Acct #</th><th>Cash Paid</th><th>Rebate</th><th>Full Amort</th></tr></thead><tbody>${
-          rebRows.map((r) => `<tr><td class="drill-date">${String(r.payment_date || '').slice(5)}</td><td class="drill-cust"><strong>${r.customer_name || ''}</strong></td><td class="drill-acct">${r.account_no || ''}</td><td class="drill-money">${fmtCurrency(r.amount)}</td><td class="drill-money" style="color:#8ecfb0;"><strong>+${fmtCurrency(r.reb)}</strong></td><td class="drill-money">${fmtCurrency(r.fullAmort)}</td></tr>`).join('')
-        }</tbody></table>`
+      ? `<table class="data-table qd-summary-table"><thead><tr><th>Date</th><th>Customer / Acct #</th><th style="text-align:right;">Cash Paid</th><th style="text-align:right;">+2.5% Rebate</th></tr></thead><tbody>${
+          rebRows.map((r) => `<tr><td style="white-space:nowrap;">${String(r.payment_date || '').slice(5)}</td><td><strong>${r.customer_name || ''}</strong><div class="small muted">${r.account_no || ''}</div></td><td style="text-align:right;white-space:nowrap;">${fmtCurrency(r.amount)}</td><td style="text-align:right;color:#8ecfb0;font-weight:700;white-space:nowrap;">+${fmtCurrency(r.reb)}</td></tr>`).join('')
+        }</tbody><tfoot><tr style="background:#151b23;font-weight:800;"><td colspan="2">TOTAL (${rebRows.length} payments)</td><td style="text-align:right;white-space:nowrap;">${fmtCurrency(totRebCash)}</td><td style="text-align:right;color:#8ecfb0;white-space:nowrap;">+${fmtCurrency(totReb)}</td></tr></tfoot></table>`
       : '<div class="muted small" style="padding:12px;">No 2.5% rebated payments detected for this month.</div>';
   } else if (kind === 'daily_cash') {
     const selDay = getQuotaSelectedDay(ym);
@@ -19882,9 +19916,9 @@ function renderQuotaFinalReportModal() {
         <span style="font-weight:700;color:#e2e8f0;">${r.rawBomQuota > 0 ? fmtCurrency(r.rawBomQuota) : 'Not set'}</span>
       </div>
       ${r.repoDed > 0 ? `
-        <div class="qfr-kv-row">
-          <span style="color:#94a3b8;">Less: Same-Month Repo Ded. (${fmtNum(r.repoCount + (r.pendingRepoCount || 0))} unit${(r.repoCount + (r.pendingRepoCount || 0)) === 1 ? '' : 's'})</span>
-          <span style="font-weight:700;color:#dfd09b;">−${fmtCurrency(r.repoDed)}</span>
+        <div class="qfr-kv-row qfr-drill-row" data-qfr-drill="repos" style="cursor:pointer;" title="Click to view Same-Month Repo Deductions Summary">
+          <span style="color:#94a3b8;text-decoration:underline dotted;">Less: Same-Month Repo Ded. (${fmtNum(r.repoCount + (r.pendingRepoCount || 0))} unit${(r.repoCount + (r.pendingRepoCount || 0)) === 1 ? '' : 's'})</span>
+          <span style="font-weight:700;color:#dfd09b;text-decoration:underline dotted;">−${fmtCurrency(r.repoDed)}</span>
         </div>` : ''}
       ${r.recoveredAddBack > 0 ? `
         <div class="qfr-kv-row">
@@ -19904,9 +19938,9 @@ function renderQuotaFinalReportModal() {
         <span style="color:#94a3b8;">Actual Cash Collected (${fmtNum(r.collCount)} pmts)</span>
         <span style="font-weight:700;color:#86efac;">${fmtCurrency(r.actColl)}</span>
       </div>
-      <div class="qfr-kv-row">
-        <span style="color:#94a3b8;">Plus: 2.5% On-Time Rebate Credit</span>
-        <span style="font-weight:700;color:#86efac;">+${fmtCurrency(r.rebateCredit)}</span>
+      <div class="qfr-kv-row qfr-drill-row" data-qfr-drill="rebates" style="cursor:pointer;" title="Click to view 2.5% On-Time Rebates Summary">
+        <span style="color:#94a3b8;text-decoration:underline dotted;">Plus: 2.5% On-Time Rebate Credit</span>
+        <span style="font-weight:700;color:#86efac;text-decoration:underline dotted;">+${fmtCurrency(r.rebateCredit)}</span>
       </div>
       <div class="qfr-kv-row total">
         <span style="color:#f8fafc;">Total Credited to Quota</span>
@@ -20049,6 +20083,20 @@ function renderQuotaFinalReportModal() {
       <span>${todayStr}</span>
     </div>
   `;
+  cardEl.querySelectorAll('.qfr-drill-row').forEach((el) => {
+    el.addEventListener('click', () => {
+      const kind = el.dataset.qfrDrill;
+      if (!kind || typeof openQuotaDrillModal !== 'function') return;
+      const rowObj = {
+        b: { id: qfrState.branchId, name: r.branchName },
+        rawBomQuota: r.rawBomQuota,
+        repoDed: r.repoDed,
+        effectiveBomQuota: r.effectiveBomQuota,
+        a: { repoAmount: r.repoAmount || 0 },
+      };
+      openQuotaDrillModal(qfrState.branchId, kind, ym, rowObj);
+    });
+  });
 }
 
 const escHtml = (v) => String(v == null ? '' : v)
@@ -21332,6 +21380,14 @@ function shiftQuotaFinalReportMonth(delta) {
   renderQuotas();
   renderQuotaFinalReportModal();
 }
+
+document.getElementById('quotaDrillScreenshotBtn')?.addEventListener('click', () => {
+  const m = document.getElementById('quotaDrillModal');
+  const btn = document.getElementById('quotaDrillScreenshotBtn');
+  if (!m) return;
+  const on = m.classList.toggle('qd-screenshot-mode');
+  if (btn) btn.textContent = on ? '↩ Full View' : '📸 Screenshot';
+});
 
 document.getElementById('quotaFinalReportBtn')?.addEventListener('click', () => {
   openQuotaFinalReportModal(document.getElementById('globalBranch')?.value || 'br-molave');
