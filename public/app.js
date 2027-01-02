@@ -19883,6 +19883,163 @@ function renderQuotaFinalReportModal() {
         ? `Short by ${fmtNum(r.minRel - r.actRel)} order${r.minRel - r.actRel === 1 ? '' : 's'} to reach Min`
         : 'Release target not set';
 
+  if (!r.isPastMonth) {
+    const baseQuota = r.effectiveBomQuota > 0 ? r.effectiveBomQuota : r.rawBomQuota;
+    const maxPool = Math.round(baseQuota * 0.005);
+    const minPool = Math.round(baseQuota * 0.0035);
+    const effMgr = typeof resolveEffectiveMgrCashierDisplay === 'function'
+      ? resolveEffectiveMgrCashierDisplay(qfrState.branchId, ym, r.soloOrNoManager)
+      : { merged: Boolean(r.soloOrNoManager), pct: r.soloOrNoManager ? 0.20 : 0.05, title: 'Mgr + Cashier Combined (20%)' };
+    const shMax = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
+      ? ABMathCore.computeIncentiveSharing(maxPool, { scheme: 'collection', ciCount: r.ciCount, soloOrNoManager: effMgr.merged })
+      : { collectorPool: maxPool * 0.70, perCollector: (maxPool * 0.70) / r.ciCount, supervisor: maxPool * 0.10, manager: maxPool * 0.15, cashier: maxPool * 0.05 };
+    const shMin = typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing
+      ? ABMathCore.computeIncentiveSharing(minPool, { scheme: 'collection', ciCount: r.ciCount, soloOrNoManager: effMgr.merged })
+      : { collectorPool: minPool * 0.70, perCollector: (minPool * 0.70) / r.ciCount, supervisor: minPool * 0.10, manager: minPool * 0.15, cashier: minPool * 0.05 };
+    const b30kCfg = getBelow30kConfig();
+    const b30kInst = getAllInstallmentsForAccountGroups();
+    const b30kWeb = getWebAccountGroupsMap();
+    const b30kRes = (typeof ABMathCore !== 'undefined' && ABMathCore.summarize100AccountGroups)
+      ? ABMathCore.summarize100AccountGroups(b30kInst, { branchId: qfrState.branchId, claimedMap: b30kCfg.claimed, webAccountGroups: b30kWeb })
+      : null;
+    const bs = b30kRes?.branchSummary?.[qfrState.branchId] || { toClaimCount: 0, totalToPay: 0 };
+    const b30kSh = (typeof ABMathCore !== 'undefined' && ABMathCore.computeIncentiveSharing)
+      ? ABMathCore.computeIncentiveSharing(bs.totalToPay, { scheme: 'below30k', ciCount: r.ciCount, soloOrNoManager: effMgr.merged })
+      : { collectorPool: bs.totalToPay * 0.75, perCollector: (bs.totalToPay * 0.75) / r.ciCount, supervisor: bs.totalToPay * 0.05, manager: bs.totalToPay * 0.15, cashier: bs.totalToPay * 0.05 };
+    const claimGroups = (b30kRes?.groups || []).filter((g) => g.branchId === qfrState.branchId && g.toClaimCount > 0);
+    const claimLines = claimGroups.length
+      ? claimGroups.map((g) => {
+          const brks = g.brackets.filter((b) => b.status === 'to_claim').map((b) => `${b.label} (${fmtPeso(b.reward)})`).join(', ');
+          return `<div class="qfr-kv-row"><span style="color:#cbd5e1;">${escHtml(g.groupLabel)}</span><span style="font-weight:700;color:#fde68a;">${escHtml(brks)}</span></div>`;
+        }).join('')
+      : `<div class="small muted">No claimable Per-100 Account brackets (&lt; ₱30,000) right now.</div>`;
+
+    cardEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid rgba(214,190,122,0.32);">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <img src="${LOGO_SQUARE_SRC}" alt="AB Gadgetz" style="width:32px;height:32px;border-radius:8px;object-fit:cover;border:1.5px solid rgba(214,190,122,0.65);flex-shrink:0;" />
+          <div style="min-width:0;">
+            <div style="font-size:8.5px;font-weight:800;letter-spacing:0.8px;color:#d6be7a;text-transform:uppercase;">AB-GADGETZ • MONTHLY TARGETS &amp; INCENTIVES</div>
+            <div style="font-size:15px;font-weight:800;color:#ffffff;line-height:1.1;">${r.branchName.toUpperCase()} BRANCH</div>
+            <div style="font-size:11px;font-weight:700;color:#cbd5e1;">${r.monthLabel}</div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex-shrink:0;">
+          <span class="qfr-pill neutral" style="color:#fde68a;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.14);">OPEN TARGET</span>
+          <span style="font-size:9.5px;font-weight:700;color:#d6be7a;">${r.ciCount} Collector${r.ciCount > 1 ? 's' : ''} (CI)</span>
+        </div>
+      </div>
+
+      <div class="qfr-verdict hit-min" style="background:linear-gradient(135deg,rgba(214,190,122,0.16),rgba(16,185,129,0.12));border:1.5px solid rgba(214,190,122,0.55);">
+        <div style="font-size:13.5px;font-weight:900;letter-spacing:0.3px;color:#f3e2a2;">🎯 ${r.monthLabel.toUpperCase()} TARGET &amp; POSSIBLE INCENTIVES</div>
+        <div style="font-size:10.5px;font-weight:600;color:#e2e8f0;margin-top:1px;">Hit 100% Collection Quota + Min/Max Releases to unlock</div>
+      </div>
+
+      <div class="qfr-sec">
+        <div class="qfr-sec-head">
+          <span class="qfr-sec-title">1. Monthly Target Goals</span>
+          <span class="qfr-pill neutral">${r.isCurMonth ? `MTD ${todayStr.slice(5)}` : 'UPCOMING'}</span>
+        </div>
+        <div class="qfr-kv-row">
+          <span style="color:#cbd5e1;font-weight:700;">Collection Target Quota (100%)</span>
+          <span style="font-size:14px;font-weight:900;color:#ffffff;">${baseQuota > 0 ? fmtCurrency(baseQuota) : 'Not set'}</span>
+        </div>
+        ${r.repoDed > 0 ? `
+          <div class="qfr-kv-row qfr-drill-row" data-qfr-drill="repos" style="cursor:pointer;">
+            <span style="color:#94a3b8;text-decoration:underline dotted;">Incl. Repo Ded. (${fmtNum(r.repoCount)} unit${r.repoCount === 1 ? '' : 's'})</span>
+            <span style="font-weight:700;color:#dfd09b;text-decoration:underline dotted;">−${fmtCurrency(r.repoDed)}</span>
+          </div>` : ''}
+        <div class="qfr-rel-grid" style="margin-top:5px;">
+          <div class="qfr-rel-box">
+            <div class="qfr-rel-box-lbl">Min Releases (0.35%)</div>
+            <div class="qfr-rel-box-val">${r.minRel > 0 ? `${fmtNum(r.minRel)} orders` : '—'}</div>
+          </div>
+          <div class="qfr-rel-box">
+            <div class="qfr-rel-box-lbl">Max Releases (0.50%)</div>
+            <div class="qfr-rel-box-val" style="color:#86efac;">${r.maxRel > 0 ? `${fmtNum(r.maxRel)} orders` : '—'}</div>
+          </div>
+          <div class="qfr-rel-box">
+            <div class="qfr-rel-box-lbl">MTD Progress</div>
+            <div class="qfr-rel-box-val" style="font-size:11.5px;color:#fde68a;">${r.collPct.toFixed(1)}% • ${fmtNum(r.actRel)} rel</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="qfr-incentive-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;flex-wrap:wrap;">
+          <span style="font-size:9.5px;font-weight:800;letter-spacing:0.6px;color:#f3e2a2;text-transform:uppercase;">2. Possible Monthly Incentives (Max 0.50% / Min 0.35%)</span>
+        </div>
+        <div class="qfr-kv-row">
+          <span style="color:#86efac;font-weight:700;">Total Branch Pool (Max 0.50% / Min 0.35%)</span>
+          <span style="font-size:13px;font-weight:900;color:#6ee7b7;">${fmtPeso(maxPool)} / ${fmtPeso(minPool)}</span>
+        </div>
+        <div style="padding-top:4px;margin-top:3px;border-top:1px dashed rgba(214,190,122,0.28);display:grid;gap:2px;">
+          <div class="qfr-kv-row">
+            <span style="color:#cbd5e1;">Collector (70%)${r.ciCount > 1 ? ` • ${fmtPeso(shMax.perCollector)} / ${fmtPeso(shMin.perCollector)} each` : ''}</span>
+            <span style="font-weight:800;color:#f3e2a2;">${fmtPeso(shMax.collectorPool)} / ${fmtPeso(shMin.collectorPool)}</span>
+          </div>
+          ${effMgr.merged ? `
+            <div class="qfr-kv-row">
+              <span style="color:#fde68a;">${effMgr.title}</span>
+              <span style="font-weight:800;color:#f3e2a2;">${fmtPeso(maxPool * effMgr.pct)} / ${fmtPeso(minPool * effMgr.pct)}</span>
+            </div>
+          ` : `
+            <div class="qfr-kv-row">
+              <span style="color:#cbd5e1;">Manager (15%)</span>
+              <span style="font-weight:800;color:#f3e2a2;">${fmtPeso(shMax.manager)} / ${fmtPeso(shMin.manager)}</span>
+            </div>
+            <div class="qfr-kv-row">
+              <span style="color:#cbd5e1;">Cashier (5%)</span>
+              <span style="font-weight:800;color:#f3e2a2;">${fmtPeso(shMax.cashier)} / ${fmtPeso(shMin.cashier)}</span>
+            </div>
+          `}
+          <div class="qfr-kv-row">
+            <span style="color:#cbd5e1;">Supervisor (10%)</span>
+            <span style="font-weight:800;color:#f3e2a2;">${fmtPeso(shMax.supervisor)} / ${fmtPeso(shMin.supervisor)}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="qfr-incentive-box" style="margin-top:6px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:3px;flex-wrap:wrap;">
+          <span style="font-size:9.5px;font-weight:800;letter-spacing:0.6px;color:#f3e2a2;text-transform:uppercase;">3. Per-100 Accounts (&lt; ₱30,000) Available</span>
+          <span style="font-size:10.5px;font-weight:800;color:${bs.totalToPay > 0 ? '#6ee7b7' : '#94a3b8'};">${bs.toClaimCount} bracket${bs.toClaimCount === 1 ? '' : 's'} • ${fmtPeso(bs.totalToPay)}</span>
+        </div>
+        <div style="display:grid;gap:1px;margin-bottom:${bs.totalToPay > 0 ? '4px' : '0'};">${claimLines}</div>
+        ${bs.totalToPay > 0 ? `
+          <div style="padding-top:4px;border-top:1px dashed rgba(214,190,122,0.28);display:grid;gap:1px;">
+            <div class="qfr-kv-row">
+              <span style="color:#cbd5e1;">Collector (75%)${r.ciCount > 1 ? ` • ${fmtPeso(b30kSh.perCollector)} each` : ''}</span>
+              <span style="font-weight:800;color:#86efac;">${fmtPeso(b30kSh.collectorPool)}</span>
+            </div>
+            ${effMgr.merged
+              ? `<div class="qfr-kv-row"><span style="color:#fde68a;">${effMgr.title}</span><span style="font-weight:800;color:#fde68a;">${fmtPeso(bs.totalToPay * effMgr.pct)}</span></div>`
+              : `<div class="qfr-kv-row"><span style="color:#cbd5e1;">Manager (15%) / Cashier (5%)</span><span style="font-weight:800;color:#f3e2a2;">${fmtPeso(b30kSh.manager)} / ${fmtPeso(b30kSh.cashier)}</span></div>`}
+            <div class="qfr-kv-row"><span style="color:#cbd5e1;">Supervisor (5%)</span><span style="font-weight:800;color:#cbd5e1;">${fmtPeso(b30kSh.supervisor)}</span></div>
+          </div>` : ''}
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;padding-top:5px;border-top:1px solid #1f2835;font-size:9px;color:#64748b;">
+        <span>AB-Gadgetz Official Branch Target Sheet</span>
+        <span>${todayStr}</span>
+      </div>
+    `;
+    cardEl.querySelectorAll('.qfr-drill-row').forEach((el) => {
+      el.addEventListener('click', () => {
+        const kind = el.dataset.qfrDrill;
+        if (!kind || typeof openQuotaDrillModal !== 'function') return;
+        openQuotaDrillModal(qfrState.branchId, kind, ym, {
+          b: { id: qfrState.branchId, name: r.branchName },
+          rawBomQuota: r.rawBomQuota,
+          repoDed: r.repoDed,
+          effectiveBomQuota: r.effectiveBomQuota,
+          a: { repoAmount: r.repoAmount || 0 },
+        }, { screenshotMode: true });
+      });
+    });
+    return;
+  }
+
   cardEl.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid rgba(214,190,122,0.32);">
       <div style="display:flex;align-items:center;gap:8px;min-width:0;">
